@@ -30,6 +30,8 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Literal
 
+from tlc_plugin_sdk.infrastructure.errors import InvalidRequest
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -73,8 +75,12 @@ __all__ = [
 ]
 
 
-class InvalidBootInput(ValueError):
-    """A value that cannot go into the boot script; the message says what to change."""
+class InvalidBootInput(InvalidRequest, ValueError):
+    """A value that cannot go into the boot script; the message says what to change.
+
+    The values come from the deployment request, so it is an :class:`InvalidRequest`: a route answers 400
+    ``invalid_request`` with the sentence.
+    """
 
 
 #: What joins a wheel's storage URL to the SHA-256 of the file the host built: ``<url>#sha256=<hex>``.

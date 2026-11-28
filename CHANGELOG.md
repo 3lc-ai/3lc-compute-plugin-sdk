@@ -39,7 +39,9 @@ for the 0.7 infrastructure or Connections surface needs porting: the document's 
   are new. `routes.error_handlers()` gives a plugin-private route the same body.
 - A bare `ValueError` or `TypeError` a provider raises answers 502 `provider_error`, like any
   other exception it did not word: raise `InvalidRequest` for a request that cannot be served.
-  A settings validator's `ValueError` and the transfer engine's `TransferError` still answer 400.
+  A settings validator's `ValueError` and the transfer engine's `TransferError` still answer 400,
+  and so does `deployment_boot.InvalidBootInput`, a value from the deployment request that cannot go
+  into the boot script.
 - `FakeProvider` implements every operation in memory and `check_provider` covers each, with new
   groups `connect`, `check`, `deployments` and `dns`, and `connection_headers` to run under a
   chosen Connection. One golden JSON fixture per wire type is in `tests/fixtures/contract/`.

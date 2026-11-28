@@ -603,6 +603,21 @@ def test_describe_error_words_an_unexpected_exception_and_is_still_scrubbed() ->
     assert _Nodes().describe_error(KeyError()) == "KeyError"
 
 
+def test_a_value_the_boot_script_refuses_answers_400_and_a_bare_value_error_502() -> None:
+    from tlc_plugin_sdk.infrastructure import deployment_boot
+
+    with pytest.raises(deployment_boot.InvalidBootInput) as refused:
+        deployment_boot.pin_wheel("s3://b/agent.whl", "not a digest")
+    plugin = _Nodes()
+    with PluginHarness(plugin, plugin_id="nodes") as h:
+        plugin.exc = refused.value
+        r = h.get("/infra/nodes/x")
+        assert r.status_code == 400 and r.json()["code"] == "invalid_request"
+        assert r.json()["detail"] == str(refused.value)
+        plugin.exc = ValueError("an unworded fault")
+        assert h.get("/infra/nodes/x").status_code == 502
+
+
 def test_a_malformed_body_is_a_contract_error_too() -> None:
     with PluginHarness(_Nodes(), plugin_id="nodes") as h:
         r = h.call("POST", "/infra/nodes", content=b"{not json", headers={"content-type": "application/json"})
