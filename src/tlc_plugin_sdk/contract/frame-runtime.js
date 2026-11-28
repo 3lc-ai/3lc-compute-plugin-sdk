@@ -788,7 +788,7 @@
     if (root) root.textContent = 'This plugin page could not start: ' + ((error && error.message) || String(error));
   }
 
-  // The Hub's contract (MAJOR.MINOR) must be this runtime's: the calls behave differently across them (in 0.7
+  // The Hub's contract (MAJOR.MINOR) must be this runtime's: the calls behave differently across them (from 0.8
   // jobs.cancel cancels at once; before, it asked). An unknown one (an older Hub says none) is let through.
   function contractMismatch(hubContract) {
     var hub = /^(\d+)\.(\d+)/.exec(String(hubContract || '')), own = /^(\d+)\.(\d+)/.exec(FRAME_VERSION);

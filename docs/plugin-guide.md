@@ -2422,5 +2422,5 @@ unchanged. A failed or cancelled copy prevents execution of the dependent run.
 
 ## Isolated browser runtime
 
-For SDK 0.7.0 framed hosts, follow the [browser runtime guide](browser-runtime.md) and [agent instructions](agent-guide.md).
+For framed hosts (SDK 0.8.0 and later), follow the [browser runtime guide](browser-runtime.md) and [agent instructions](agent-guide.md).
 The framed runtime supersedes legacy inline/global browser examples in this document.
