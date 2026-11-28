@@ -993,10 +993,10 @@ class CreateNodeRequest:
 
     node_id: str
     node_type: str
-    token: str
+    token: str = field(repr=False)
     kind: NodeKind = "gpu"
     location: str = ""
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     agent_port: int = 8800
     ports: list[int] = field(default_factory=list)
     idle_ttl_s: float = 1800.0
@@ -1090,7 +1090,7 @@ class CreateNodeResponse:
 
     provider_id: str
     agent_url: str = ""
-    token: str = ""
+    token: str = field(default="", repr=False)
     pricing: str = ""
     detail: str = ""
     hourly_rate: float | None = None
@@ -1724,7 +1724,7 @@ class DeploymentRequest(Wire):
     placement: dict[str, str] = field(default_factory=dict)
     storage: DeploymentStorage = field(default_factory=DeploymentStorage)
     compute_spec: str = ""
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     plugins: list[str] = field(default_factory=list)
     owner: str = ""
     mode: Literal["full", "demo"] = "full"

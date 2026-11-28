@@ -26,7 +26,7 @@ __all__ = ["Wire"]
 
 
 def _str(value: Any, default: str = "") -> str:
-    return default if value is None else str(value)
+    return str(value) if _scalar(value) else default
 
 
 def _stripped(value: Any) -> str:
@@ -81,10 +81,15 @@ def _opt_bool(value: Any) -> bool | None:
     return None if value is None else _bool(value)
 
 
+def _scalar(value: Any) -> bool:
+    """Whether ``value`` can be read as a string: anything but ``None``, an object or a list."""
+    return value is not None and not isinstance(value, (Mapping, list, tuple))
+
+
 def _str_list(value: Any) -> list[str]:
     if not isinstance(value, (list, tuple)):
         return []
-    return [str(v) for v in value if v is not None and str(v).strip()]
+    return [str(v) for v in value if _scalar(v) and str(v).strip()]
 
 
 def _int_list(value: Any) -> list[int]:
@@ -106,7 +111,7 @@ def _dict_list(value: Any) -> list[dict[str, Any]]:
 def _str_dict(value: Any) -> dict[str, str]:
     if not isinstance(value, Mapping):
         return {}
-    return {str(k): str(v) for k, v in value.items() if v is not None}
+    return {str(k): str(v) for k, v in value.items() if _scalar(v)}
 
 
 def _any_dict(value: Any) -> dict[str, Any]:
@@ -195,7 +200,7 @@ def _decode(tp: Any, value: Any, default: Any, fallback: Any) -> Any:
             return default
         return _decode_dict(typing.get_args(tp)[1], value)
     if tp is str:
-        return str(value)
+        return str(value) if _scalar(value) else default
     if tp is bool:
         return _bool(value)
     if tp is int:
@@ -215,7 +220,7 @@ def _decode_optional(tp: Any, value: Any) -> Any:
     if tp is bool:
         return _opt_bool(value)
     if tp is str:
-        return str(value)
+        return str(value) if _scalar(value) else None
     if typing.get_origin(tp) is dict:
         return dict(value) if isinstance(value, Mapping) else None
     if _is_message(tp):

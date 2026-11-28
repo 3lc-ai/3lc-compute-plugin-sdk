@@ -201,6 +201,33 @@ def test_a_bootstrap_token_is_never_in_a_repr() -> None:
     assert request.bootstrap.token == "tok-1" and "tok-1" not in repr(request)
 
 
+def test_an_object_or_a_list_in_a_string_field_reads_as_the_default() -> None:
+    request = CreateNodeRequest.from_dict({
+        "node_id": {"a": 1},
+        "node_type": ["t"],
+        "token": "tok",
+        "env": {"A": "1", "B": {"nested": True}, "C": [1], "D": 2},
+        "storage_id": ["x"],
+    })
+    assert request.node_id == "" and request.node_type == "" and request.storage_id == ""
+    assert request.env == {"A": "1", "D": "2"}
+    field = FormField.from_dict({"key": {"k": 1}, "label": ["L"], "kind": "text"})
+    assert field.key == "" and field.label == ""
+    assert DeploymentRequest.from_dict({"deployment_id": "d", "name": "n", "compute_spec": {"x": 1}}).compute_spec == ""
+
+
+def test_node_tokens_and_service_environments_are_never_in_a_repr() -> None:
+    env = {"TLC_API_KEY": "env-secret-1"}
+    node = CreateNodeRequest.from_dict({"node_id": "n", "node_type": "t", "token": "node-tok-1", "env": env})
+    created = CreateNodeResponse.from_dict({"provider_id": "p", "token": "agent-tok-1"})
+    deployment = DeploymentRequest.from_dict({"deployment_id": "d", "name": "D", "bootstrap": {}, "env": env})
+    assert node.token == "node-tok-1" and node.env == env and created.token == "agent-tok-1"
+    assert deployment.env == env
+    for value, secret in ((node, "node-tok-1"), (node, "env-secret-1"), (created, "agent-tok-1")):
+        assert secret not in repr(value)
+    assert "env-secret-1" not in repr(deployment)
+
+
 def test_a_settings_field_becomes_a_form_field_prompt() -> None:
     described = SettingsField(key="api_key", label="API key", secret=True, help="Where it is", placeholder="rp_…")
     field = FormField.from_settings(described)

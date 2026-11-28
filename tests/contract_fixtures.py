@@ -4,9 +4,12 @@
 
 Every answer is what :class:`~tlc_plugin_sdk.infrastructure.testing.FakeProvider` answers through
 its routes; every request is the body the SDK's own type writes. Each file is
-``{"type", "route", "example"}``. The four ``capabilities.<provider>.json`` files are what an
-AWS-like, an Azure-like, a RunPod-like and a machines-like provider declare: the shapes a Hub form
-is built from.
+``{"type", "route", "example"}``. The five ``capabilities.<provider>.json`` files are what an
+AWS-like provider declares with the typed deployment group (``aws-deployments``) and with a
+deployment created as a workspace node (``aws``), and what an Azure-like, a RunPod-like and a
+machines-like provider declare: the shapes a Hub form is built from. The ``workspace.*``
+operations in ``capabilities.aws.json`` are the transitional surface
+(:mod:`tlc_plugin_sdk.infrastructure.transitional`), removed before 0.8.0 is released.
 
 ``python tests/contract_fixtures.py --write`` rewrites ``tests/fixtures/contract/`` after a
 deliberate change to the wire; ``tests/test_infra_fixtures.py`` fails when a type and its fixture
