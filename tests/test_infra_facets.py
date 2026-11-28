@@ -383,6 +383,23 @@ def test_storage_listing_browse_transfer_and_bundle(fake: Any) -> None:
     assert h.get("/infra/storage/transfer/not-an-id", headers=_KEYLESS).status_code == 400
 
 
+def test_posts_that_create_nothing_answer_200(fake: Any) -> None:
+    _, h = fake
+    assert h.post("/settings", json_body={"api_key": "fake-settings-key-2"}).status_code == 200
+    calls = [
+        ("/infra/storage/presign", {"mode": "download", "url": "fake://fake-data/train", "files": [{"path": "a"}]}),
+        ("/infra/storage/delete", {"url": "fake://fake-data", "paths": ["readme.txt"]}),
+        (
+            "/infra/storage/transfer",
+            {"src_url": "fake://fake-data/train", "dst_url": "fake://fake-data/x", "items": ["a"]},
+        ),
+        ("/infra/storage/bundle", {"url": "fake://fake-data/train"}),
+    ]
+    for path, body in calls:
+        r = h.post(path, json_body=body, headers=_KEYLESS)
+        assert r.status_code == 200, (path, r.status_code, r.text)
+
+
 def test_a_storage_method_left_at_its_default_answers_501(tmp_path: Path) -> None:
     class ListOnly(InfrastructurePlugin, StorageFacet):
         def get_ui_fragment(self) -> str:

@@ -982,13 +982,13 @@ and data locations against before it creates anything.
 | `GET /infra/storage?fallback_url=` | | `StorageListing` | 200 | `list_storage` |
 | `POST /infra/storage` | `CreateStorageRequest` (`name` required) | `StorageItem` | 201 | `create_storage` |
 | `DELETE /infra/storage/{storage_id}` | | `StorageDeleted` | 200 | `delete_storage` |
-| `POST /infra/storage/presign` | `PresignRequest` (`mode` `upload` or `download`; `url` and `files` required) | `PresignResponse` | 201 | `presign` |
+| `POST /infra/storage/presign` | `PresignRequest` (`mode` `upload` or `download`; `url` and `files` required) | `PresignResponse` | 200 | `presign` |
 | `GET /infra/storage/list?url=&next_token=` | | `ObjectListing` | 200 | `list_objects` |
-| `POST /infra/storage/delete` | `DeleteObjectsRequest` (`url` and `paths` required) | the provider's counts | 201 | `delete_objects` |
-| `POST /infra/storage/transfer` | `TransferRequest` (`src_url`, `dst_url`, `items` required) | the transfer, or with `dry_run` its plan | 201 | `transfer_registry` |
+| `POST /infra/storage/delete` | `DeleteObjectsRequest` (`url` and `paths` required) | the provider's counts | 200 | `delete_objects` |
+| `POST /infra/storage/transfer` | `TransferRequest` (`src_url`, `dst_url`, `items` required) | the transfer, or with `dry_run` its plan | 200 | `transfer_registry` |
 | `GET /infra/storage/transfer/{transfer_id}` | | the transfer's status | 200 | |
 | `DELETE /infra/storage/transfer/{transfer_id}` | | `{cancelled}` | 200 | |
-| `POST /infra/storage/bundle` | `BundleRequest` (`url` required) | the bundle | 201 | `bundle_registry` |
+| `POST /infra/storage/bundle` | `BundleRequest` (`url` required) | the bundle | 200 | `bundle_registry` |
 | `GET /infra/storage/bundle/{bundle_id}` | | the bundle's status | 200 | |
 | `DELETE /infra/storage/bundle/{bundle_id}` | | `{cancelled}` | 200 | |
 

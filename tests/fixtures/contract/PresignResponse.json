@@ -1,6 +1,6 @@
 {
   "type": "PresignResponse",
-  "route": "POST /infra/storage/presign (201)",
+  "route": "POST /infra/storage/presign (200)",
   "example": {
     "expires_s": 3600,
     "uploads": [

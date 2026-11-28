@@ -758,7 +758,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         _require_connection()
         return answer(plugin, lambda: facet.delete_storage(storage_id).to_dict())
 
-    @http_post("/infra/storage/presign", sync_to_thread=True, exception_handlers=_ERRORS)
+    @http_post("/infra/storage/presign", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _presign(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
         req = answer(plugin, lambda: PresignRequest.from_dict(data))
@@ -786,7 +786,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
         return answer(plugin, run)
 
-    @http_post("/infra/storage/delete", sync_to_thread=True, exception_handlers=_ERRORS)
+    @http_post("/infra/storage/delete", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _delete_objects(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
         req = answer(plugin, lambda: DeleteObjectsRequest.from_dict(data))
@@ -799,7 +799,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
         return answer(plugin, run)
 
-    @http_post("/infra/storage/transfer", sync_to_thread=True, exception_handlers=_ERRORS)
+    @http_post("/infra/storage/transfer", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _transfer(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
         req = answer(plugin, lambda: TransferRequest.from_dict(data))
@@ -847,7 +847,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
         return answer(plugin, run)
 
-    @http_post("/infra/storage/bundle", sync_to_thread=True, exception_handlers=_ERRORS)
+    @http_post("/infra/storage/bundle", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _bundle(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
         req = answer(plugin, lambda: BundleRequest.from_dict(data))
@@ -978,7 +978,7 @@ def settings_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         _refuse_connection()
         return answer(plugin, lambda: plugin.settings_view(settings.load()))
 
-    @http_post("/settings", sync_to_thread=True, exception_handlers=_ERRORS)
+    @http_post("/settings", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _update_settings(data: dict[str, Any] | None = None) -> dict[str, Any]:
         _refuse_connection()
 
