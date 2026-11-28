@@ -36,24 +36,31 @@ if TYPE_CHECKING:
     from tlc_plugin_sdk.infrastructure.types import DeploymentRequest
 
 __all__ = [
+    "ALLOWED_URLS_ENV",
     "BOOT_LOG_FILE",
     "BOOT_STATUS_FILE",
+    "COMPUTE_SERVICE_ENV_FILE",
     "COMPUTE_SERVICE_PORT",
     "CORE_PRERELEASES",
     "CORE_SPEC_ENV",
+    "DEMO_PROJECT_ROOT",
     "INDEX_STRATEGY",
     "IP_PLACEHOLDER",
     "JOURNAL_WATCH_PATH",
     "JOURNAL_WATCH_UNIT",
+    "OBJECT_SERVICE_ENV_FILE",
     "OBJECT_SERVICE_PORT",
     "REDACT_FUNCTION",
+    "ROOT_ENV_KEYS",
     "SERVICE_UNITS",
     "STAGING_CATALOG_ENV",
+    "TLC_DIST_SPEC",
     "TLS_HOSTNAMES_FROM_IP",
     "UV_INSTALL",
     "UV_VERSION",
     "VERIFY_WHEEL_FUNCTION",
     "WHEEL_DIGEST_MARK",
+    "WORKSPACE_DEFAULT_ROOT",
     "InvalidBootInput",
     "caddy_block",
     "core_spec",
@@ -163,8 +170,8 @@ _NODE_INDEX_URL_RE = re.compile(rf"^{_NODE_INDEX_PREFIX}([A-Z0-9_]+)_URL$")
 INDEX_STRATEGY = "unsafe-first-match"  # the host's own: every index is searched, not just the first that answers
 #: Installed beside the pin when the host sent extra indexes: a staged ``3lc-compute`` may floor a core that has no
 #: release yet (``3lc>=X.Y.Z.devN``), and uv admits a pre-release only for a package whose *direct* requirement names
-#: one. This line admits them for ``3lc`` alone; ``UV_PRERELEASE=allow`` would admit every third-party pre-release too
-#: (it resolved a pandas ``rc`` for a staged agent).
+#: one. This line admits them for ``3lc`` alone; ``UV_PRERELEASE=allow`` would admit every third-party pre-release
+#: too, a release candidate of a dependency included.
 CORE_PRERELEASES = "3lc>=0.0.0.dev0"
 #: The create request's ``env`` entry naming the core to install instead: the launching host's own build or line.
 #: The newest core on a staging index may be another line's (a ``3.6`` dev wheel above the host's ``3.5`` beta), and
@@ -286,7 +293,8 @@ def index_install_flags(env: dict[str, str], *, inline_credentials: bool = False
 
 OBJECT_SERVICE_PORT = 5015
 COMPUTE_SERVICE_PORT = 5020
-TLC_DIST_SPEC = "3lc"  # the Object Service dist installed next to 3lc-compute
+#: The Object Service distribution installed next to ``3lc-compute``.
+TLC_DIST_SPEC = "3lc"
 BOOT_LOG_FILE = "/var/log/3lc-workspace-boot.log"  # everything the script prints
 BOOT_STATUS_FILE = "/etc/3lc/boot-status"  # one line per stage; ``tls=failed …`` when Caddy did not install
 _ENV_EOF = "__3LC_ENV__"
@@ -347,12 +355,13 @@ def _redeem_block(redeem_url: str, token: str) -> str:
     return f"""stage="redeeming the workspace's keys"
 report "$stage"
 umask 077
-if ! curl --fail-with-body -sS --retry 5 --retry-delay 5 -X POST {shlex.quote(redeem_url)} \\
-  -H 'Content-Type: application/json' -d {shlex.quote(body)} -o {_BOOTSTRAP_ANSWER}; then
+if ! printf '%s' {shlex.quote(body)} | curl --fail-with-body -sS --retry 5 --retry-delay 5 -X POST \\
+  {shlex.quote(redeem_url)} -H 'Content-Type: application/json' --data-binary @- -o {_BOOTSTRAP_ANSWER}; then
+  rm -f {_BOOTSTRAP_ANSWER}
   echo "bootstrap=failed: the Config Service did not redeem the bootstrap token" >> {BOOT_STATUS_FILE}
   false
 fi
-/opt/3lc/bin/python - <<'{_KEYS_EOF}'
+/opt/3lc/bin/python - <<'{_KEYS_EOF}' || {{ rm -f {_BOOTSTRAP_ANSWER}; false; }}
 {_WRITE_KEYS_PY}{_KEYS_EOF}
 rm -f {_BOOTSTRAP_ANSWER}
 umask 022
@@ -410,17 +419,21 @@ _Q = "'\"'\"'"
 #: Shell function ``redact``: a filter that masks secrets in log lines before they reach the console.
 #: Every boot script pipes what it prints of a log through it. In order: a service key of any length
 #: (``tlc_svc_…``), a 3LC token of any other kind (``tlc_<kind>_…``, twenty characters or more: a
-#: bootstrap token, a personal key), a ``Bearer`` value,
+#: bootstrap token, a personal key), the password in a URL's ``user:password@``, a ``Bearer`` value,
 #: a quoted ``"…key…": "value"`` pair (JSON, or a Python repr), a ``NAME_WITH_KEY=value`` assignment,
+#: a ``Name-With-Key: value`` header, a ``--name-with-key value`` option,
 #: and a run of 24 or more base64, hex or URL-safe characters within two words after a name that says secret. The
 #: names are ``key``, ``token``, ``secret``, ``password`` and ``credential``, anywhere in a name.
 REDACT_FUNCTION = (
     r"""redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
     -e 's/(tlc_[A-Za-z0-9]+_)[A-Za-z0-9_-]{12,}/\1REDACTED/g' \
+    -e 's/(:\/\/[^\/[:space:]:@]*:)[^\/[:space:]@]+@/\1REDACTED@/g' \
     -e 's/(@BEARER@ +)[A-Za-z0-9._~+\/=-]+/\1REDACTED/g' \
     -e 's/(["@Q@][A-Za-z0-9_.-]*@NAME@[A-Za-z0-9_.-]*["@Q@] *: *["@Q@])[^"@Q@]*/\1REDACTED/g' \
     -e 's/([A-Za-z0-9_]*@NAME@[A-Za-z0-9_]*=)[^[:space:]]*/\1REDACTED/g' \
+    -e 's/([A-Za-z0-9_-]*@NAME@[A-Za-z0-9_-]*: +)[^[:space:]]+/\1REDACTED/g' \
+    -e 's/(--[A-Za-z0-9_-]*@NAME@[A-Za-z0-9_-]* +)[^[:space:]-][^[:space:]]*/\1REDACTED/g' \
     -e 's/(@NAME@[^[:space:]]*( +[A-Za-z]+){0,2}[ :=]+["@Q@]?)[A-Za-z0-9+\/=_-]{24,}/\1REDACTED/g'
 }
 """
@@ -652,6 +665,10 @@ def render_deployment_script(
     staging = _staging_index(env)
     service_env.pop(STAGING_CATALOG_ENV, None)
     service_env.pop(CORE_SPEC_ENV, None)
+    # Index settings direct this script's install and are read by nothing on the machine afterwards; the
+    # staging index reaches the services as their own plugin index above.
+    for key in [k for k in service_env if k.startswith(_NODE_INDEX_PREFIX)]:
+        service_env.pop(key)
     if staging is not None:
         # The deployment lists the catalogs it is configured with and installs what they pin from this index.
         service_env["TLC_COMPUTE_PLUGIN_INDEX_URLS"] = _join_urls(
@@ -659,9 +676,10 @@ def render_deployment_script(
         )
         service_env[f"UV_INDEX_{_STAGING_INDEX_NAME}_USERNAME"] = staging.username
         service_env[f"UV_INDEX_{_STAGING_INDEX_NAME}_PASSWORD"] = staging.password
+    # The launching host's key is its own: a service's key comes from the bootstrap, or from nowhere.
+    service_env.pop("TLC_API_KEY", None)
     if redeem_url:
         service_env["TLC_CONFIG_SERVICE_URL"] = request.bootstrap.config_service_url
-        service_env.pop("TLC_API_KEY", None)  # each service's own key comes from the bootstrap, not from here
     # Node-agent-only knobs make no sense on a deployment; keep the file honest.
     for key in ("TLC_NODE_TOKEN", "TLC_NODE_IDLE_TTL_S", "TLC_NODE_TERMINATE_CMD", "TLC_NODE_STAGE"):
         service_env.pop(key, None)
@@ -716,11 +734,9 @@ APT="apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acqui
   echo "apt: update did not finish in 120s; trying once more"
   timeout 120 $APT update -y >/dev/null 2>&1 || true
 fi
-# Compilers and Python headers: the odd dependency ships no Linux wheel and builds from
-# source (seen live: annoy, via 3lc[pacmap] in the YOLO plugin — "No such file or
-# directory: 'x86_64-linux-gnu-g++'" when the user installed it on a bare workspace).
-# libgl1 + libglib2.0-0: OpenCV's wheel (ultralytics, rf-detr, sam3 pull it in) dlopens libGL
-# even headless; without them the plugin imports fail and the model dropdown is empty (found live).
+# Compilers and Python headers: a dependency that ships no Linux wheel builds from source.
+# libgl1 + libglib2.0-0: OpenCV's wheel dlopens libGL even headless; without them a plugin
+# that imports OpenCV fails to load.
 timeout 900 $APT install -y curl ca-certificates build-essential python3-dev libgl1 libglib2.0-0 >/dev/null 2>&1 || true
 stage="installing the services"
 report "$stage"
@@ -877,15 +893,23 @@ def caddy_block(
     redirects, websockets proxied. This is what lets an ``https://`` Hub call the services at all.
     Ports 80 and 443 must be open to the machine.
 
-    When Caddy does not install (its repository unreachable, say) the services still start and
-    ``/etc/3lc/boot-status`` records ``tls=failed`` for the operator to read; the https
-    URLs the provider returned will not answer until Caddy is installed by hand.
+    When Caddy does not install (its repository unreachable, say), or names derived from the machine's
+    address meet an address that cannot be read, the services still start and ``/etc/3lc/boot-status``
+    records ``tls=failed`` for the operator to read; the https URLs the provider returned will not
+    answer until Caddy is configured by hand.
+
+    Raises:
+        InvalidBootInput: Only one of the two hostnames is set, a name is not a hostname, or names
+            derived from the address come without ``public_address_command``.
     """
     if not tls_hostnames:
         return ""
     obj, comp = tls_hostnames.get("object", ""), tls_hostnames.get("compute", "")
-    if not obj or not comp:
+    if not obj and not comp:
         return ""
+    if not obj or not comp:
+        msg = "TLS needs a hostname for both the Object Service and the Compute Service, or for neither"
+        raise InvalidBootInput(msg)
     # The names go into a Caddyfile written by the boot script: only hostnames may pass.
     for name in (obj, comp):
         _hostname(name.replace(IP_PLACEHOLDER, "1-2-3-4"))
@@ -894,12 +918,14 @@ def caddy_block(
     # script asks for the address and fills the names in itself. A deployment with a hostname of its own
     # arrives here with whole names and skips this.
     resolve = ""
+    address = ""
     if IP_PLACEHOLDER in obj or IP_PLACEHOLDER in comp:
         obj, comp = obj.replace(IP_PLACEHOLDER, "${DASHED}"), comp.replace(IP_PLACEHOLDER, "${DASHED}")
         if not public_address_command.strip():
             msg = "Names derived from the machine's address need the command that prints its public address"
             raise InvalidBootInput(msg)
-        resolve = f'PUBIP=$({public_address_command.strip()})\nDASHED=$(echo "$PUBIP" | tr . -)\n'
+        address = f'PUBIP=$({public_address_command.strip()}) || PUBIP=""\n'
+        resolve = 'DASHED=$(echo "$PUBIP" | tr . -)\n'
     elif wait_for_dns and not behind_load_balancer and public_address_command.strip():
         resolve = _dns_wait_block((obj, comp), public_address_command)
     caddyfile = (
@@ -933,19 +959,29 @@ def caddy_block(
             f"            header_up X-Forwarded-Proto https\n        }}\n    }}\n"
             f"    respond 404\n}}\n"
         )
+    unserved = (
+        f"the services answer only on their own ports, {OBJECT_SERVICE_PORT} and {COMPUTE_SERVICE_PORT}, "
+        "where the network lets them through"
+    )
+    no_address = (
+        f'elif [ -z "$PUBIP" ]; then\necho "tls=failed: the machine\'s public address could not be read; '
+        f'{unserved}" >> {BOOT_STATUS_FILE}\n'
+        if address
+        else ""
+    )
     # Unquoted heredoc delimiter on purpose: ${DASHED} must expand; the Caddyfile has no other $ (hostnames only).
     return f"""timeout 600 $APT install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null 2>&1 || true
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg || true
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list || true
 timeout 240 $APT update -y >/dev/null 2>&1 || true
 timeout 600 $APT install -y caddy >/dev/null 2>&1 || true
-if command -v caddy >/dev/null 2>&1; then
+{address}if ! command -v caddy >/dev/null 2>&1; then
+echo "tls=failed: caddy did not install; {unserved}" >> {BOOT_STATUS_FILE}
+{no_address}else
 {resolve}{backend_cert}cat > /etc/caddy/Caddyfile <<__3LC_CADDY__
 {caddyfile}__3LC_CADDY__
 systemctl enable --now caddy
 systemctl reload caddy || systemctl restart caddy
 echo "tls=ok" >> {BOOT_STATUS_FILE}
-else
-echo "tls=failed: caddy did not install; the services answer on ports 5015 and 5020 from this instance only (the security group opens 80 and 443)" >> {BOOT_STATUS_FILE}
 fi
 """

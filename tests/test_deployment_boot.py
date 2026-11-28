@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import shutil
 import subprocess
 import sys
@@ -118,6 +119,7 @@ def test_index_settings_in_the_request_reach_the_install_and_not_the_services() 
     ) in script
     written = _env_file(script)
     assert "TLC_NODE_STAGING_CATALOG" not in written and "TLC_NODE_CORE_SPEC" not in written
+    assert not [key for key in written if key.startswith("TLC_NODE_PIP_INDEX_")]
     assert written["TLC_COMPUTE_PLUGIN_INDEX_URLS"] == '"staging=https://staging.example.test/simple"'
     _assert_bash(script)
     with pytest.raises(InvalidBootInput, match="TLC_NODE_CORE_SPEC"):
@@ -141,6 +143,12 @@ def test_identity_env_is_laid_over_the_request_and_the_launchers_own_values_are_
         assert key not in written
     assert written["TLC_CONFIG_SERVICE_URL"] == '"https://config.example.test/"'
     assert written["TLC_COMPUTE_MODE"] == '"full"'
+
+
+def test_the_launchers_api_key_is_dropped_without_a_bootstrap_too() -> None:
+    bare = DeploymentBootstrap(record_id="", config_service_url="", token="")
+    written = _env_file(_render(_request(bootstrap=bare, env={"TLC_API_KEY": "launcher-key"})))
+    assert "TLC_API_KEY" not in written
 
 
 def test_env_values_are_escaped_and_unusable_ones_refused() -> None:
@@ -180,8 +188,9 @@ def test_plugins_are_the_install_sources_of_the_first_start() -> None:
 
 def test_the_token_is_redeemed_once_and_skipped_without_a_record() -> None:
     script = _render()
-    assert "-X POST https://config.example.test/v1/workspaces/ws_1/bootstrap" in script
-    assert f"""-d '{{"token": "{_TOKEN}"}}'""" in script
+    assert "https://config.example.test/v1/workspaces/ws_1/bootstrap" in script
+    assert f"""printf '%s' '{{"token": "{_TOKEN}"}}' | curl""" in script
+    assert "--data-binary @-" in script
     assert script.count(_TOKEN) == 1
     assert "rm -f /etc/3lc/bootstrap.json" in script
     assert "EnvironmentFile=-/etc/3lc/env.object-service" in script
@@ -208,7 +217,8 @@ def test_tls_on_the_machine_waits_for_dns_before_caddy_asks_for_certificates() -
 
 def test_names_derived_from_the_address_are_filled_in_on_the_machine() -> None:
     script = _render(_request(hostnames=None))
-    assert f'PUBIP=$({_ADDRESS})\nDASHED=$(echo "$PUBIP" | tr . -)\n' in script
+    assert f'PUBIP=$({_ADDRESS}) || PUBIP=""\n' in script
+    assert 'DASHED=$(echo "$PUBIP" | tr . -)\n' in script
     assert "os.${DASHED}.sslip.io {" in script and "compute.${DASHED}.sslip.io {" in script
     assert "waiting for DNS" not in script
     _assert_bash(script)
@@ -230,6 +240,62 @@ def test_behind_a_load_balancer_caddy_asks_for_no_certificate() -> None:
     _assert_bash(backend)
     with pytest.raises(InvalidBootInput, match="load balancer"):
         _render(_request(hostnames=None), tls="load_balancer")
+
+
+def test_an_address_that_cannot_be_read_records_a_tls_failure_and_never_ends_the_boot() -> None:
+    script = _render(_request(hostnames=None))
+    lookup = script.index(f'PUBIP=$({_ADDRESS}) || PUBIP=""')
+    assert lookup < script.index('elif [ -z "$PUBIP" ]; then')
+    assert "tls=failed: the machine's public address could not be read" in script
+    assert script.index('elif [ -z "$PUBIP" ]') < script.index("cat > /etc/caddy/Caddyfile")
+    _assert_bash(script)
+
+
+def test_a_tls_failure_names_the_service_ports_and_no_cloud() -> None:
+    script = _render()
+    failed = next(line for line in script.splitlines() if "tls=failed: caddy did not install" in line)
+    assert "5015" in failed and "5020" in failed
+    assert "security group" not in script
+
+
+def test_one_hostname_without_the_other_is_refused() -> None:
+    from tlc_plugin_sdk.infrastructure.deployment_boot import caddy_block
+
+    assert caddy_block({"object": "", "compute": ""}) == ""
+    for names in ({"object": "os.example.test", "compute": ""}, {"object": "", "compute": "c.example.test"}):
+        with pytest.raises(InvalidBootInput, match="both"):
+            caddy_block(names)
+
+
+def _run_redeem_block(tmp_path: Path, *, keys_written: bool) -> tuple[int, Path]:
+    """Run the redeem block alone, with ``curl`` and the key writer stubbed; return its exit code and the argv log."""
+    from tlc_plugin_sdk.infrastructure.deployment_boot import _redeem_block
+
+    block = (
+        _redeem_block("https://config.example.test/v1/workspaces/ws_1/bootstrap", _TOKEN)
+        .replace("/etc/3lc", str(tmp_path))
+        .replace("/opt/3lc/bin/python", "write_keys")
+    )
+    stubs = f"""set -e
+report() {{ :; }}
+curl() {{ printf '%s\\n' "$*" >> {tmp_path}/argv; cat > {tmp_path}/stdin; echo '{{}}' > {tmp_path}/bootstrap.json; }}
+write_keys() {{ cat > /dev/null; {"true" if keys_written else "false"}; }}
+"""
+    done = subprocess.run(["bash", "-c", stubs + block], capture_output=True, text=True, check=False)
+    return done.returncode, tmp_path / "argv"
+
+
+def test_the_bootstrap_token_travels_on_stdin_and_its_answer_is_removed_even_when_the_keys_fail(
+    tmp_path: Path,
+) -> None:
+    code, argv = _run_redeem_block(tmp_path, keys_written=True)
+    assert code == 0
+    assert _TOKEN not in argv.read_text() and _TOKEN in (tmp_path / "stdin").read_text()
+    assert not (tmp_path / "bootstrap.json").exists()
+    (tmp_path / "argv").unlink()
+    code, _ = _run_redeem_block(tmp_path, keys_written=False)
+    assert code != 0
+    assert not (tmp_path / "bootstrap.json").exists()
 
 
 def test_without_tls_there_is_no_caddy() -> None:
@@ -380,6 +446,10 @@ def test_one_masking_function_covers_every_shape_a_secret_takes_in_a_log() -> No
         "credential": "cred-value",
         "base64": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
         "hex": "0123456789abcdef0123456789abcdef",
+        "url password": "pw-in-url",
+        "short header": "short",
+        "password line": "hunter2b",
+        "option": "hunter3",
     }
     log = f"""auth failed for {secrets["service key"]} and {secrets["short service key"]}
 redeeming {secrets["boot token"]} failed
@@ -392,6 +462,10 @@ client_secret={secrets["setting"]} rejected
 the token was {secrets["base64"]} today
 api key: {secrets["hex"]}
 an ordinary line about tlc_compute.infra.manager and a keyboard stays as it is
+fetching https://reader:{secrets["url password"]}@pkgs.example.test/simple failed
+X-Api-Key: {secrets["short header"]}
+password: {secrets["password line"]}
+uv pip install --password {secrets["option"]} pkg
 """
     out = _redacted(log)
     for what, secret in secrets.items():
@@ -399,6 +473,7 @@ an ordinary line about tlc_compute.infra.manager and a keyboard stays as it is
     assert "tlc_svc_REDACTED" in out and "tlc_boot_REDACTED" in out and "TLC_API_KEY=REDACTED" in out
     assert '"api_key": "REDACTED", "name": "kept"' in out and "'region': 'kept'" in out
     assert "an ordinary line about tlc_compute.infra.manager and a keyboard stays as it is\n" in out
+    assert "https://reader:REDACTED@pkgs.example.test/simple" in out and " pkg\n" in out
     assert out.count("\n") == log.count("\n")
 
 
@@ -406,3 +481,14 @@ def test_the_environment_file_is_never_readable_by_others_while_it_is_written() 
     script = _render()
     created = script.index("install -m 600 /dev/null /etc/3lc/env\n")
     assert created < script.index("cat > /etc/3lc/env <<")
+
+
+def test_every_documented_constant_is_exported() -> None:
+    source = Path(deployment_boot.__file__).read_text()
+    lines = source.splitlines()
+    documented = {
+        line.split("=", 1)[0].split(":", 1)[0].strip()
+        for previous, line in itertools.pairwise(lines)
+        if previous.startswith("#:") and line[:1].isupper() and "=" in line
+    }
+    assert documented and documented <= set(deployment_boot.__all__), documented - set(deployment_boot.__all__)
