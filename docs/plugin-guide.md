@@ -1183,7 +1183,7 @@ anything. `tlc_plugin_sdk.infrastructure.errors`:
 | `NotSupported` | 501 | `not_supported` | an operation the provider does not implement |
 | `ProviderError` | 502 | `provider_error` | the provider answered something a person must read |
 | `SettingsUnreadable` | 409 | `not_configured` | the settings file does not parse |
-| `ValueError` (a validator's, the transfer engine's `TransferError`), `TypeError` | 400 | `invalid_request` | a value that cannot be used |
+| a settings validator's `ValueError`, the transfer engine's `TransferError` | 400 | `invalid_request` | a value that cannot be used |
 | `NotImplementedError` | 501 | `not_supported` | |
 | a litestar `HTTPException` | as raised | the code of that status | |
 | anything else | 502 | `provider_error` | `describe_error(exc)`, never an opaque 500 |

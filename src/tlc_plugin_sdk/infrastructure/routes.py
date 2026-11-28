@@ -73,12 +73,12 @@ from tlc_plugin_sdk.infrastructure.types import (
     NodeAccessRequest,
     NodeCheckRequest,
     PresignRequest,
-    StorageRoot,
     SweepRequest,
     TransferRequest,
     VerifyRequest,
 )
 from tlc_plugin_sdk.shared.settings import SettingsUnreadable
+from tlc_plugin_sdk.shared.storage_transfer import TransferError
 
 __all__ = [
     "OPERATION_HANDLERS",
@@ -226,8 +226,8 @@ def answer(plugin: InfrastructurePlugin, fn: Callable[[], T], *, secrets: Iterab
     In order: a litestar ``HTTPException`` keeps its status, with the code of that status; a
     :class:`~tlc_plugin_sdk.infrastructure.ProviderError` answers its ``status``, ``code``,
     ``remedy`` and ``retry_after_s``; :class:`~tlc_plugin_sdk.shared.settings.SettingsUnreadable`
-    409 ``not_configured``; ``ValueError`` (the transfer engine's ``TransferError`` included) and
-    ``TypeError`` 400 ``invalid_request``;
+    409 ``not_configured``; the transfer engine's
+    :class:`~tlc_plugin_sdk.shared.storage_transfer.TransferError` 400 ``invalid_request``;
     :class:`~tlc_plugin_sdk.connections.CredentialUnavailable` 424 ``credential_unavailable``;
     ``NotImplementedError`` 501 ``not_supported``; anything else 502 ``provider_error`` with the
     sentence the plugin's
@@ -260,7 +260,7 @@ def answer(plugin: InfrastructurePlugin, fn: Callable[[], T], *, secrets: Iterab
         raise ProviderHTTPError(exc.status, _detail(plugin, exc, secrets), exc.code, remedy, exc.retry_after_s) from exc
     except SettingsUnreadable as exc:
         raise ProviderHTTPError(409, _detail(plugin, exc, secrets), "not_configured") from exc
-    except (ValueError, TypeError) as exc:
+    except TransferError as exc:
         raise ProviderHTTPError(400, _detail(plugin, exc, secrets), "invalid_request") from exc
     except CredentialUnavailable as exc:
         remedy = scrub(str(exc.remedy or ""), _secrets(plugin, secrets))[:_DETAIL_MAX]
@@ -339,8 +339,10 @@ def _grant_update_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/connection/grant/update", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _prepare_grant_update(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        request = GrantUpdateRequest.from_dict(data)
-        return answer(plugin, lambda: plugin.prepare_grant_update(request).to_dict())
+        for name in ("installed", "pending"):
+            if not isinstance(data.get(name), dict):
+                raise ProviderHTTPError(400, f"{name} must be an object", "invalid_request")
+        return answer(plugin, lambda: plugin.prepare_grant_update(GrantUpdateRequest.from_dict(data)).to_dict())
 
     return [_prepare_grant_update]
 
@@ -349,14 +351,13 @@ def _verify_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/connection/verify", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _verify_connection(data: dict[str, Any] | None = None) -> dict[str, Any]:
         _require_connection()
-        request = VerifyRequest.from_dict(data)
-        return answer(plugin, lambda: plugin.verify_connection(request).to_dict())
+        return answer(plugin, lambda: plugin.verify_connection(VerifyRequest.from_dict(data)).to_dict())
 
     return [_verify_connection]
 
 
-def _query_roots(raw: str) -> list[StorageRoot]:
-    """The ``storage_roots`` query of a ``GET``: a JSON list of storage roots; ``""`` is none."""
+def _query_roots(raw: str) -> list[Any]:
+    """The ``storage_roots`` query of a ``GET``: a JSON list, read as storage roots inside :func:`answer`."""
     if not raw:
         return []
     try:
@@ -365,15 +366,18 @@ def _query_roots(raw: str) -> list[StorageRoot]:
         value = None
     if not isinstance(value, list):
         raise ProviderHTTPError(400, "storage_roots is a JSON list of storage roots", "invalid_request")
-    return NodeAccessRequest.from_dict({"storage_roots": value}).storage_roots
+    return value
 
 
 def _node_access_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_get("/infra/connection/node-access", sync_to_thread=True, exception_handlers=_ERRORS)
     def _node_access(storage_roots: str = "") -> dict[str, Any]:
         _require_connection()
-        request = NodeAccessRequest(storage_roots=_query_roots(storage_roots))
-        return answer(plugin, lambda: plugin.connection_node_access(request).to_dict())
+        roots = _query_roots(storage_roots)
+        return answer(
+            plugin,
+            lambda: plugin.connection_node_access(NodeAccessRequest.from_dict({"storage_roots": roots})).to_dict(),
+        )
 
     @http_post("/infra/connection/node-access", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _setup_node_access(data: dict[str, Any]) -> dict[str, Any]:
@@ -383,8 +387,9 @@ def _node_access_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         storage = data.get("storage_access")
         if storage is not None and not isinstance(storage, dict):
             raise ProviderHTTPError(400, "storage_access must be an object", "invalid_request")
-        request = NodeAccessRequest.from_dict(data)
-        return answer(plugin, lambda: plugin.connection_node_access(request, apply=True).to_dict())
+        return answer(
+            plugin, lambda: plugin.connection_node_access(NodeAccessRequest.from_dict(data), apply=True).to_dict()
+        )
 
     return [_node_access, _setup_node_access]
 
@@ -456,8 +461,7 @@ def _node_check_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
     @http_post("/infra/nodes/check", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _check_node(data: dict[str, Any] | None = None) -> dict[str, Any]:
-        request = NodeCheckRequest.from_dict(data)
-        return answer(plugin, lambda: provider.check_node(request).to_dict())
+        return answer(plugin, lambda: provider.check_node(NodeCheckRequest.from_dict(data)).to_dict())
 
     return [_check_node]
 
@@ -519,8 +523,10 @@ def _deployment_options_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/deployments/options", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _deployment_options(data: dict[str, Any] | None = None) -> dict[str, Any]:
         _require_connection()
-        selected = DeploymentOptionsRequest.from_dict(data).selected
-        return answer(plugin, lambda: provider.deployment_options(selected).to_dict())
+        return answer(
+            plugin,
+            lambda: provider.deployment_options(DeploymentOptionsRequest.from_dict(data).selected).to_dict(),
+        )
 
     return [_deployment_options]
 
@@ -531,7 +537,7 @@ def _deployment_check_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/deployments/check", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _check_deployment(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        request = DeploymentCheckRequest.from_dict(data)
+        request = answer(plugin, lambda: DeploymentCheckRequest.from_dict(data))
         if not request.label:
             raise ProviderHTTPError(400, "A deployment is checked by its label", "invalid_request")
         return answer(plugin, lambda: provider.check_deployment(request).to_dict())
@@ -545,7 +551,7 @@ def _deployment_prepare_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/deployments/prepare", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _prepare_deployment(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        request = DeploymentPrepareRequest.from_dict(data)
+        request = answer(plugin, lambda: DeploymentPrepareRequest.from_dict(data))
         if not request.deployment_id:
             raise ProviderHTTPError(400, "The prepare call needs a deployment_id", "invalid_request")
         return answer(plugin, lambda: provider.prepare_deployment(request).to_dict())
@@ -623,8 +629,7 @@ def _deployment_sweep_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
     @http_post("/infra/deployments/sweep", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _sweep_deployments(data: dict[str, Any] | None = None) -> dict[str, Any]:
-        request = SweepRequest.from_dict(data)
-        return answer(plugin, lambda: provider.sweep_deployments(request).to_dict())
+        return answer(plugin, lambda: provider.sweep_deployments(SweepRequest.from_dict(data)).to_dict())
 
     return [_sweep_deployments]
 
@@ -716,7 +721,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
     def job_error(exc: Exception) -> str:
         # What a registry's background job records: a worded error keeps its sentence, like on a route.
-        if isinstance(exc, (ProviderError, ValueError)):
+        if isinstance(exc, (ProviderError, TransferError)):
             return _detail(plugin, exc, ())
         return describe_unexpected(plugin, exc)
 
@@ -738,7 +743,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/storage", status_code=201, sync_to_thread=True, exception_handlers=_ERRORS)
     def _create_storage(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        req = CreateStorageRequest.from_dict(data)
+        req = answer(plugin, lambda: CreateStorageRequest.from_dict(data))
 
         def run() -> dict[str, Any]:
             if not req.name:
@@ -756,7 +761,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/storage/presign", sync_to_thread=True, exception_handlers=_ERRORS)
     def _presign(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        req = PresignRequest.from_dict(data)
+        req = answer(plugin, lambda: PresignRequest.from_dict(data))
 
         def run() -> dict[str, Any]:
             if req.mode not in ("upload", "download"):
@@ -784,7 +789,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/storage/delete", sync_to_thread=True, exception_handlers=_ERRORS)
     def _delete_objects(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        req = DeleteObjectsRequest.from_dict(data)
+        req = answer(plugin, lambda: DeleteObjectsRequest.from_dict(data))
 
         def run() -> dict[str, Any]:
             if not req.url or not req.paths:
@@ -797,7 +802,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/storage/transfer", sync_to_thread=True, exception_handlers=_ERRORS)
     def _transfer(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        req = TransferRequest.from_dict(data)
+        req = answer(plugin, lambda: TransferRequest.from_dict(data))
 
         def run() -> dict[str, Any]:
             if not req.src_url or not req.dst_url or not req.items:
@@ -845,7 +850,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/infra/storage/bundle", sync_to_thread=True, exception_handlers=_ERRORS)
     def _bundle(data: dict[str, Any]) -> dict[str, Any]:
         _require_connection()
-        req = BundleRequest.from_dict(data)
+        req = answer(plugin, lambda: BundleRequest.from_dict(data))
 
         def run() -> dict[str, Any]:
             if not req.url:
@@ -976,8 +981,19 @@ def settings_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_post("/settings", sync_to_thread=True, exception_handlers=_ERRORS)
     def _update_settings(data: dict[str, Any] | None = None) -> dict[str, Any]:
         _refuse_connection()
-        # A corrupt file is a 409 before any merge: ``save`` loads first.
-        return answer(plugin, lambda: plugin.settings_view(settings.save(data or {})))
+
+        def run() -> dict[str, Any]:
+            # A corrupt file is a 409 before any merge: ``save`` loads first.
+            try:
+                saved = settings.save(data or {})
+            except SettingsUnreadable:
+                raise
+            except ValueError as exc:
+                # A field's ``validate`` refuses the value with a sentence for the person who sent it.
+                raise InvalidRequest(str(exc)) from exc
+            return plugin.settings_view(saved)
+
+        return answer(plugin, run)
 
     return [_get_settings, _update_settings]
 

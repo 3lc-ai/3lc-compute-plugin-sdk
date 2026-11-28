@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +65,8 @@ from tlc_plugin_sdk.infrastructure import (
 from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, scrub
 from tlc_plugin_sdk.infrastructure.routes import OPERATION_HANDLERS, answer, error_handlers
 from tlc_plugin_sdk.infrastructure.testing import FakeProvider, FakeSettings, connection_headers
+from tlc_plugin_sdk.shared.settings import option
+from tlc_plugin_sdk.shared.storage_transfer import TransferError
 
 _ERROR_KEYS = {"detail", "code", "remedy", "retry_after_s"}
 _AMBIENT = connection_headers(ConnectionBinding("conn-1", "nodes", "AMBIENT"))
@@ -502,8 +506,9 @@ def test_an_account_setting_the_connection_carries_does_not_keep_a_provider_not_
         (CredentialExpired("the session ended"), 424, "credential_expired"),
         (RateLimited("slow down", retry_after_s=3), 429, "rate_limited"),
         (NotSupported("nope"), 501, "not_supported"),
-        (ValueError("not a region"), 400, "invalid_request"),
-        (TypeError("wrong type"), 400, "invalid_request"),
+        (TransferError("into itself"), 400, "invalid_request"),
+        (ValueError("could not parse the cloud's answer"), 502, "provider_error"),
+        (TypeError("wrong type"), 502, "provider_error"),
         (NotImplementedError("later"), 501, "not_supported"),
         (RuntimeError("the cloud exploded"), 502, "provider_error"),
         (KeyError("k"), 502, "provider_error"),
@@ -624,3 +629,51 @@ def test_a_storage_item_carries_typed_access_and_omits_it_when_unsaid() -> None:
     assert StorageItem.from_dict(wire) == item
     assert "access" not in StorageItem(id="b").to_dict()
     assert StorageItem.from_dict({"id": "b", "access": "all"}).access is None
+
+
+_KEYLESS = connection_headers(ConnectionBinding("conn-9", "fake", "KEYLESS", access={"role_name": "r"}))
+_BOGUS_ROOTS = [{"url": "fake://b/p", "role": "bogus"}]
+
+
+def test_a_request_body_the_contract_refuses_answers_400_on_every_route(tmp_path: Path) -> None:
+    with PluginHarness(FakeProvider(), plugin_id="fake", config_root=tmp_path) as h:
+        answers = [
+            h.post("/infra/connection/verify", json_body={"storage_roots": _BOGUS_ROOTS}, headers=_KEYLESS),
+            h.post("/infra/connection/node-access", json_body={"storage_roots": _BOGUS_ROOTS}, headers=_KEYLESS),
+            h.get(
+                "/infra/connection/node-access",
+                params={"storage_roots": json.dumps(_BOGUS_ROOTS)},
+                headers=_KEYLESS,
+            ),
+        ]
+    for r in answers:
+        assert r.status_code == 400, r.text
+        assert r.json()["code"] == "invalid_request" and "bogus" in r.json()["detail"]
+
+
+def test_a_grant_update_needs_the_installed_and_pending_objects(tmp_path: Path) -> None:
+    with PluginHarness(FakeProvider(), plugin_id="fake", config_root=tmp_path) as h:
+        for body in ({"installed": "x"}, {"installed": {}, "pending": []}, {}):
+            r = h.post("/infra/connection/grant/update", json_body=body, headers=_KEYLESS)
+            assert r.status_code == 400 and r.json()["code"] == "invalid_request", (body, r.text)
+
+
+def test_a_setting_its_validator_refuses_answers_400(tmp_path: Path) -> None:
+    def refuse(value: object) -> str:
+        msg = f"'{value}' is not a region"
+        raise ValueError(msg)
+
+    @dataclass
+    class Strict:
+        id: str = "default"
+        created: str = ""
+        last_run: str = ""
+        region: str = option("", validate=refuse)
+
+    class WithStrictSettings(_Nodes):
+        settings = PluginSettings(Strict, "nodes")
+
+    with PluginHarness(WithStrictSettings(), plugin_id="nodes", config_root=tmp_path) as h:
+        r = h.post("/settings", json_body={"region": "mars"})
+    assert r.status_code == 400 and r.json()["code"] == "invalid_request"
+    assert r.json()["detail"] == "'mars' is not a region"
