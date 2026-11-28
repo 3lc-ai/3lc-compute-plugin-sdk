@@ -323,6 +323,19 @@ def test_every_operation_has_a_route_builder_and_the_fake_provides_them_all() ->
     assert not {p for _, p in paths if "gpu-catalog" in p or "preflight" in p or "login" in p or "role-setup" in p}
 
 
+def test_node_type_connections_round_trip_and_keep_only_named_string_entries() -> None:
+    assert NodeCapabilities().to_dict()["type_connections"] == {}
+    wire = CapabilitiesResponse(
+        provider="p", display_name="P", nodes=NodeCapabilities(type_connections={"box": "conn-1"})
+    ).to_dict()
+    assert wire["nodes"]["type_connections"] == {"box": "conn-1"}
+    read = CapabilitiesResponse.from_dict(wire).nodes
+    assert read is not None and read.type_connections == {"box": "conn-1"}
+    tolerant = NodeCapabilities.from_dict({"type_connections": {"a": 1, "": "x", "b": " c ", "d": None}})
+    assert tolerant.type_connections == {"b": "c"}
+    assert NodeCapabilities.from_dict({"type_connections": ["x"]}).type_connections == {}
+
+
 def test_the_sdk_fills_operations_and_storage_over_what_the_author_set(tmp_path: Path) -> None:
     class Overwriting(_Nodes):
         def capabilities(self) -> CapabilitiesResponse:

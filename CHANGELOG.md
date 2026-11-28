@@ -14,6 +14,7 @@ for the 0.7 infrastructure or Connections surface needs porting: the document's 
 - Capabilities are typed end to end: `account`, `access_methods`, `host`, `permissions`, `nodes`,
   `deployments`, with `contract: 2`. Every `extra` map is gone. The SDK validates the declaration
   (`capabilities_problems`) and fills `operations` with the operations whose routes it mounted.
+  `CapabilitiesResponse.node_type_connections` is `NodeCapabilities.type_connections`.
 - A provider is `InfrastructurePlugin` plus mixins: `NodeProvider`, `DeploymentProvider`,
   `StorageFacet`, `CatalogFacet`, `DnsFacet`. A route is mounted only for an operation the class
   provides: a mixin's abstract methods, or an optional method the class overrides.
@@ -49,10 +50,6 @@ for the 0.7 infrastructure or Connections surface needs porting: the document's 
 
 ## [0.7.0] - Unreleased
 
-- Add primary-table project transitions to the shared preset controller: derive the output
-  project, retain same-project settings, reset defaults across projects with Undo, and preserve
-  explicit saved setups. Scope drafts to the current source project and ignore stale/failed reads.
-- Add `table_project_context` to obtain source identity from an opened 3LC table without row reads.
 - An infrastructure plugin can act with a stored credential. A node can act on a `SECRET`
   Connection for a service the manifest declares: on the calls about that node the worker binds the
   Connection's binding (`current_connection()`), its use (`current_use()`) and its value
@@ -60,6 +57,13 @@ for the 0.7 infrastructure or Connections surface needs porting: the document's 
   value, or with a value granted for another Connection or service, answers 424.
   `CapabilitiesResponse.node_type_connections` names the Connection each node type acts on. Needs a
   Compute Service 1.3 or later.
+- Add primary-table project transitions to the shared preset controller: derive the output
+  project, retain same-project settings, reset defaults across projects with Undo, and preserve
+  explicit saved setups. Scope drafts to the current source project and ignore stale/failed reads.
+- Add `table_project_context` to obtain source identity from an opened 3LC table without row reads.
+- Workers keep the output of PyTorch Inductor's compile workers (`TORCHINDUCTOR_WORKER_SUPPRESS_LOGGING=0`
+  unless the environment sets it), so a compiler error under `torch.compile` reaches the worker's log
+  instead of only an exit status.
 
 - Linux/macOS workers support isolated job processes, with per-job cancellation and cleanup of
   child processes. The optional `prepare_job(ctx)` hook hands transient inputs from the serving

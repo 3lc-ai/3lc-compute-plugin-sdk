@@ -503,6 +503,22 @@ class NodeCapabilities(Wire):
     storage_access: list[Literal["identity", "ambient"]] = field(default_factory=list)
     type_connections: dict[str, str] = field(default_factory=dict)
 
+    @classmethod
+    def from_dict(cls, data: Any) -> Self:
+        """Read a provider's ``nodes``; ``type_connections`` keeps only non-blank string names and ids, stripped."""
+        nodes = super().from_dict(data)
+        raw = _mapping(data).get("type_connections")
+        nodes.type_connections = (
+            {
+                k.strip(): v.strip()
+                for k, v in raw.items()
+                if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+            }
+            if isinstance(raw, Mapping)
+            else {}
+        )
+        return nodes
+
 
 @dataclass
 class DeploymentCapabilities(Wire):
