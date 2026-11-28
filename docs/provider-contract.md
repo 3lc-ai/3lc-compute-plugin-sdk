@@ -798,58 +798,56 @@ period) and `problems`.
 
 ### 9.2 The launch
 
-As the launcher runs it:
+The calls of a launch, in the order a launcher makes them:
 
 1. **Options and size.** `deployment_options(selected)` answers the placement fields with the
    choices valid for what is selected so far; `catalog(purpose="deployment")` answers sizes.
-2. **Check.** The launcher derives the DNS label from the name and refuses a reserved or malformed
-   one itself. `check_deployment` answers what only the provider can know (a label too long for its
-   ingress, a placement that cannot host a deployment, quota), checks the storage asked for against
-   the Connection's `permissions.storage`, and answers the `ingress_key`.
-3. **Allocate.** The launcher allocates the hostnames, checks they are free in its zone and claims
-   them, before prepare, so a prepare that runs long cannot lose the name to another launch.
-4. **Prepare**, only when the provider lists `deployment.prepare`. Called repeatedly until `ready`
-   or `failed`, once per `retry_after_s`. It is idempotent, may create what deployments share (a
-   load balancer, a certificate), and answers the DNS records that must exist for it to finish;
-   the launcher writes them and calls again. Every record name must be under `namespace`; the
-   launcher refuses any other. These records are shared and stay when a deployment goes. Prepare
-   exists because a provider-managed certificate is validated through the launcher's zone while it
-   is created, which can take longer than one call may last. The request carries no bootstrap
-   token: the token is sent once, on create.
-5. **Create.** One call that returns when the machine exists, idempotent on `deployment_id`: a
-   repeat returns the existing machine. It answers `addresses`; the launcher writes the address
-   records. With `hostnames` unset, the provider names the deployment by its own address under
+2. **Check.** `check_deployment` is handed a label already in the shape of section 10. It answers
+   what only the provider can know (a label too long for its ingress, a placement that cannot host
+   a deployment, quota), checks the storage asked for against the Connection's
+   `permissions.storage`, and answers the `ingress_key`.
+3. **Prepare**, only when the provider lists `deployment.prepare`, and only once the hostnames are
+   allocated and claimed. Called repeatedly until `ready` or `failed`, once per `retry_after_s`.
+   It is idempotent, may create what deployments share (a load balancer, a certificate), and
+   answers the DNS records that must exist for it to finish; the launcher writes them and calls
+   again. Every record name must be under `namespace`; a record anywhere else is refused. These
+   records are shared and stay when a deployment goes. Prepare exists because a provider-managed
+   certificate is validated through the launcher's zone while it is created, which can take longer
+   than one call may last. The request carries no bootstrap token: the token is sent once, on
+   create.
+4. **Create.** One call that returns when the machine exists, idempotent on `deployment_id`: a
+   repeat returns the existing machine. It answers `addresses`, at which the launcher points the
+   hostnames. With `hostnames` unset, the provider names the deployment by its own address under
    `sslip.io` (`os.<ip>.sslip.io` and `compute.<ip>.sslip.io`), reports the names in `endpoints`,
    and must declare `deployments.sslip`. With `certificate = "machine"` the machine requests its
    certificates itself once its names resolve to it, so its startup waits for that rather than
    failing on the first attempt. `failure` set means resources exist and the launch did not
-   complete: the launcher saves the report, removes the records and deletes. A launcher without a
-   Config Service sends `bootstrap.record_id` and `bootstrap.token` both empty, and the machine
-   redeems nothing.
-6. **Readiness** is the launcher's: both `endpoints` answer, while `deployment_state` with
-   `diagnostics="baseline"` is followed for the reason a boot fails. In a zone, each endpoint's host
-   must be one of the allocated hostnames; the launcher refuses others.
+   complete; such a deployment is deleted or retained afterwards. A launcher without a Config
+   Service sends `bootstrap.record_id` and `bootstrap.token` both empty, and the machine redeems
+   nothing.
+5. **Readiness.** The deployment is ready when both `endpoints` answer; `deployment_state` with
+   `diagnostics="baseline"` is followed meanwhile for the reason a boot fails. In a zone, each
+   endpoint's host must be one of the allocated hostnames; any other is refused.
 
 Afterwards:
 
-- **Delete.** The launcher removes the deployment's records first, then calls `delete_deployment`,
-  so a name never points at an address about to be freed. It is idempotent; a refused step raises
-  and the launcher retries. The Connection is optional: without one the provider acts with the
-  host's own identity, which is how a launcher deletes a deployment no registry tracks, found
-  through `list_deployments`.
-- **Retain** removes whatever routes traffic to a failed machine and keeps the machine; the
-  launcher removes the records before calling it.
+- **Delete** is called only once the deployment's records are removed, so a name never points at
+  an address about to be freed. It is idempotent; a refused step raises and the call is repeated.
+  The Connection is optional: without one the provider acts with the host's own identity, which is
+  how a deployment no registry tracks, found through `list_deployments`, is deleted.
+- **Retain** removes whatever routes traffic to a failed machine and keeps the machine; it too is
+  called only once the records are removed.
 - **State.** `diagnostics` is `""` for the state alone, `baseline` to follow a boot, or `detailed`
   for the separately granted, more intrusive collector.
 - **List** answers every deployment the account runs, tracked by the launcher or not.
 - **Sweep** releases what a launch or teardown that never finished left in the account: what no
-  `keep` item owns, once older than `grace_s`. It reports `held_addresses` so the launcher can tell
-  which names in its zone point at nothing. It never touches DNS, with one exception: when the
-  launcher sends its `zone` and the items' `name`, a provider that has written records in that zone
+  `keep` item owns, once older than `grace_s`. It reports `held_addresses`: the addresses live
+  deployments hold. It never touches DNS, with one exception: when the request carries the
+  launcher's `zone` and the items' `name`, a provider that has written records in that zone
   itself removes those records, matching only the name shapes and owner values it writes, and never
-  a record whose owner value is the launcher's. The launcher fills `locations` from the
-  `DeploymentResponse.location` of the deployments it tracks on that Connection; the provider adds
-  the Connection's default location. A location no tracked deployment was ever in is not swept.
+  a record whose owner value is the launcher's. `locations` are those of the deployments tracked on
+  the Connection; the provider adds the Connection's default location. A location in neither is
+  not swept.
 
 ### 9.3 The deployment boot contract
 
@@ -907,24 +905,20 @@ a missing parameter the chosen variant needs) raises `InvalidBootInput`, which a
 
 ### 9.4 How a deployment starts its own nodes
 
-A deployment's Compute Service asks the Config Service for grants on the Connection it was
-launched through, like any Compute Service of that organization; the permission option that lets it
-lists the node operations in `PermissionOption.operations`. The binding it receives is the
-`KEYLESS` one. Its plugin's resolver recognises that the machine's own identity is that
-Connection's deployment identity and returns `Ambient`, so the node is created with the
+A deployment's own Compute Service calls its provider on the Connection it was launched through,
+with that Connection's `KEYLESS` binding, for the node operations the permission option lists in
+`PermissionOption.operations`. The plugin's resolver recognises that the machine's own identity is
+that Connection's deployment identity and returns `Ambient`, so the node is created with the
 deployment's attached identity and nothing is assumed. How a plugin recognises it is its own; it
 says so in `host.deployment_of`.
 
-## 10. What the host owns: names and DNS
+## 10. Names and DNS
 
-**Where names come from** is a launcher setting with three values: `zone` (the launcher owns a DNS
-zone and names every deployment in it; `DeploymentRequest.hostnames` is set), `sslip` (the
-deployment is named by its own address; `hostnames` is `null`) and `none` (the host launches no
-deployments).
-
-**Hostname allocation.** The launcher turns a deployment's name into a DNS label: lower case, runs
-of other characters become one hyphen, at most 63 characters, not a punycode label, not a reserved
-label, and not a shared ingress's namespace label (`i-` followed by 20 lowercase hexadecimal
+**The names a provider is handed.** `DeploymentRequest.hostnames` is set when the launcher names
+deployments in its DNS zone, and `null` when the deployment is named by its own address (section
+9.2). A label, as `DeploymentCheckRequest.label` carries it, is lower case letters, digits and
+single hyphens, with no hyphen at either end, at most 63 characters; it is never a punycode label, a
+reserved label, or a shared ingress's namespace label (`i-` followed by 20 lowercase hexadecimal
 characters, or `i-` and the launch's own ingress key). Any other label starting with `i-` is an
 ordinary name. The names have two shapes:
 
@@ -933,17 +927,13 @@ ordinary name. The names have two shapes:
 | `""` | `<label>.<zone>` | `os.<label>.<zone>` | `compute.<label>.<zone>` | `""` |
 | set | `""` | `os-<label>.i-<key>.<zone>` | `compute-<label>.i-<key>.<zone>` | `i-<key>.<zone>` |
 
-The `ingress_key` is whatever opaque string the provider returns from `check`; the launcher neither
+The `ingress_key` is whatever opaque string the provider returns from `check`; the host neither
 derives nor interprets it. That is why `DeploymentCheckRequest` carries the zone: a provider may
 compute the key from it, so an existing shared ingress, its certificate and the names under it stay
-as they are. The launcher records which Connection account each namespace belongs to and refuses a
-key that would put a second account in one.
+as they are. One namespace never holds the deployments of two Connection accounts.
 
-The launcher claims a name with an owner `TXT` record before prepare and writes the address
-records at create; it removes exactly what it wrote.
-
-**The DNS facet.** The launcher writes its zone through the plugin it names in a setting, with the
-launcher's own identity and never a Connection. That plugin implements `DnsFacet`:
+**The DNS facet.** A launcher writes its zone through one plugin that implements `DnsFacet`, called
+with the launcher's own identity and never a Connection:
 
 - `list_records(zone, under="", cursor="")` (`GET /infra/dns/records`): one page of at most 300
   records (`DnsRecords`: `records`, `next_cursor`, `""` on the last page), only names equal to or
@@ -958,17 +948,12 @@ launcher's own identity and never a Connection. That plugin implements `DnsFacet
 **Whose zone, and who may call.** Both DNS routes act only on the zone the host names at call time,
 in the host-owned `x-3lc-launcher-zone` header: the routes answer 400 for a request without the
 header or for any other zone, before the facet runs, and answer 400 for any Connection header. A
-worker cannot tell the host's manager from another caller, so every route that can act with the
-host's own identity (the DNS routes, and the node and deployment routes sent no Connection) is
-reachable only through the host's manager: the host's proxy for a plugin's own pages forwards only
-the reads and settings calls a page makes, removes every host-owned header, and denies anything it
-does not list.
+worker cannot tell the host from another caller, so the host guarantees it: every route that can
+act with the host's own identity (the DNS routes, and the node and deployment routes sent no
+Connection) is called only by the host, never on behalf of a plugin's own page.
 
 The DNS plugin and the deployment provider are independent: a deployment in one cloud can be named
 in a zone another cloud's plugin writes.
-
-**Also the host's:** asking the Config Service for a grant before each call; the deployment record
-and its reports; choosing where a job runs; the node agent; moving data to a node.
 
 ## 11. Storage
 
@@ -1087,69 +1072,3 @@ an identity token. `FakeProvider` is the SDK's in-memory reference implementatio
 operation (`FakeProvider.require_identity_token()` makes its `KEYLESS` method need a token). The
 golden fixtures under `tests/fixtures/contract/` in this repository are the wire form of every type,
 each `{type, route, example}`, emitted by `FakeProvider`.
-
----
-
-## Migration from 0.7
-
-For someone porting a plugin or a host. Nothing below was ever in a released SDK: the
-infrastructure and Connections surfaces exist only on the unreleased 0.5 to 0.7 lines.
-
-**Removed**
-
-- Every `extra` field. Use the typed field (`PresignResponse.cors`), or serve the value from the
-  plugin's own route. `WorkspaceInstance.extra` stays until milestone 2.
-- `CapabilitiesResponse.facets`, `facets_reported`, `lists_workspaces`, `flavors`, `missing`,
-  `region`, `workspace_fields`. Use `operations`, `nodes`, `deployments`.
-- `CreateNodeResponse.managed_by`, `ProjectStorage` and `CreateNodeRequest.project_storage`.
-- `CreateNodeRequest.flavor` and `.workspace`; `CreateNodeResponse.services`, `.ingress`,
-  `.placement`; `WorkspaceRequest`. (After milestone 2. Until then `flavor` is `"workspace"` or
-  empty.)
-- `WorkspaceFacet`, `WorkspaceInstance`, `WorkspaceListing`, `WorkspacePlacement`. (After
-  milestone 2.)
-- `LegacyOwnerCredentialsFacet`, `OwnerCredentialsDescriptor`, `LoginDescriptor`,
-  `RoleDescriptor`, `tlc_plugin_sdk.infrastructure.legacy`, and the request-carried
-  `credentials` and `provider_configs`.
-- `connections.AwsSession`.
-- `ConnectionBinding.metadata`; `.configuration` after milestone 2.
-- `GpuCatalog`, `CpuCatalog`, `preflight_query`, the `gpu_type` and `gpu_types` aliases.
-- `InfrastructurePlugin.implemented_facets`, the `FACET_*` constants, and the route-group
-  builders `core_handlers`, `catalog_handlers` and `legacy_handlers`.
-- `Ambient.region`. Read `Ambient.defaults`.
-- The storage routes without a Connection: each of the twelve now answers 400 without one.
-- `dns_zone_id` and `dns_zone_name` on a create request.
-
-**Renamed or reshaped**
-
-| 0.7 | 0.8 |
-|---|---|
-| `SettingsField` in `missing_fields` (`placeholder`) | `FormField` (`example`); `SettingsField` stays as the settings layer's own type |
-| `CapabilitiesResponse(**self.settings.readiness(s))` | `CapabilitiesResponse(..., **self.readiness())` |
-| `CapabilitiesResponse.node_types`, `pricing`, `node_type_label`, `node_type_connections` | `nodes.types`, `nodes.pricing`, `nodes.type_label`, `nodes.type_connections` |
-| `preflight`, `preflight_with_context`, `GET /infra/preflight` | `check_node`, `POST /infra/nodes/check` |
-| `connection_check`, `connection_check_with_context`, `GET /infra/connection/check` | `verify_connection`, `POST /infra/connection/verify` |
-| `ConnectionCheckRequest` | `VerifyRequest`, `NodeAccessRequest` |
-| `ConnectionCheckResponse` (`metadata`) | `ConnectionVerification` (`account`, `observation`, `facts`) |
-| `gpu_catalog`, `cpu_catalog`, `GET /infra/gpu-catalog`, `/infra/cpu-catalog` | `catalog`, `POST /infra/catalog` |
-| `datacenters`, `Datacenters` (untyped rows), `GET /infra/datacenters` | `locations`, `Locations` (typed `Location` rows), `GET /infra/catalog/locations` |
-| `list_workspaces`, `GET /infra/workspaces` | `list_deployments`, `GET /infra/deployments` |
-| `workspace_placement`, `GET /infra/workspace-placement` | `deployment_options`, `POST /infra/deployments/options` |
-| `workspace_diagnostics`, `GET /infra/workspace-diagnostics/{id}` | `deployment_state(diagnostics="detailed")` |
-| `workspace_retain_failed`, `POST /infra/workspace-retain/{id}` | `retain_deployment`, `POST /infra/deployments/{id}/retain` |
-| `create_node` with `flavor == "workspace"` | `create_deployment`, `POST /infra/deployments` |
-| `register_resolver(provider, kind, fn(binding))` | `register_resolver(provider, fn(ResolveRequest))` |
-| `InfrastructurePlugin` with four abstract node methods | `InfrastructurePlugin` plus the `NodeProvider` mixin |
-| Error body `{detail}` | `{detail, code, remedy, retry_after_s}` |
-| `routes.answer` raising litestar's `HTTPException` | raising `routes.ProviderHTTPError`; mount a private route with `exception_handlers=routes.error_handlers()` |
-| A storage call without a Connection | every storage call carries one |
-
-**Added**
-
-`NodeProvider`, `DeploymentProvider`, `DnsFacet`; `describe_grant`, `prepare_grant_update`,
-`storage_candidates` as typed operations; `ProviderCredential`, `ResolveRequest`,
-`credential_as`, `SecretToken.fields`; `PermissionDenied`, `CredentialExpired`, `RateLimited`,
-`ErrorAnswer`; `OPERATIONS`, `provided_operations`, `capabilities_problems`,
-`InfrastructurePlugin.readiness`; `FakeProvider` for every operation, `connection_headers`, `acting_as`, and
-the conformance groups `connect`, `check`, `deployments` and `dns`;
-`CreateNodeRequest.kind`, `.location`, `.host_id`; `CapabilitiesResponse.contract`,
-`operations`, `account`, `access_methods`, `host`, `permissions`, `nodes`, `deployments`.
