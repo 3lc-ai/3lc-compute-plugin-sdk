@@ -693,6 +693,33 @@ def test_a_request_body_the_contract_refuses_answers_400_on_every_route(tmp_path
         assert r.json()["code"] == "invalid_request" and "bogus" in r.json()["detail"]
 
 
+_GOOD_BINDING = '{"id":"c","provider":"fake","kind":"AMBIENT"}'
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"x-3lc-connection": "not json"},
+        {"x-3lc-connection": "[]"},
+        {"x-3lc-connection": '{"id":"c","provider":"fake"}'},
+        {"x-3lc-connection": '{"id":"c","provider":"fake","kind":"WISHFUL"}'},
+        {"x-3lc-connection": '{"id":"c","provider":"fake","kind":"AMBIENT","account":[]}'},
+        {"x-3lc-connection": '{"id":"c","provider":"fake","kind":"AMBIENT","permissions":[]}'},
+        {"x-3lc-connection": "[" * 4000 + "]" * 4000},
+        {"x-3lc-connection": _GOOD_BINDING, "x-3lc-connection-use": "[]"},
+        {"x-3lc-connection": _GOOD_BINDING, "x-3lc-connection-use": '{"resource_id":1}'},
+        {"x-3lc-connection": _GOOD_BINDING, "x-3lc-connection-token": "{}"},
+    ],
+)
+def test_a_malformed_connection_header_is_the_hosts_request_error_on_an_infrastructure_route(
+    headers: dict[str, str], tmp_path: Path
+) -> None:
+    with PluginHarness(FakeProvider(), plugin_id="fake", config_root=tmp_path) as h:
+        r = h.get("/infra/storage", headers=headers)
+    assert r.status_code == 400, r.text
+    assert set(r.json()) == _ERROR_KEYS and r.json()["code"] == "invalid_request"
+
+
 def test_a_grant_update_needs_the_installed_and_pending_objects(tmp_path: Path) -> None:
     with PluginHarness(FakeProvider(), plugin_id="fake", config_root=tmp_path) as h:
         for body in ({"installed": "x"}, {"installed": {}, "pending": []}, {}):
