@@ -162,7 +162,7 @@ class InfrastructurePlugin(HubPlugin):
 
         Runs under the Connection, after the SDK resolved it. Ask the provider's API who the
         credential is and which account it is in; read back the installed grant when there is
-        one. A step that fails raises; a sample that could not be confirmed is a ``warn`` check; a
+        one. A step that fails raises; a sample that could not be confirmed is a ``warning`` check; a
         refused operation is an ``error`` check.
 
         Args:
