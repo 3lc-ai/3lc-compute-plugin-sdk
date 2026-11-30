@@ -30,8 +30,9 @@ them; until then it is published only to the 3LC staging index, so a plain `pip 
     `get_ui_fragment` (and `compute` if you expose a synchronous endpoint) and `run_job` for
     long-running work; lifecycle hooks ship as safe defaults.
   - **`InfrastructurePlugin`** (`tlc_plugin_sdk.infrastructure`, manifest `kind =
-    "infrastructure"`) for providers that create remote nodes and workspaces: a typed
-    create / state / delete contract plus opt-in facets for storage, catalogs and workspaces.
+    "infrastructure"`) for providers that let 3LC into a cloud account: typed capabilities plus
+    opt-in groups for nodes, deployments, storage, catalogs and DNS, specified in
+    `docs/provider-contract.md`.
 
   There is no `register()` to call — a plugin's metadata lives in its `plugin.toml` manifest (or
   a `[tool.tlc-compute]` table in `pyproject.toml`), and the Hub discovers it from there.
@@ -125,5 +126,5 @@ release. The steps are listed at the top of `.github/workflows/release.yml`.
 
 ## Isolated browser runtime
 
-For SDK 0.7.0 framed hosts, follow the [browser runtime guide](docs/browser-runtime.md) and [agent instructions](docs/agent-guide.md).
+For framed hosts (SDK 0.8.0 and later), follow the [browser runtime guide](docs/browser-runtime.md) and [agent instructions](docs/agent-guide.md).
 The framed runtime supersedes legacy inline/global browser examples in this document.

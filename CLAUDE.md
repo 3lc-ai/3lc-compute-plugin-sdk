@@ -201,5 +201,5 @@ section is the condensed working order.
 
 ## Isolated browser runtime
 
-For SDK 0.7.0 framed hosts, follow the [browser runtime guide](docs/browser-runtime.md) and [agent instructions](docs/agent-guide.md).
+For framed hosts (SDK 0.8.0 and later), follow the [browser runtime guide](docs/browser-runtime.md) and [agent instructions](docs/agent-guide.md).
 The framed runtime supersedes legacy inline/global browser examples in this document.
