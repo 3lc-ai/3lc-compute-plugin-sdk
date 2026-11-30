@@ -1,11 +1,21 @@
 name: Release
 
 # Tag (`v*`) pushes publish to public PyPI via Trusted Publishing (GitHub OIDC, no secrets).
-# To cut a release: bump `version` in pyproject.toml (regenerate uv.lock), update CHANGELOG.md,
-# commit, then push a tag `vX.Y.Z` that matches the version.
+# To cut a release:
+#   1. Release on PyPI the 3lc version the SDK needs. Push the SDK tag only once 3lc's PyPI upload
+#      has finished.
+#   2. Drop the `"3lc" = { index = "staging" }` line from [tool.uv.sources] in pyproject.toml and
+#      relock (`uv lock`), so uv.lock takes 3lc from PyPI and the tag's test job tests the released
+#      3lc. The tag job refuses a uv.lock that takes 3lc from any other index.
+#   3. Set `version` in pyproject.toml to the release, update CHANGELOG.md, commit.
+#   4. Push a tag `vX.Y.Z` that matches the version. Right after 3lc's upload, PyPI's JSON can still
+#      answer 404 from its cache and the tag job then says 3lc is not released: rerun the job.
+#   5. On main, raise `version` in pyproject.toml past the release (relock). Staged builds number
+#      from it, and the staged job refuses a version whose `v` tag exists, since its X.Y.Z.devN
+#      builds would sort below the release.
 #
 # Manual runs build POC wheels for the private staging index (CloudRepo `prereleases`).
-# Build-only is the default; publishing is an explicit input. Build stamps never reach PyPI.
+# Build-only is the default; publishing is an explicit input. Staged builds never reach PyPI.
 
 on:
   push:
@@ -46,6 +56,15 @@ jobs:
           TAG="${GITHUB_REF_NAME#v}"
           echo "pyproject=$PKG tag=$TAG"
           [ "$PKG" = "$TAG" ] || { echo "::error::tag $GITHUB_REF_NAME ($TAG) != pyproject version $PKG"; exit 1; }
+
+      # In source the 3lc floor names the line (>=X.Y.Z.dev0). The release requires the release:
+      # this writes >=X.Y.Z, and refuses a uv.lock that takes 3lc from an index other than PyPI, a
+      # pre-release, local or build-stamped 3lc version, or a 3lc version the requirement needs that
+      # is not on PyPI.
+      - name: Write the release floors
+        run: >-
+          uv run --no-project --python 3.12 --with "packaging>=24"
+          python scripts/release_floors.py pyproject.toml --lock uv.lock
 
       # --no-sources strips [tool.uv.sources] so the released wheel never bakes in a dev
       # index/path override (the published artifact resolves deps from PyPI).
@@ -105,12 +124,23 @@ jobs:
           : "${UV_PUBLISH_USERNAME:?set the CLOUDREPO_USERNAME secret on the 'release' environment}"
           : "${UV_PUBLISH_PASSWORD:?set the CLOUDREPO_PASSWORD secret on the 'release' environment}"
 
-      # The UTC stamp sorts after existing timestamped POC builds. Run + attempt distinguish
-      # concurrent builds and reruns, while numeric segments satisfy ordinary SDK ranges.
-      - name: Stamp build-numbered version
+      # A staged build is the pre-release X.Y.Z.devN, N = run number * 100 + attempt, so it sorts
+      # below the X.Y.Z release and above every earlier X.Y.Z.devN build, and a re-run of a run that
+      # already published gets a version of its own. Once vX.Y.Z is tagged, X.Y.Z.devN would sort
+      # below the release, so the job refuses until pyproject.toml names a later version.
+      - name: Number the staged build
         run: |
           BASE=$(uv version --frozen --output-format json | jq -r '.version')
-          STAGED_VERSION="${BASE}.$(date -u +%Y%m%d%H%M%S).${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/v${BASE}" > /dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::v${BASE} is released; raise the version in pyproject.toml"
+            exit 1
+          elif [ "$rc" -ne 2 ]; then
+            echo "::error::could not list the tags of origin (git ls-remote exit $rc)"
+            exit 1
+          fi
+          STAGED_VERSION="${BASE}.dev$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))"
           uv version --frozen "$STAGED_VERSION"
           echo "staged build version: $STAGED_VERSION"
 
