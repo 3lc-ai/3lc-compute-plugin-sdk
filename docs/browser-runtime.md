@@ -1,6 +1,6 @@
 # Plugin browser runtime
 
-This guide describes the SDK 0.8.0 frame runtime and protocol 1. It supplements
+This guide describes the SDK 0.7.0 frame runtime and protocol 1. It supplements
 [the Python author guide](plugin-guide.md) and the [typed API](api.md).
 It requires a Compute host serving this SDK runtime and a Hub implementing the
 frame bridge. Installing a newer SDK in a plugin alone does not upgrade the host.

@@ -9,7 +9,7 @@ AWS-like provider declares with the typed deployment group (``aws-deployments``)
 deployment created as a workspace node (``aws``), and what an Azure-like, a RunPod-like and a
 machines-like provider declare: the shapes a Hub form is built from. The ``workspace.*``
 operations in ``capabilities.aws.json`` are the transitional surface
-(:mod:`tlc_plugin_sdk.infrastructure.transitional`), removed before 0.8.0 is released.
+(:mod:`tlc_plugin_sdk.infrastructure.transitional`), removed before 0.7.0 is released.
 
 ``python tests/contract_fixtures.py --write`` rewrites ``tests/fixtures/contract/`` after a
 deliberate change to the wire; ``tests/test_infra_fixtures.py`` fails when a type and its fixture

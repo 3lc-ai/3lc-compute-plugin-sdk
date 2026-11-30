@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The browser-side plugin contract. The framed runtime's namespaces (http, jobs, ...) ship in
-// 3lc-compute-plugin-sdk 0.8.0; a page checks `PLUGIN_API.protocol` before using them.
+// 3lc-compute-plugin-sdk 0.7.0; a page checks `PLUGIN_API.protocol` before using them.
 //
 // This file DECLARES the JavaScript surface a plugin's `ui.html` programs against.
 // It does not implement it:
@@ -36,7 +36,7 @@
 // ── Object / Compute service method bags (TlcApi) ──────────────────────────────
 
 /**
- * An inline host's `PLUGIN_API.compute` (before SDK 0.8): only `getHealth()` (GET /health).
+ * An inline host's `PLUGIN_API.compute` (before SDK 0.7): only `getHealth()` (GET /health).
  * A framed page has none; it uses `http.request`.
  */
 export interface TlcComputeService {
@@ -44,7 +44,7 @@ export interface TlcComputeService {
 }
 
 /**
- * An inline host's `PLUGIN_API.objects` (before SDK 0.8). A framed page has none.
+ * An inline host's `PLUGIN_API.objects` (before SDK 0.7). A framed page has none.
  * All methods go through `authFetch` against the object-service URL; object URLs
  * are encoded via `TlcApi.encodeObjectUrl`.
  */
@@ -373,7 +373,7 @@ export interface PluginApi {
   frameVersion?: string;
   has?(capability: string): boolean;
   lifecycle?: { onDispose(callback: () => void): () => void };
-  /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.8). */
+  /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */
   http?: { request(url: string, options?: PluginFetchOptions): Promise<Response> };
   /**
    * `cancel` cancels at once and resolves the compute's answer (`{cancelled}`): for a page's own Stop

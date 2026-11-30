@@ -5,10 +5,10 @@ All notable changes to `3lc-compute-plugin-sdk` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.0] - Unreleased
+## [0.7.0] - Unreleased
 
 The isolated browser runtime for framed pages, the infrastructure provider contract, generation 2
-(`docs/provider-contract.md`), Connections and job credentials. Needs a Compute Service 1.3 or
+(`docs/provider-contract.md`), Connections and job credentials. Needs a Compute Service 1.2 or
 later.
 
 A minor version, not a patch: framed pages get a different `PLUGIN_API`. In particular,
@@ -262,7 +262,7 @@ porting to the provider contract.
 - The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
   specification in `docs/provider-contract.md`. A provider reports no project root: the host
   carries it in the job.
-- Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
+- Transitional, removed before 0.7.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
   (`tlc_plugin_sdk.infrastructure.transitional`).
