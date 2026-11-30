@@ -269,3 +269,76 @@ def test_repo_pyproject_has_a_release_floor() -> None:
     _, reqs = rf.rewrite_floors((_SCRIPT.parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
     assert [r.name for r in reqs] == ["3lc"]
     assert all(".dev" not in str(r) for r in reqs)
+
+
+def _lock(name: str = "3lc", source: str = '{ registry = "https://pypi.org/simple" }') -> str:
+    return textwrap.dedent(
+        f"""\
+        version = 1
+
+        [[package]]
+        name = "anyio"
+        version = "4.9.0"
+        source = {{ registry = "https://pypi.3lc.ai/repositories/prereleases/" }}
+
+        [[package]]
+        name = "{name}"
+        version = "3.5.0"
+        source = {source}
+        """
+    )
+
+
+def test_lock_from_pypi_is_accepted() -> None:
+    rf.check_lock(_lock())
+    rf.check_lock(_lock(source='{ registry = "https://pypi.org/simple/" }'))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '{ registry = "https://pypi.3lc.ai/repositories/prereleases/" }',
+        '{ git = "https://github.com/3lc-ai/3lc?rev=main" }',
+        '{ editable = "../tlc-monorepo" }',
+    ],
+)
+def test_lock_from_another_source_is_refused(source: str) -> None:
+    with pytest.raises(rf.ReleaseFloorError, match="not from PyPI"):
+        rf.check_lock(_lock(source=source))
+
+
+def test_lock_without_the_first_party_package_is_refused() -> None:
+    with pytest.raises(rf.ReleaseFloorError, match="locks no 3lc"):
+        rf.check_lock(_lock(name="other"))
+
+
+def test_lock_that_does_not_parse_is_refused() -> None:
+    with pytest.raises(rf.ReleaseFloorError, match="does not parse"):
+        rf.check_lock("[[package]\n")
+
+
+def test_main_refuses_a_staging_lock_before_the_rewrite(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "pyproject.toml"
+    source = _pyproject("3lc[pandas]>=3.5.0.dev0,<4.0.0")
+    path.write_text(source, encoding="utf-8")
+    lock = tmp_path / "uv.lock"
+    lock.write_text(_lock(source='{ registry = "https://pypi.3lc.ai/repositories/prereleases/" }'), encoding="utf-8")
+    assert rf.main([str(path), "--lock", str(lock)], _released("3.5.0")) == 1
+    assert path.read_text(encoding="utf-8") == source
+    assert "relock against PyPI" in capsys.readouterr().err
+
+
+def test_main_with_a_pypi_lock_writes_the_release_floor(tmp_path: Path) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text(_pyproject("3lc[pandas]>=3.5.0.dev0,<4.0.0"), encoding="utf-8")
+    lock = tmp_path / "uv.lock"
+    lock.write_text(_lock(), encoding="utf-8")
+    assert rf.main([str(path), "--lock", str(lock)], _released("3.5.0")) == 0
+    assert '"3lc[pandas]>=3.5.0,<4.0.0",' in path.read_text(encoding="utf-8")
+
+
+def test_main_reports_a_missing_lock(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text(_pyproject("3lc[pandas]>=3.5.0.dev0,<4.0.0"), encoding="utf-8")
+    assert rf.main([str(path), "--lock", str(tmp_path / "uv.lock")], _released("3.5.0")) == 1
+    assert "error:" in capsys.readouterr().err

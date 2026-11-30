@@ -13,6 +13,9 @@ this script:
   ``~=`` or ``===`` specifiers) has no unyanked file on PyPI, or when PyPI cannot be read;
 - re-parses the rewritten file and checks it before writing it.
 
+With ``--lock uv.lock`` it first refuses a lock that takes a first-party package from an index other than
+PyPI, so the release is tested against the released first-party versions it requires.
+
 Run it on Python 3.11+ with ``packaging`` available, for instance
 ``uv run --no-project --python 3.12 --with packaging python scripts/release_floors.py``.
 """
@@ -38,6 +41,7 @@ from packaging.version import InvalidVersion, Version
 
 FIRST_PARTY = frozenset({"3lc"})
 PYPI_RELEASE_JSON = "https://pypi.org/pypi/{name}/{version}/json"
+PYPI_REGISTRY = "https://pypi.org/simple"
 NEEDS_RELEASE = frozenset({">=", ">", "==", "~=", "==="})
 ATTEMPTS = 2
 
@@ -193,19 +197,59 @@ def check_released(requirements: Iterable[Requirement], released: Callable[[str,
     """
     for name, version in needed_releases(requirements):
         if not released(name, version):
-            msg = f"{name} {version} is not released on PyPI; release it before this package"
+            msg = (
+                f"{name} {version} is not released on PyPI; release it before this package. Right after an "
+                "upload PyPI can still answer 404 from its cache: then rerun this job"
+            )
             raise ReleaseFloorError(msg)
+
+
+def check_lock(text: str) -> None:
+    """Refuse a ``uv.lock`` that lacks a first-party package or takes one from an index other than PyPI.
+
+    Raises:
+        ReleaseFloorError: The lock does not parse, lacks a first-party package, or locks one from another source.
+    """
+    try:
+        lock = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        msg = f"uv.lock does not parse: {error}"
+        raise ReleaseFloorError(msg) from None
+    packages = lock.get("package", [])
+    found: set[str] = set()
+    for package in packages if isinstance(packages, list) else []:
+        if not isinstance(package, dict):
+            continue
+        name = canonicalize_name(str(package.get("name", "")))
+        if name not in FIRST_PARTY:
+            continue
+        found.add(name)
+        source = package.get("source")
+        registry = source.get("registry") if isinstance(source, dict) else None
+        if not isinstance(registry, str) or registry.rstrip("/") != PYPI_REGISTRY:
+            msg = (
+                f"uv.lock takes {name} {package.get('version')} from {source}, not from PyPI; drop its "
+                "[tool.uv.sources] entry and relock against PyPI before the release"
+            )
+            raise ReleaseFloorError(msg)
+    missing = sorted(FIRST_PARTY - found)
+    if missing:
+        msg = f"uv.lock locks no {', '.join(missing)}"
+        raise ReleaseFloorError(msg)
 
 
 def main(argv: list[str] | None = None, released: Callable[[str, str], bool] = pypi_released) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("pyproject", nargs="?", type=Path, default=Path("pyproject.toml"))
+    parser.add_argument("--lock", type=Path, help="a uv.lock that must take first-party packages from PyPI")
     args = parser.parse_args(argv)
     path: Path = args.pyproject
     try:
+        if args.lock is not None:
+            check_lock(args.lock.read_text(encoding="utf-8"))
         text, first_party = rewrite_floors(path.read_text(encoding="utf-8"))
         check_released(first_party, released)
-    except (ReleaseFloorError, PyPIError) as error:
+    except (ReleaseFloorError, PyPIError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     path.write_text(text, encoding="utf-8")

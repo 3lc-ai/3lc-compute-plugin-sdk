@@ -115,7 +115,13 @@ override in a development checkout does not provide that SDK to users installing
 Public releases still use a `vX.Y.Z` tag whose version matches `pyproject.toml`. Snapshots
 are never published to PyPI. In source the SDK requires the 3lc line it builds against
 (`3lc[pandas]>=3.5.0.dev0`); the release job writes the release floor (`>=3.5.0`) and refuses to
-publish until that 3lc version is released on PyPI, so release 3lc first.
+publish until that 3lc version is released on PyPI, so release 3lc first and push the SDK tag only
+once its PyPI upload has finished. Right after that upload PyPI can still answer 404 from its cache;
+rerun the job then. Before tagging, drop the staging source for 3lc from `[tool.uv.sources]` and
+relock, so the release is tested with the released 3lc; the release job refuses a `uv.lock` that
+takes 3lc from another index. After the tag, raise `version` in `pyproject.toml` on `main`: a
+snapshot run refuses a version that is already tagged, since its `X.Y.Z.devN` would sort below the
+release. The steps are listed at the top of `.github/workflows/release.yml`.
 
 ## Isolated browser runtime
 
