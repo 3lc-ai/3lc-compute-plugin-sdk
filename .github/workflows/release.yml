@@ -1,8 +1,8 @@
 name: Release
 
 # Tag (`v*`) pushes publish to public PyPI via Trusted Publishing (GitHub OIDC, no secrets).
-# To cut a release: bump `version` in pyproject.toml (regenerate uv.lock), update CHANGELOG.md,
-# commit, then push a tag `vX.Y.Z` that matches the version.
+# To cut a release: release on PyPI the 3lc version the SDK needs, bump `version` in pyproject.toml
+# (regenerate uv.lock), update CHANGELOG.md, commit, then push a tag `vX.Y.Z` that matches the version.
 #
 # Manual runs build POC wheels for the private staging index (CloudRepo `prereleases`).
 # Build-only is the default; publishing is an explicit input. Staged builds never reach PyPI.
@@ -48,10 +48,10 @@ jobs:
           [ "$PKG" = "$TAG" ] || { echo "::error::tag $GITHUB_REF_NAME ($TAG) != pyproject version $PKG"; exit 1; }
 
       # In source the 3lc floor names the line (>=X.Y.Z.dev0). The release requires the release:
-      # this writes >=X.Y.Z, and refuses a pre-release or build-stamped 3lc requirement, or a
-      # 3lc X.Y.Z that is not on PyPI.
+      # this writes >=X.Y.Z, and refuses a pre-release, local or build-stamped 3lc version, or a
+      # 3lc version the requirement needs that is not on PyPI.
       - name: Write the release floors
-        run: uv run --no-project --with "packaging>=24" python scripts/release_floors.py pyproject.toml
+        run: uv run --no-project --python 3.12 --with "packaging>=24" python scripts/release_floors.py pyproject.toml
 
       # --no-sources strips [tool.uv.sources] so the released wheel never bakes in a dev
       # index/path override (the published artifact resolves deps from PyPI).
@@ -112,8 +112,8 @@ jobs:
           : "${UV_PUBLISH_PASSWORD:?set the CLOUDREPO_PASSWORD secret on the 'release' environment}"
 
       # A staged build is the pre-release X.Y.Z.devN, N = run number * 100 + attempt, so it sorts
-      # below the X.Y.Z release, above every earlier staged build of the line, and a re-run of a run
-      # that already published gets a version of its own.
+      # below the X.Y.Z release and above every earlier X.Y.Z.devN build, and a re-run of a run that
+      # already published gets a version of its own.
       - name: Number the staged build
         run: |
           BASE=$(uv version --frozen --output-format json | jq -r '.version')

@@ -4,9 +4,15 @@
 
 from __future__ import annotations
 
+import email.message
 import importlib.util
+import io
+import json
+import subprocess
 import sys
 import textwrap
+import urllib.error
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -42,8 +48,8 @@ def _pyproject(*deps: str) -> str:
     ).format(lines=lines)
 
 
-def _released(*versions: str) -> object:
-    return lambda name: set(versions) if name == "3lc" else set()
+def _released(*versions: str) -> Callable[[str, str], bool]:
+    return lambda name, version: name == "3lc" and version in versions
 
 
 def test_dev0_floor_becomes_the_release_floor() -> None:
@@ -82,6 +88,13 @@ def test_optional_dependencies_are_rewritten() -> None:
         "3lc[pandas]>=3.5.0.20261126151233",
         "3lc[pandas]>=3.5.0.1",
         "3lc==3.5.0.dev3",
+        "3lc~=3.5.0rc1",
+        "3lc>3.5.0a1",
+        "3lc<=3.5.0.dev5",
+        "3lc!=3.5.0b2",
+        "3lc==3.5.0+local",
+        "3lc~=3.5.0.20261126151233",
+        "3lc===foo",
     ],
 )
 def test_refuses_a_floor_that_is_not_a_release(dep: str) -> None:
@@ -94,6 +107,145 @@ def test_refuses_a_floor_not_on_pypi() -> None:
     with pytest.raises(rf.ReleaseFloorError, match=r"3lc 3\.5\.0 is not released on PyPI"):
         rf.check_released(reqs, _released("3.4.2", "3.5.0b3"))
     rf.check_released(reqs, _released("3.4.2", "3.5.0"))
+
+
+@pytest.mark.parametrize("dep", ["3lc==3.5.0", "3lc~=3.5.0", "3lc>3.5.0", "3lc===3.5.0", "3lc>=3.4.0,<3.5.0,!=3.4.1"])
+def test_every_needed_version_is_checked_on_pypi(dep: str) -> None:
+    _, reqs = rf.rewrite_floors(_pyproject(dep))
+    with pytest.raises(rf.ReleaseFloorError, match="not released on PyPI"):
+        rf.check_released(reqs, _released("3.4.1"))
+
+
+def test_excluded_and_upper_versions_need_no_release() -> None:
+    _, reqs = rf.rewrite_floors(_pyproject("3lc>=3.4.0,<3.6.0,!=3.4.1,<=3.5.9"))
+    assert rf.needed_releases(reqs) == [("3lc", "3.4.0")]
+
+
+def test_duplicate_requirement_is_rewritten_everywhere() -> None:
+    source = _pyproject("3lc>=3.5.0.dev0") + '\n[project.optional-dependencies]\nfull = ["3lc>=3.5.0.dev0"]\n'
+    text, reqs = rf.rewrite_floors(source)
+    assert ".dev0" not in text
+    assert [str(r) for r in reqs] == ["3lc>=3.5.0", "3lc>=3.5.0"]
+
+
+def test_single_quotes_spaces_markers_and_name_spelling() -> None:
+    source = textwrap.dedent(
+        """\
+        [project]
+        name = "demo"
+        dependencies = ['3LC[pandas] >= 3.5.0.dev0 ; python_version >= "3.11"']
+        """
+    )
+    text, reqs = rf.rewrite_floors(source)
+    assert """'3LC[pandas] >=3.5.0 ; python_version >= "3.11"'""" in text
+    assert [r.name for r in reqs] == ["3LC"]
+
+
+def test_rewrite_outside_the_requirements_is_refused() -> None:
+    source = _pyproject("3lc>=3.5.0.dev0") + '\n[tool.x]\nkeep = "3lc>=3.5.0.dev0"\n'
+    with pytest.raises(rf.ReleaseFloorError, match="beyond its requirements"):
+        rf.rewrite_floors(source)
+
+
+class _Response(io.BytesIO):
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def _release_json(version: str, *yanked: bool) -> bytes:
+    files = [{"filename": f"3lc-{version}-{i}.whl", "yanked": y} for i, y in enumerate(yanked)]
+    return json.dumps({"info": {"version": version}, "urls": files}).encode()
+
+
+def _urlopen(*answers: bytes | Exception) -> tuple[Callable[..., _Response], list[str]]:
+    calls: list[str] = []
+    pending = list(answers)
+
+    def urlopen(url: str, timeout: float) -> _Response:
+        calls.append(url)
+        answer = pending.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return _Response(answer)
+
+    return urlopen, calls
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://pypi.org", code, "error", email.message.Message(), None)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (_release_json("3.5.0", False), True),
+        (_release_json("3.5.0", True, False), True),
+        (_release_json("3.5.0", True, True), False),
+        (_release_json("3.5.0"), False),
+        (_release_json("3.5.1", False), False),
+    ],
+)
+def test_pypi_released_reads_unyanked_files(monkeypatch: pytest.MonkeyPatch, answer: bytes, expected: bool) -> None:
+    urlopen, calls = _urlopen(answer)
+    monkeypatch.setattr(rf.urllib.request, "urlopen", urlopen)
+    assert rf.pypi_released("3lc", "3.5.0") is expected
+    assert calls == ["https://pypi.org/pypi/3lc/3.5.0/json"]
+
+
+def test_pypi_released_is_false_on_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    urlopen, calls = _urlopen(_http_error(404))
+    monkeypatch.setattr(rf.urllib.request, "urlopen", urlopen)
+    assert rf.pypi_released("3lc", "3.5.0") is False
+    assert len(calls) == 1
+
+
+def test_pypi_released_retries_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    urlopen, calls = _urlopen(_http_error(503), _release_json("3.5.0", False))
+    monkeypatch.setattr(rf.urllib.request, "urlopen", urlopen)
+    assert rf.pypi_released("3lc", "3.5.0") is True
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        (_http_error(503), _http_error(500)),
+        (urllib.error.URLError("no route"), TimeoutError("timed out")),
+        (b"not json", b"not json"),
+        (b'{"info": {}}',),
+        (b'{"info": {"version": "3.5.0"}, "urls": "x"}',),
+    ],
+)
+def test_pypi_errors_are_reported(monkeypatch: pytest.MonkeyPatch, answers: tuple[bytes | Exception, ...]) -> None:
+    urlopen, _ = _urlopen(*answers)
+    monkeypatch.setattr(rf.urllib.request, "urlopen", urlopen)
+    with pytest.raises(rf.PyPIError):
+        rf.pypi_released("3lc", "3.5.0")
+
+
+def test_main_exits_1_when_pypi_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    urlopen, _ = _urlopen(urllib.error.URLError("no route"), urllib.error.URLError("no route"))
+    monkeypatch.setattr(rf.urllib.request, "urlopen", urlopen)
+    path = tmp_path / "pyproject.toml"
+    source = _pyproject("3lc[pandas]>=3.5.0.dev0,<4.0.0")
+    path.write_text(source, encoding="utf-8")
+    assert rf.main([str(path)]) == 1
+    assert path.read_text(encoding="utf-8") == source
+    assert "error: could not read https://pypi.org/pypi/3lc/3.5.0/json" in capsys.readouterr().err
+
+
+def test_cli_refuses_a_pre_release_requirement(tmp_path: Path) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text(_pyproject("3lc[pandas]>=3.5.0b1,<4.0.0"), encoding="utf-8")
+    result = subprocess.run([sys.executable, str(_SCRIPT), str(path)], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "pre-release" in result.stderr
 
 
 def test_main_writes_the_release_floor(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
