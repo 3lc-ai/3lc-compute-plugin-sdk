@@ -5,6 +5,113 @@ All notable changes to `3lc-compute-plugin-sdk` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - Unreleased
+
+The infrastructure provider contract, generation 2 (`docs/provider-contract.md`): a typed,
+vendor-neutral contract for nodes, deployments, storage and DNS. Needs a Compute Service 1.3 or
+later.
+
+A minor version, not a patch: an infrastructure plugin written against 0.7 needs porting to the
+provider contract. Plugin pages, jobs and service plugins are unchanged.
+
+### Added
+
+- Capabilities are typed end to end: `account`, `access_methods`, `host`, `permissions`, `nodes`,
+  `deployments`, `missing_fields` and `requires_connection`, with `contract: 2`. The SDK validates
+  the declaration (`capabilities_problems`) and fills `operations` with the operations whose routes
+  it mounted. Every wire type is a dataclass with `from_dict` and `to_dict`; optional keys are
+  omitted when unset.
+- A provider is `InfrastructurePlugin` plus mixins: `NodeProvider`, `DeploymentProvider`,
+  `StorageFacet`, `CatalogFacet`, `DnsFacet`. A route is mounted only for an operation the class
+  provides: a mixin's abstract methods, or an optional method the class overrides.
+- Connect an account: `describe_grant`, `prepare_grant_update`, `verify_connection`,
+  `connection_node_access` and `storage_candidates`, with `Grant`, `GrantObservation`,
+  `ConnectionVerification` and `ConnectionPermissions`. Node-access setup carries the reviewed
+  `storage_access` and its `expected_revision` (`NodeAccessRequest`), so a provider applies exactly
+  what an administrator reviewed and refuses a stale review.
+- Nodes: `CreateNodeRequest` carries `kind`, `location`, `host_id`, `storage_roots`, `storage_id`
+  and `compute_spec` (the requirement for the node agent's own distribution, an exact pin or a
+  range); `create_node` is idempotent on `node_id`. `CreateNodeResponse` carries `location` and
+  `hourly_rate`, which the host saves on the node record and the Hub shows. A created node is reached
+  by its `agent_url` alone: the host talks to the node agent, which proxies its traffic to the
+  node's loopback-only workers; `CreateNodeRequest.ports` are the browser-facing app ports a
+  provider exposes besides `agent_port`. `NodeStateResponse` carries bootstrap diagnostics, and the
+  `pending` and `exited` states; `node_diagnostics` answers `GET /infra/nodes/{id}?diagnostics=true`.
+  `check_node` (`POST /infra/nodes/check`) checks a node before it is created. One typed `catalog`
+  (`Offer`) and `locations` describe what can be started where.
+- Deployments: options, check, prepare, create, state, delete, retain, list and sweep, with the
+  launcher's DNS zone written through `DnsFacet`. A deployment's machine boots from the SDK's
+  `deployment_boot.render_deployment_script`.
+- Storage (`StorageFacet`): listing, create and delete, presign, object listing and delete,
+  transfers and bundles, with `StorageCapabilities`, `StorageItem` (and its `access`),
+  `StorageListing`, `Region`, `CreateStorageRequest`, `StorageDeleted`, `PresignRequest`,
+  `PresignResponse`, `ObjectListing`, `DeleteObjectsRequest`, `TransferRequest` and
+  `BundleRequest`. Every storage route needs a Connection. Transfers and bundles are served by the
+  SDK over the registries the plugin returns from `transfer_registry(url)` / `bundle_registry(url)`,
+  with ids validated centrally; their background work runs in the starting request's context, so it
+  acts with that request's Connection. `BundleRegistry.start` names an unnamed archive after the URL
+  it is given (`shared.storage_bundle.default_bundle_name`).
+- Storage transfers refresh object discovery: `TransferRegistry` tells 3LC object discovery
+  (`tlc.discovery.notify_write` / `notify_delete`) about every table, run and `.3lc.yaml` object a
+  transfer wrote or removed, once the transfer has finished, and only for objects whose copy or
+  delete succeeded. A notification that fails adds to the status's `warnings` instead of failing
+  the transfer. `notify_change=` substitutes or silences the notifier.
+  `shared.storage_transfer.notify_storage_deletes(urls, removed_folders=...)` does the same for a
+  plugin that deletes raw storage itself.
+- `tlc_plugin_sdk.connections`: the Connection a request acts on, resolved before the handler. The
+  host sends the non-secret binding in `x-3lc-connection` (`account`, `access`, `defaults`,
+  `permissions`, `grant_ref`; it names no vendor) and what it is used for in `x-3lc-connection-use`
+  (`current_use()`). `AMBIENT` resolves to `Ambient` and never falls back to saved keys; `KEYLESS`
+  through `register_resolver(provider, resolver)`, which takes a `ResolveRequest` and returns the
+  plugin's own credential class (`ProviderCredential`), read back with `credential_as(cls)`;
+  `SECRET` binds the value the host sends beside the binding (`current_credential(service)`), with no
+  resolver. `SecretToken.fields()` reads a value of several fields. A malformed or repeated header
+  answers 400, a binding the worker cannot resolve 424.
+- The Connection middleware refuses a binding over 8 KiB and a credential header over 4 KiB with
+  a sentence, and refuses any Connection header on the routes that read the host's own identity
+  (capabilities, the grant, DNS). The worker serves with a 64 KiB request-head limit.
+- Every error answer is `{detail, code, remedy, retry_after_s}`, scrubbed of the plugin's secrets
+  and the request's tokens — never an opaque 500. `tlc_plugin_sdk.infrastructure.errors`:
+  `ProviderError` (502), `InvalidRequest` (400), `NotFound` (404), `NotConfigured` (409),
+  `Conflict` (409), `NotSupported` (501), `PermissionDenied` (403), `CredentialExpired` (424) and
+  `RateLimited` (429); `ProviderError` takes `remedy` and `retry_after_s`.
+  `routes.error_handlers()` gives a plugin-private route the same body. Any other exception a
+  provider raises, a bare `ValueError` or `TypeError` included, answers 502 `provider_error`:
+  raise `InvalidRequest` for a request that cannot be served. A settings validator's `ValueError`,
+  the transfer engine's `TransferError` and `deployment_boot.InvalidBootInput` answer 400.
+- `InfrastructurePlugin.describe_error(exc)`: the sentence an exception the provider did not word
+  is answered with on every SDK-mounted route, and the error a registry's background job records.
+  The default is the exception's text scrubbed of `secret_values()`; the SDK scrubs the raw text and
+  the hook's answer, then truncates; a hook that raises or answers `""` falls back to the scrubbed
+  raw text. `scrub()` is in `tlc_plugin_sdk.infrastructure.errors`.
+- **`tlc_plugin_sdk.shared.settings`: a plugin's settings from one dataclass.**
+  `PluginSettings(cls, plugin_id)` gives `load`, `save` (secrets keep on `""` and clear on `"-"`,
+  fields merged by annotation, `validate=`/`coerce=`/`clearable=` per field, a `normalise()` hook),
+  `redacted`, `secret_values`, `missing_fields`, `readiness` and `field_view`; `secret()` and
+  `option()` carry the prompt and merge metadata (an unlabelled `secret()` is never prompted for).
+  Nested dataclass rows are re-hydrated on load. An infrastructure plugin that sets
+  `settings = PluginSettings(...)` gets `GET/POST /settings`.
+- **`tlc_plugin_sdk.infrastructure.testing`: the conformance kit.** `check_provider` /
+  `assert_conformant` drive a provider through its routes in-process and report every check by
+  group, with `connection_headers` to run under a chosen Connection; the default run needs no
+  cloud, and options add the node, deployment, DNS and storage lifecycles. Also a CLI (`python -m
+  tlc_plugin_sdk.infrastructure.testing <plugin_dir>`). `FakeProvider` implements every operation
+  in memory as the reference implementation. One golden JSON fixture per wire type is in
+  `tests/fixtures/contract/`.
+- The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
+  specification in `docs/provider-contract.md`. A provider reports no project root: the host
+  carries it in the job.
+- Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
+  "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
+  operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
+  (`tlc_plugin_sdk.infrastructure.transitional`).
+
+### Removed
+
+- `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
+  `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
+  alias of `node_type`.
+
 ## [0.7.0] - Unreleased
 
 - An infrastructure plugin can act with a stored credential. A node can act on a `SECRET`

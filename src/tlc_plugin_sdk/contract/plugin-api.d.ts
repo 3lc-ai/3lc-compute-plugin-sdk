@@ -36,7 +36,7 @@
 // ── Object / Compute service method bags (TlcApi) ──────────────────────────────
 
 /**
- * An inline host's `PLUGIN_API.compute` (SDK 0.6 and earlier): only `getHealth()` (GET /health).
+ * An inline host's `PLUGIN_API.compute` (before SDK 0.7): only `getHealth()` (GET /health).
  * A framed page has none; it uses `http.request`.
  */
 export interface TlcComputeService {
@@ -44,7 +44,7 @@ export interface TlcComputeService {
 }
 
 /**
- * An inline host's `PLUGIN_API.objects` (SDK 0.6 and earlier). A framed page has none.
+ * An inline host's `PLUGIN_API.objects` (before SDK 0.7). A framed page has none.
  * All methods go through `authFetch` against the object-service URL; object URLs
  * are encoded via `TlcApi.encodeObjectUrl`.
  */
