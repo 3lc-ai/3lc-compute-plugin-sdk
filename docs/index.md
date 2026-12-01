@@ -27,7 +27,7 @@ pip install 3lc-compute-plugin-sdk          # import name: tlc_plugin_sdk
 
 The [plugin template](https://github.com/3lc-ai/3lc-compute-plugin-template) is the place to
 start; the [example plugin](https://github.com/3lc-ai/3lc-compute-plugin-example) is a runnable
-tour of the whole contract. The 0.6 line is the contract the Hub and Compute Service 1.2
+tour of the whole contract. The 0.7 line is the contract the Hub and Compute Service 1.2
 implement.
 
 ```{toctree}
