@@ -167,7 +167,9 @@ def _hostname(value: str) -> str:
 
 
 # The uv release the bootstrap installs. Pinned: the installer is fetched over the network and runs as root.
-UV_VERSION = "0.8.22"
+# It must admit a pre-release that only a dependency's floor names (a staged ``3lc-compute`` requiring
+# ``3lc-compute-plugin-sdk>=X.Y.0.dev0``), which uv 0.8 refuses.
+UV_VERSION = "0.13.10"
 UV_INSTALL = f"curl -LsSf https://astral.sh/uv/{UV_VERSION}/install.sh | sh"
 
 
