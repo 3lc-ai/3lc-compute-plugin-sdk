@@ -59,7 +59,7 @@ Two repos go with this guide: the
 viable plugin as a GitHub template repository (with a `/create-plugin` skill for coding
 agents), and the [**example plugin**](https://github.com/3lc-ai/3lc-compute-plugin-example),
 Mission Control, is a runnable tour of every surface below with an annotated manifest and a
-test suite. Both are on the 0.6 line, the contract the Hub and Compute Service 1.2 implement.
+test suite. Both are on the 0.7 line, the contract the Hub and Compute Service 1.2 implement.
 
 **Flow:**
 
@@ -116,7 +116,7 @@ id = "my-plugin"                    # URL-safe slug
 name = "My Plugin"                  # Display name
 description = "Analyzes table data quality."
 version = "1.0.0"
-min_service_version = "1.2.0"       # Minimum compute service version: the one implementing the SDK line you pin (0.6 → 1.2)
+min_service_version = "1.2.0"       # Minimum compute service version: the one implementing the SDK line you pin (0.7 → 1.2)
 # min_frontend_version = "1.2.0"    # Minimum Hub version, only when ui.html needs a Hub 1.2 feature (<tlc-table-field>, TlcPicker, showResult)
 icon = "🔍"                         # Fallback emoji
 # 16x16 SVG, inline in the manifest:
@@ -710,7 +710,7 @@ A workspace request's `workspace` object is a `WorkspaceRequest`. Besides what t
   name, `deploy.example.com`). A provider that supports hostnames gives the workspace a stable
   address and public names `<deployment>.<zone>` under that zone, derived from `name`, and
   removes them when the workspace goes. Both empty (the default) leaves the provider's own
-  naming. The fields exist from SDK 0.5.3 on; every host on the 0.6 line sends them.
+  naming. The fields exist from SDK 0.5.3 on; every host on the 0.7 line sends them.
 
 A workspace created the legacy way, with its owner's keys, carries none of these; the SDK strips
 that request's transient `credentials` and `provider_configs` (see the legacy facet below).
@@ -2026,10 +2026,10 @@ compatibility on `MAJOR.MINOR`. (Earlier 0.x lines split this into separate `PY_
 `JS_CONTRACT` markers; those were removed in 0.3 — there is one axis now.)
 
 Each Hub release implements one line: the Compute Service and the Hub **1.2** implement the
-**0.6** line, so a plugin pinning `>=0.6.1,<0.7.0` sets `min_service_version = "1.2.0"` — a
+**0.7** line, so a plugin pinning `>=0.7.0,<0.8.0` sets `min_service_version = "1.2.0"` — a
 1.1 service would refuse its worker on contract skew anyway, and the manifest floor turns that
 into a greyed-out card with a reason. The Hub reports the line it implements as
-`PLUGIN_API.contractVersion` (`"0.6"`), and a plugin's worker reports its SDK version on
+`PLUGIN_API.contractVersion` (`"0.7"`), and a plugin's worker reports its SDK version on
 `/health`; the plugin card shows the skew when the two lines differ.
 
 **Per-feature SDK floors.** The typed request models drop keys they do not know, so a plugin
@@ -2041,7 +2041,7 @@ worker is older, refuses the request with a sentence naming the plugin, its SDK 
 floor; the plugin card carries the same sentence. A pre-release of the floor counts as the floor,
 and an unknown version refuses nothing.
 
-At Compute 1.2 that table is empty: every field the host sends exists on the whole 0.6 line,
+At Compute 1.2 that table is empty: every field the host sends exists on the whole 0.7 line,
 so a plugin on the line is never refused a feature. The mechanism stays for a later release
 that adds a field inside a line.
 
@@ -2188,7 +2188,7 @@ fetched.
 - [ ] `runtime.entrypoint` points at the behavior class (`"pkg.module:ClassName"`)
 - [ ] Plugin class subclasses `ComputePlugin` (or `HubPlugin`) — behavior-only, no metadata attrs, no `register()`
 - [ ] `version` set to meaningful SemVer (not just "1.0.0")
-- [ ] `min_service_version` set to the Compute Service that implements the SDK line you pin (`1.2.0` for the 0.6 line); `min_frontend_version` only when the UI needs a Hub 1.2 feature
+- [ ] `min_service_version` set to the Compute Service that implements the SDK line you pin (`1.2.0` for the 0.7 line); `min_frontend_version` only when the UI needs a Hub 1.2 feature
 - [ ] `[runtime] data_inputs` / `data_outputs` name the run-body keys that carry data; `remote_capable` says whether a run may leave the host
 - [ ] Tests run the routes through `tlc_plugin_sdk.harness`, `run_job` through a recording `JobContext`, and the fragment through `tlc_plugin_sdk.lint`
 - [ ] `icon_svg` set to an inline 16x16 SVG literal in the manifest
