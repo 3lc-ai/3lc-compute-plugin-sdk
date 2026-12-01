@@ -915,6 +915,8 @@ class _Run:
                 )
                 if options is None:
                     break
+                if not placement:
+                    self.first_placement_field(options)
                 chosen = dict(placement)
                 for f in options.placement:
                     value = f.default or (f.choices[0].id if f.choices else "")
@@ -1026,6 +1028,26 @@ class _Run:
         if self.listed("deployment.sweep"):
             r = self.call("POST", "/infra/deployments/sweep", json_body=SweepRequest(grace_s=3600.0).to_dict())
             self.round_trips("deployments: POST /infra/deployments/sweep answers a SweepReport", r, SweepReport)
+
+    def first_placement_field(self, options: DeploymentOptions) -> None:
+        """The first placement field is the location a deployment catalog is priced at."""
+        if not self.check("deployments: the options answer at least one placement field", bool(options.placement)):
+            return
+        first = options.placement[0]
+        value = first.default or (first.choices[0].id if first.choices else "")
+        if not value or not self.listed("catalog"):
+            return
+        request = CatalogRequest(purpose="deployment", location=value)
+        r = self.call("POST", "/infra/catalog", json_body=request.to_dict())
+        found = self.round_trips(
+            "deployments: the deployment catalog answers at the first placement field's value", r, Catalog
+        )
+        if found is not None:
+            self.check(
+                "deployments: the deployment catalog accepts the first placement field's value",
+                not found.error,
+                f"{first.key}={value}: {found.error[:200]}" if found.error else f"{first.key}={value}",
+            )
 
     def dns(self) -> None:
         if not self.listed("dns"):
