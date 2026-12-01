@@ -16,11 +16,13 @@ pip install 3lc-compute-plugin-sdk          # import name: tlc_plugin_sdk
 
 > **Distribution `3lc-compute-plugin-sdk` · import `tlc_plugin_sdk`.**
 
-**PyPI carries the 0.4 contract line until Hub 1.2 ships.** The 0.7 line this README and the
-guide describe (the plugin hierarchy, infrastructure plugins, Connections, the harness and the
-lint) is the contract the Hub and Compute Service 1.2 implement and is released to PyPI with
-them; until then it is published only to the 3LC staging index, so a plain `pip install` gets a
-0.4 SDK without it — see [Snapshot builds](#snapshot-builds) for installing a 0.7 snapshot.
+**PyPI carries the 0.4 contract line until Hub 1.2 ships.** The 0.8 line this README and the
+guide describe (the plugin hierarchy, infrastructure plugins on generation 2 of the provider
+contract, Connections, the harness and the lint) is the contract the Hub and Compute Service 1.3
+implement. The 0.7 line, on the `0.7` branch, is the one the Hub and Compute Service 1.2 implement
+and is released to PyPI with them. Until its release each line is published only to the 3LC
+staging index, so a plain `pip install` gets a 0.4 SDK without it — see
+[Snapshot builds](#snapshot-builds) for installing a snapshot.
 
 ## What it gives you
 
@@ -86,7 +88,7 @@ runs in its own isolated environment.
 
 ## Status
 
-**0.7 is the current contract line — the one the Hub and Compute Service 1.2 implement.** Within 0.x the contract still evolves — mostly additively,
+**0.8 is the current contract line — the one the Hub and Compute Service 1.3 implement, with generation 2 of the infrastructure provider contract. 0.7 is the line the Hub and Compute Service 1.2 implement.** Within 0.x the contract still evolves — mostly additively,
 but a coordinated breaking change may land on a MINOR bump while the fleet re-pins in lockstep (0.3
 did: `JobContext.result` took a positional `url`, and the `PY_CONTRACT`/`JS_CONTRACT` axes
 collapsed into `SDK_CONTRACT_VERSION`). Anything reshaping the core still waits for a major bump. In
