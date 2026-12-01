@@ -5,177 +5,16 @@ All notable changes to `3lc-compute-plugin-sdk` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.7.0] - Unreleased
+## [0.8.0] - Unreleased
 
-The isolated browser runtime for framed pages, the infrastructure provider contract, generation 2
-(`docs/provider-contract.md`), Connections and job credentials. Needs a Compute Service 1.2 or
+The infrastructure provider contract, generation 2 (`docs/provider-contract.md`): a typed,
+vendor-neutral contract for nodes, deployments, storage and DNS. Needs a Compute Service 1.3 or
 later.
 
-A minor version, not a patch: framed pages get a different `PLUGIN_API`. In particular,
-`PLUGIN_API.compute` (an inline host's compute service) and `objects` are gone. Plugin pages
-written for inline hosts need migrating. An infrastructure plugin written against 0.5 needs
-porting to the provider contract.
+A minor version, not a patch: an infrastructure plugin written against 0.7 needs porting to the
+provider contract. Plugin pages, jobs and service plugins are unchanged.
 
 ### Added
-
-#### Plugin pages and the browser runtime
-
-- Package the canonical isolated browser runtime and Python asset loader with typed
-  namespaced helpers, automatic job tracking and local lifecycle cleanup.
-- `http.request` is the host-mediated request (not `compute.request`, so a check for
-  `PLUGIN_API.compute` cannot pass on an inline host).
-- `jobs.cancel` cancels at once and resolves the compute's `{cancelled}`; `jobs.confirmCancel`
-  opens the Hub's stop dialog. Legacy `PluginJobs.cancel` cancels; `CancelJob` confirms.
-- `ui.confirm(title, body, {okLabel, danger})` asks the Hub's yes/no question over the whole
-  window and resolves true when confirmed. The node list `nodes.mount` draws asks through it.
-- `[ui] layout = "fill"`, `nav.href`, a frame address that follows the Hub's, and
-  `storage.choose/remembered`.
-- The Hub's stylesheets and libraries may arrive as text (`{css}`, `{js}`): the frame's `ready`
-  says `inlineAssets: 1`, so a frame on a public Compute never fetches from a Hub on a private
-  address, which Chrome's Local Network Access blocks.
-- Forward request aborts, and dispose sockets/listeners/observers without cancelling jobs.
-- A link written as a Hub path (`<a href="/projects/…">`, as "Open in Project" is) goes to the Hub
-  through `nav.go`, or `nav.open` for a new tab. `/api/` paths, `download` links and absolute links
-  are left alone.
-- Flow frames shrink after content collapses or is removed; measure the content root independently
-  of the iframe viewport, including child margins and floats. Fill pages remain host-sized.
-  The root's `flow-root` is a rule without specificity, so a `display` the page sets on the root wins.
-- Document frame ownership, capabilities, errors, long-session recovery, migration,
-  release gates and plugin-authoring agent workflows.
-- `tlc_plugin_sdk.shared.preset_ui`: the preset bar, `_tlcPluginPresets()`, one line at the top of a
-  plugin's form. A select lists Default settings and the saved presets, each with a hint and its age
-  (when it was last used for a run, else when it was saved); Save as… opens a themed naming dialog
-  (a taken name asks before replacing), with keyboard dismissal, focus restoration and visible save
-  errors; the selected entry gains "· modified" once the form differs from it. Where the Hub can
-  (`TlcPicker.onRemove`), each saved preset has a trash button in the list, which deletes it at once;
-  elsewhere the trash beside the select deletes the selected preset. A preset is a template of the
-  whole form, inputs included: picking one fills the form, only Save writes one, a run never does.
-  `update()` saves changes and `submitted()` clears an accepted job's draft without changing its
-  saved preset. Drafts are scoped to their deployment, storage, project, launch inputs and source
-  project; external table/folder launches start a new modified default setup instead of restoring
-  stale inputs. Primary-table project transitions derive the output project, retain same-project
-  settings, reset defaults across projects with Undo, and preserve explicit saved setups. The bar
-  runs on the plugin's existing config routes, so saved configs appear as presets unchanged. It
-  supersedes `shared.config_ui`'s config bar. Declared as `TlcPresetOptions` / `TlcPresetControl` in
-  the contract; guide → "Presets". A `summary` may return a list of parts; empty ones are left out.
-- `table_project_context` obtains source identity from an opened 3LC table without row reads.
-- `tlc_plugin_sdk.lint` checks a plugin's UI fragment against the Hub's styling conventions: no hardcoded
-  colours, no inline `background`/`box-shadow`/`color`, no `!important` or `position: fixed`, and every rule in
-  the fragment's `<style>` scoped by a class or id named after the plugin. Run it as
-  `python -m tlc_plugin_sdk.lint src/`, or call `lint_plugin()` from a test (plugin guide, "Check a fragment").
-- The contract declares `<tlc-table-field>` (`TlcTableFieldElement`), the Hub 1.2 field for a table
-  URL with its Browse… button. Browse…, or a double-click in the empty field, opens Browse Tables,
-  which opens at the field's table and tags the tables the plugin's other table fields hold. The
-  element is the field: plugin code reads and writes its `value` by id, and its `input` and `change`
-  events bubble. Its `tagged` list names more tables as the field's selection, for a field that adds
-  to a list. The guide's Forms section describes it; a plugin that uses it sets
-  `min_frontend_version = "1.2.0"`.
-- The contract declares `TlcPicker`, the list a dropdown opens on a Hub 1.2 or later, in place of the
-  operating system's menu. A plain `<select>` gets it with no change to the plugin;
-  `TlcPicker.open()` shows it for other menus, with hints and removable rows (`onRemove()`;
-  `remove.confirm` is optional, and without it a row is removed at once). The guide's Forms section
-  describes both, the option attributes `data-hint` and `data-removable`, and `data-native-select`,
-  which keeps the system menu.
-- **`PLUGIN_API.showResult(target, result, options?)` draws the Hub's result box.** It takes the
-  `{success, message, details}` dict a run returns and draws the message, optional `extra` HTML and
-  the details, with a close button (✕) that removes the box. Declared optional (`PluginResult`,
-  `PluginResultOptions`): older frontends do not have it, so feature-detect.
-- **`PLUGIN_API.mountNodes(element, options?)`** (optional bridge member). An infrastructure plugin
-  page can draw the host's own node list for its provider: state, cost, startup history, auto-off,
-  rename, Terminate/Dismiss and the provider's History ledger. Returns `{refresh(), destroy()}`.
-  Feature-detect it; older hosts do not define it.
-- **`PLUGIN_API.createNode(providerId, request?, onNote?)`** (optional bridge member). An
-  infrastructure plugin page's "Spin up" runs the host's node-create flow (missing settings, the
-  node check, the Connection chooser, the create and its error dialog) instead of posting to
-  `/api/infra/nodes` itself. Resolves the node, or `false`. Feature-detect it.
-- **`PLUGIN_API.chooseCredential(service)` / `PLUGIN_API.credential(service)`** (optional bridge
-  members): the host's Connection chooser for a declared service, and the remembered choice.
-- Browser contract (`plugin-api.d.ts`): `getRunTarget()` returns `PluginRunTarget`, with the Hub's
-  `label` for the target and a node's `files_root`; `planRun?(body)` previews the host's data plan
-  for a run body (`PluginRunPlan`, `PluginRunPlanRef`), always resolves to a plan on a Hub 1.2 host
-  and rejects when the run cannot be planned; the browser never sends `_alias_overrides`.
-  `getConfig("deployment_name")` returns the label the Hub shows for the deployment;
-  `nodeHourlyCost?(node)` renders a node record's hourly quote as a USD/hour label, or "Cost
-  unavailable". The shared-widget globals are declared as shipped: `_tlcBindAliasAutoUpdate` with
-  all six parameters, and `_tlcAliasReviewCopy`, `_tlcProjectLocationHtml`,
-  `_tlcBindProjectLocation`, `_tlcGetProjectRoot`, `_tlcSelectedProjectRoot`,
-  `_tlcDefaultProjectRoot`, `_tlcStorageOf`, `_tlcRootLabel`, `_tlcRunTarget` and
-  `_tlcComputeIsHere`.
-
-#### Jobs and workers
-
-- Linux/macOS workers support isolated job processes, with per-job cancellation and cleanup of
-  child processes. The optional `prepare_job(ctx)` hook hands transient inputs from the serving
-  worker to its job over private local IPC. Long-running services keep their shared runtime.
-- Worker `job_status_recovery` capability and authenticated `GET /jobs/{id}/status` for
-  recovering generic progress and outcomes after a controller disconnect. A finished outcome
-  is saved without granted credentials; a worker restarted mid-job reports interruption rather
-  than claiming the job is still running. Disconnecting the event stream does not cancel work.
-- **`ctx.project_root_url`: the project root a job writes to.** The host resolves it at submit and
-  stamps it into the run body as `project_root_url` (exported as `PROJECT_ROOT_KEY`); a plugin that
-  creates tables or runs passes it as `root_url` to the core library instead of relying on its
-  worker's environment. A body from an older host falls back to the worker's own `tlc` root.
-- **Manifest `[runtime] data_inputs` and `data_outputs`.** Dotted keys into the run body naming the
-  data a run reads and the places it writes, for the host to plan and check against the run target.
-  `harness.read_manifest()` validates both (`Manifest.data_inputs`, `Manifest.data_outputs`;
-  `parse_data_keys()`) and refuses a wrong shape. See the guide's "Data inputs and run targets".
-- Reviewed project destinations stay consistent: run plans report their resolved root;
-  preparation and submission refuse a changed destination and ask for a fresh review. Accepted
-  jobs keep the stamped root through execution.
-- Workers keep the output of PyTorch Inductor's compile workers (`TORCHINDUCTOR_WORKER_SUPPRESS_LOGGING=0`
-  unless the environment sets it), so a compiler error under `torch.compile` reaches the worker's log
-  instead of only an exit status.
-- `config_store.config_root()` reads the `TLC_PLUGIN_CONFIG_DIR` environment variable, per call, after
-  the in-process `CONFIG_ROOT` override and before `~/.3lc-plugin-configs`, so a host can give its
-  workers their own saved-config root. A store under that root does not migrate a `legacy_dir`.
-- **`tlc_plugin_sdk.harness`: run a plugin's routes in-process, without a compute service.**
-  `PluginHarness` builds the same Litestar app a worker serves and calls it directly — no host,
-  supervisor, socket or sign-in — for headless tests and smoke checks of a plugin's own routes
-  plus `/health`, `/ui` and `/compute`. `PluginHarness.from_manifest(dir)` loads the plugin a
-  `plugin.toml` / `[tool.tlc-compute]` manifest names (importing an uninstalled source checkout);
-  `config_root=` points `PluginConfigStore` at a prepared settings directory for the harness's
-  lifetime; `call` takes a raw `content=` body. The harness adds nothing to a request: identity and
-  credentials are whatever the caller passes. Also a CLI: `python -m tlc_plugin_sdk.harness
-  <plugin_dir> GET /infra/capabilities [--header NAME=VALUE]`. `forward_for(harness)` is a
-  host-shaped `forward(spec, method, path, ...)` over a harnessed plugin, so a host test can run its
-  manager against real SDK routes.
-
-#### Job credentials
-
-- **A job's granted tokens.** The host-owned run-body keys `_credentials` (service-keyed) and
-  `_credential` (`connections.CREDENTIAL_KEY`, `{connection_id, provider, secret}`) are popped by the
-  worker and exposed for `run_job`'s lifetime as `ctx.credentials`, `ctx.get_credential(service)`,
-  `ctx.credential` and `connections.current_credential(service)` (`SecretToken`, whose repr masks
-  the value), restored afterwards (`connections.bound_credential`), and isolated by job. A
-  `_credentials` of `null` carries no tokens. A `_credential` that names no service is the job's
-  single credential only, and sending one beside a `_credentials` map is refused. `ctx.credential`
-  and no-argument `current_credential()` warn (`UserWarning`) when they are `None` because the job
-  has tokens for several services. Worker health advertises the multi-token wire contract.
-- **A route's granted token.** A route the manifest lists under `[runtime] credential_routes`
-  receives the person's chosen SECRET Connection value from the host in the host-owned
-  `x-tlc-bound-credential` header (`connections.BOUND_CREDENTIAL_HEADER`). The worker's
-  `connections.credential_middleware` binds it around the handler, so `current_credential()` works
-  in a route as in `run_job`, for that request only. A repeated or malformed header answers 400, a
-  value its service cannot use 424. `connections.encode_credential()` builds the header value for
-  hosts and tests.
-- **Manifest `[runtime] credentials` and `credential_routes`.** `credentials = [{ service,
-  required, value_hint }]` names the services a plugin may be given a token for, with an optional
-  plain-text hint at the value the Connection form expects; `credential_routes` the custom routes
-  that receive it (prefixes, `node_routes` rules). `harness.read_manifest()` validates both
-  (`Manifest.credentials` as `CredentialRequirement`s, `Manifest.credential_routes`;
-  `parse_credentials()` / `parse_credential_routes()`), and refuses routes without a service.
-- **Services' environment variables, for a subprocess.** `connections.credential_environment()`
-  returns the variables a service's tools read a token from — `huggingface` → `HF_TOKEN`, `wandb`
-  → `WANDB_API_KEY` (`connections.ENV_VAR_BY_PROVIDER`), `kaggle`'s JSON value
-  `{"username", "key"}` → `KAGGLE_USERNAME` + `KAGGLE_KEY`
-  (`connections.ENV_VARS_FROM_JSON_BY_PROVIDER`; another shape is `CredentialUnavailable`, never
-  quoting the value) — for a plugin to pass to a subprocess's `env`. The SDK sets none of them.
-- **A granted token never reaches the worker's environment.** `connections.bound_credential` sets
-  only the context variable behind `current_credential()` / `ctx.credential`; it writes no
-  environment variable, so jobs and requests with different tokens run side by side; pass the token
-  to your library explicitly, or to a subprocess via `credential_environment()`.
-
-#### The infrastructure provider contract
 
 - Capabilities are typed end to end: `account`, `access_methods`, `host`, `permissions`, `nodes`,
   `deployments`, `missing_fields` and `requires_connection`, with `contract: 2`. The SDK validates
@@ -262,10 +101,144 @@ porting to the provider contract.
 - The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
   specification in `docs/provider-contract.md`. A provider reports no project root: the host
   carries it in the job.
-- Transitional, removed before 0.7.0 is released: a deployment created as a `flavor ==
+- Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
   (`tlc_plugin_sdk.infrastructure.transitional`).
+
+### Removed
+
+- `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
+  `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
+  alias of `node_type`.
+
+## [0.7.0] - Unreleased
+
+- An infrastructure plugin can act with a stored credential. A node can act on a `SECRET`
+  Connection for a service the manifest declares: on the calls about that node the worker binds the
+  Connection's binding (`current_connection()`), its use (`current_use()`) and its value
+  (`current_credential(service)`), with no resolver to register. A `SECRET` binding without its
+  value, or with a value granted for another Connection or service, answers 424.
+  `CapabilitiesResponse.node_type_connections` names the Connection each node type acts on. Needs a
+  Compute Service 1.3 or later.
+- Add primary-table project transitions to the shared preset controller: derive the output
+  project, retain same-project settings, reset defaults across projects with Undo, and preserve
+  explicit saved setups. Scope drafts to the current source project and ignore stale/failed reads.
+- Add `table_project_context` to obtain source identity from an opened 3LC table without row reads.
+- Workers keep the output of PyTorch Inductor's compile workers (`TORCHINDUCTOR_WORKER_SUPPRESS_LOGGING=0`
+  unless the environment sets it), so a compiler error under `torch.compile` reaches the worker's log
+  instead of only an exit status.
+
+- Linux/macOS workers support isolated job processes, with per-job cancellation and cleanup of
+  child processes. The optional `prepare_job(ctx)` hook hands transient inputs from the serving
+  worker to its job over private local IPC. Long-running services keep their shared runtime.
+
+A minor version, not a patch: framed pages get a different `PLUGIN_API`. In particular,
+`PLUGIN_API.compute` (an inline host's compute service) and `objects` are gone. Plugin pages
+written for inline hosts need migrating.
+
+- Package the canonical isolated browser runtime and Python asset loader with typed
+  namespaced helpers, automatic job tracking and local lifecycle cleanup.
+- `http.request` is the host-mediated request (not `compute.request`, so a check for
+  `PLUGIN_API.compute` cannot pass on an inline host).
+- `jobs.cancel` cancels at once and resolves the compute's `{cancelled}`; `jobs.confirmCancel`
+  opens the Hub's stop dialog. Legacy `PluginJobs.cancel` cancels; `CancelJob` confirms.
+- `ui.confirm(title, body, {okLabel, danger})` asks the Hub's yes/no question over the whole
+  window and resolves true when confirmed. The node list `nodes.mount` draws asks through it.
+- `[ui] layout = "fill"`, `nav.href`, a frame address that follows the Hub's, and
+  `storage.choose/remembered`.
+- The Hub's stylesheets and libraries may arrive as text (`{css}`, `{js}`): the frame's `ready`
+  says `inlineAssets: 1`, so a frame on a public Compute never fetches from a Hub on a private
+  address, which Chrome's Local Network Access blocks.
+- Forward request aborts, and dispose sockets/listeners/observers without cancelling jobs.
+- A link written as a Hub path (`<a href="/projects/…">`, as "Open in Project" is) goes to the Hub
+  through `nav.go`, or `nav.open` for a new tab. In a frame it resolved against the compute service,
+  which answered 404. `/api/` paths, `download` links and absolute links are left alone.
+- Flow frames shrink after content collapses or is removed; measure the content root independently
+  of the iframe viewport, including child margins and floats. Fill pages remain host-sized.
+  The root's `flow-root` is a rule without specificity, so a `display` the page sets on the root wins.
+- Node-access setup can carry a choice of node buckets: `ConnectionNodeAccess` answers the active
+  `storage_access` rules and their `revision`, and `ConnectionCheckRequest` carries the reviewed
+  `storage_access` and `expected_revision` on `POST /infra/connection/node-access`, so a provider
+  applies exactly what an administrator reviewed and refuses a stale review.
+- Document frame ownership, capabilities, errors, long-session recovery, migration,
+  release gates and plugin-authoring agent workflows. Preserve worker recovery from 0.6.1.
+- The data-source picker takes `mode: 'any'`, for an input that takes a file or a folder: a click
+  on a file picks it, and "Select this folder" picks the folder shown. Since 0.6.0 a folder picker
+  dims its files, so a field like COCO's annotations path (a JSON file, or a folder of them) could
+  only pick a folder. An older SDK reads `'any'` as `'file'`.
+- The guide's `PluginJobs.run` example no longer shows a cancelled job as a result: `onDone` fires
+  for `cancelled` as well as `completed`, which the guide, the `onDone` declaration and the
+  `job_tracker` docstring now say, with what a cancelled job's `run_url` means.
+- Keep preset drafts scoped to their deployment, storage, project and launch inputs. External
+  table/folder launches start a new modified default setup instead of restoring stale inputs.
+- Save and explicitly restore complete setups. Add `update()` for Save changes and `submitted()`
+  to clear an accepted job's draft without changing its saved preset.
+- Open Save as in a themed naming dialog while keeping the preset bar stable, with keyboard
+  dismissal, focus restoration and visible save errors.
+- `config_store.config_root()` reads the `TLC_PLUGIN_CONFIG_DIR` environment variable, per call, after
+  the in-process `CONFIG_ROOT` override and before `~/.3lc-plugin-configs`, so a host can give its
+  workers their own saved-config root. A store under that root does not migrate a `legacy_dir`.
+
+## [Unreleased]
+
+
+### Added
+
+- Worker `job_status_recovery` capability and authenticated `GET /jobs/{id}/status` for
+  recovering generic progress and outcomes after a controller disconnect. A finished outcome
+  is saved without granted credentials; a worker restarted mid-job reports interruption rather
+  than claiming the job is still running. Disconnecting the event stream does not cancel work.
+
+- Deployment placement discovery, actual placement and ingress metadata, launcher identity,
+  optional detailed diagnostics, and structured bootstrap stages in the infrastructure contract.
+
+- `tlc_plugin_sdk.shared.preset_ui`: the preset bar, `_tlcPluginPresets()`, one line at the top of a
+  plugin's form. A select lists Default settings and the saved presets, each with a hint and its age;
+  Save as… opens a prefilled name field in the bar (Enter saves, a taken name asks before replacing);
+  the trash icon asks in the bar too; the selected entry gains "· modified" once the form differs
+  from it. A preset is a template of the whole form, inputs included: picking one fills the form, only
+  Save writes one, a run never does. A table the plugin was opened from replaces the inputs and stays
+  while the page is open. The page opens as it was last left in this browser. The bar runs on the
+  plugin's existing config routes, so saved configs appear as presets unchanged. It supersedes
+  `shared.config_ui`'s config bar, whose Train saved into the selected config. Declared as
+  `TlcPresetOptions` / `TlcPresetControl` in the contract; guide → "Presets".
+- The preset bar deletes in the Hub's list where the Hub can (`TlcPicker.onRemove`): each saved preset
+  has a trash button in the list, which deletes it at once and keeps the list open, and the bar is
+  just `Preset [select] Save as…`. Elsewhere the trash beside the select deletes the selected preset,
+  also at once. Each preset shows, as a muted hint, when it was last used for a run, else when it was
+  saved. A `summary` may return a list of parts; empty ones are left out.
+- The contract declares `TlcPicker.onRemove()`, and the guide's Dropdowns section the option
+  attributes `data-hint` and `data-removable`. `remove.confirm` in `TlcPicker.open()` items is now
+  optional: without it a row is removed at once.
+- `tlc_plugin_sdk.lint` checks a plugin's UI fragment against the Hub's styling conventions: no hardcoded
+  colours, no inline `background`/`box-shadow`/`color`, no `!important` or `position: fixed`, and every rule in
+  the fragment's `<style>` scoped by a class or id named after the plugin. Run it as
+  `python -m tlc_plugin_sdk.lint src/`, or call `lint_plugin()` from a test (plugin guide, "Check a fragment").
+- The contract declares `<tlc-table-field>` (`TlcTableFieldElement`), the Hub 1.2 field for a table
+  URL with its Browse… button. Browse…, or a double-click in the empty field, opens Browse Tables,
+  which opens at the field's table and tags the tables the plugin's other table fields hold. The
+  element is the field: plugin code reads and writes its `value` by id, and its `input` and `change`
+  events bubble. Its `tagged` list names more tables as the field's selection, for a field that adds
+  to a list. The guide's Forms section describes it; a plugin that uses it sets
+  `min_frontend_version = "1.2.0"`.
+- The contract declares `TlcPicker`, the list a dropdown opens on a Hub 1.2 or later, in place of the
+  operating system's menu. A plain `<select>` gets it with no change to the plugin;
+  `TlcPicker.open()` shows it for other menus, with hints and removable rows. The guide's Forms
+  section describes both, and `data-native-select`, which keeps the system menu.
+
+### Fixed
+
+- `PluginConfigStore.save_config` keeps a config's stored `created` and `last_run` when a save of its id
+  leaves them out. The config pages never sent them back, so every save made an old config look new
+  and unused.
+- `PluginJobs.run` delivers a start the compute refused (a 409 with its reason, a 403, an unreachable
+  service) to the card's `onError`, and resolves `{error}`. The Hub's `authFetch` rejects on an error
+  status, and `run` had no handler for it: the refusal escaped as an unhandled rejection and the card
+  showed nothing.
+- Plugin workers no longer resolve multidict 7.2.0, whose stricter `CIMultiDictProxy` constructor made
+  Litestar answer every request with 500; the release is excluded from the SDK's dependencies (7.2.1
+  works again).
 
 ### Changed
 
@@ -275,99 +248,422 @@ porting to the provider contract.
   the `auth_exempt_paths` form, an empty feature-floor table, the current plugin roster, `PluginJobs`
   in place of raw sockets, and a "Testing a plugin" section on the harness, `JobContext` and the lint.
 - The author guide's `PluginJobs` example keeps the job's id from `run()`'s start answer and cancels
-  with it: the first `job_update` a page sees can come minutes after the start, because `queued` is
-  lost while the socket connects. `run()` and `cancel()` say the same in the contract. The example
-  no longer shows a cancelled job as a result: `onDone` fires for `cancelled` as well as
-  `completed`, which the guide, the `onDone` declaration and the `job_tracker` docstring say, with
-  what a cancelled job's `run_url` means.
+  with it, and says why: the first `job_update` a page sees can come minutes after the start, because
+  `queued` is lost while the socket connects. A Cancel that waited for an update had nothing to cancel
+  (Bug 19085, in the Hugging Face and Example plugins). `run()` and `cancel()` say the same in the
+  contract.
 - The data-source picker (`shared.data_source_ui`) is a file chooser. A Location line names the place
-  being browsed (a machine's folder, a bucket, with the Connection's name when a provider has several),
-  as the Hub's dropdown when there are several; under it a path bar follows the browsing, from the
-  place's root, with an arrow at its end that goes up; only the rows scroll. A click opens a folder or
-  picks a file; the arrow keys highlight a row, Enter opens a highlighted folder or picks a highlighted
-  file, Backspace goes up and Escape closes. A file picker has no buttons: the click is the pick. A
-  folder picker's footer holds Cancel and "Select this folder"; its files are dimmed and cannot be
-  picked. `mode: 'any'` is for an input that takes a file or a folder, and `mode: 'dir'` means
-  `'folder'`. The rows stay while the next listing loads. A double-click in the empty field opens the
-  chooser, as it does in `<tlc-table-field>`. A bucket browse forwards the `connection_id` its
-  listing tagged.
-- An output field (`purpose: 'output'`) is a Save dialog: the footer has a name box, prefilled from
-  `suggestedName`, and the pick is `<folder shown>/<name>`. A file output's Save adds the first
+  being browsed (a machine's folder, a bucket), as the Hub's dropdown when there are several; under it a
+  path bar follows the browsing, from the place's root, with an arrow at its end that goes up (the `..`
+  row is gone); only the rows scroll. A click opens a folder or picks a file; the arrow keys highlight a
+  row, Enter opens a highlighted folder or picks a highlighted file, Backspace goes up and Escape closes.
+  A file picker has no buttons: the click is the pick. A folder picker's footer holds Cancel and "Select
+  this folder", in place of the per-row Select buttons and the breadcrumb's "Select This Folder"; its
+  files are dimmed and cannot be picked, so a folder field no longer accepts a file. The rows stay while
+  the next listing loads (fading when it takes a while), so opening a folder no longer flashes. A
+  double-click in the empty field opens the chooser, as it does in `<tlc-table-field>`.
+- An output field (`purpose: 'output'`) is a Save dialog: the footer has a name box, prefilled from the
+  new `suggestedName`, and the pick is `<folder shown>/<name>`. A file output's Save adds the first
   extension `accept` names when the name has none, and a click on a file puts its name in the box
   ("Replaces <name>"); a folder output's box names a new folder under the one shown, or an existing one
   ("Adds to <name>"), and empty picks the folder shown. `mode`, `accept` and `suggestedName` may be
   functions, read on every open, and `_tlcBindDataSource` returns a handle whose `refresh()` reads them
   again while the chooser is open. Declared in the contract; guide → Forms → "Path fields".
-- **The data-source picker follows the run target** (`PLUGIN_API.getRunTarget` /
-  `onRunTargetChange`). For a node run the first location is the node's own disk, labelled with the
-  machine and offered folder, browsed through the host's `/api/infra/nodes/{id}/files`; the buckets
-  follow, each saying whether that node can read it; there is no "This computer" and no Upload. A
-  value the target cannot reach gets a note under the field. A Hub without `getRunTarget` gets the
-  picker as before.
-- **Folder browsing is explicit.** The picker labels each offered folder with its machine. Host
-  `/browse` requires configured roots (`TLC_DATA_SOURCE_ROOTS`) and rejects paths outside them; unset
-  or invalid roots do not expose home. When a compute host offers no folders and no bucket is
-  listed, the empty panel names `TLC_DATA_SOURCE_ROOTS`.
-- **A local source in a cloud project is refused with what works**: choose a local project location,
-  or upload the folder to the bucket first and select the cloud source. `register_alias` and the
-  shared alias card say so.
+- The contract documents that `PLUGIN_API.planRun` always resolves to a plan on a Hub 1.2 host and
+  rejects when the run cannot be planned; the browser never sends `_alias_overrides`.
+- Python 3.15 support. The supported range is `>=3.11,<3.16`, matching the core (3lc 3.5); the
+  floor `3lc` build is the first with cp315 wheels.
+
+### Changed
+
+- `ConnectionBinding.configuration` transports installed configuration separately from identity
+  metadata. Pending edits never ride this field. The verification contract uses an issued grant id.
+
+### Added
+
+- Documented capability negotiation for Connection configuration updates and prefix-preserving
+  dataset locations, including the distinction between requested settings and trusted observations.
+
+- `ConnectionCheckResponse` carries an optional `metadata` mapping: non-secret binding facts the provider
+  read back from the account. The host forwards configuration observations for grant-bound
+  validation by Config; it never patches them into writable metadata. A provider that reads none sends none; a host
+  that predates the field ignores it.
+- `WorkspaceRequest` carries the host's deployment DNS zone, `dns_zone_id` and `dns_zone_name`
+  (a Route 53 hosted zone and its name), for a provider that gives a workspace a stable address and
+  public names under that zone (`<deployment>.<zone>`, derived from the request's `name`) and removes
+  them when the workspace goes. Both empty, the default, leaves the provider's own naming; a host
+  that predates the fields sends none and a provider that predates them ignores them.
+- `WorkspaceRequest` carries a workspace's Config Service identity for a provider that launches it
+  through a Connection: `workspace_id`, `config_service_url` and the single-use `bootstrap_token`
+  the machine redeems for its two service keys, plus `region` and `vpc_id` for where the stack goes.
+  The token is scrubbed from the SDK's error answers like the node token. A host that predates the
+  fields sends none; a provider that predates them ignores them.
+
+### Added
+
+#### Connections
+
+- Providers can expose read-only node-access inspection and explicit setup through `ConnectionNodeAccess` and `connection_node_access`. Host-context preflight preserves older provider overrides.
+- Connection diagnostics accept host project-root context through `ConnectionCheckRequest` and
+  `connection_check_with_context`; existing `connection_check()` overrides remain supported.
+- Connection verification may return per-operation diagnostic checks using the preflight check shape.
+- Credential declarations accept an optional plain-text `value_hint`; the author guide describes
+  how to explain the value the Connection form expects. The harness validates and preserves it.
+- Jobs expose service-keyed tokens through `ctx.credentials`, `ctx.get_credential(service)` and
+  `connections.current_credential(service)`, preserving the legacy singleton API and isolating
+  credentials by job. Worker health advertises support for the multi-token wire contract.
+
+#### Plugin pages
+
+- **`PLUGIN_API.showResult(target, result, options?)` draws the Hub's result box.** It takes the
+  `{success, message, details}` dict a run returns and draws the message, optional `extra` HTML and
+  the details, with a close button (✕) that removes the box. Declared optional (`PluginResult`,
+  `PluginResultOptions`): older frontends do not have it, so feature-detect.
+
+### Changed
+
+#### Data movement
+
+- **The data-source picker says how a compute host offers folders.** When the run target is a
+  compute host that reports no browse folders (`browse_roots: []`) and no bucket is listed, the
+  empty panel names `TLC_DATA_SOURCE_ROOTS`, set on the compute host (for example `~`, or absolute
+  folders separated by `os.pathsep`). An older host, which does not report `browse_roots`, and a
+  node target keep the general wording.
+- **A local source in a cloud project is refused with what works.** `register_alias` and the shared
+  alias card no longer send the person to Storage, which cannot upload a machine's folder to a
+  bucket: choose a local project location, or upload the folder to the bucket first (for example
+  with `aws s3 sync`) and select the cloud source. The card's help line says the same.
 - **One alias rule for tables written from a picked folder: `register_source_alias` /
   `register_run_alias`.** With the alias card's source root on a folder above the picked one, the
   rows keep the subfolders between them (`<TOKEN>/sub/a.jpg`) and the saved alias points at the
   source root, whether the run reads the data in place or from a copy that kept the layout; a copy
-  that did not is refused before any row is written. The card sends `alias_source_folder`, which the
-  host never rewrites. `register_alias` is unchanged.
-- **Alias settings describe the source; they do not relocate it.** The alias name and source root
-  remain editable, with an always-visible mapping; suggested names follow the source root until
-  edited. Permanent transfers belong in Storage; temporary staging stays in the common run planner.
-  Legacy copy helpers remain inert for older fragments.
-- **`shared.alias_override_ui`**, the "Read this data from somewhere else for this run" card, is
-  redundant on a Hub that plans a run's data: on a Hub whose `PLUGIN_API` has `planRun`,
-  `_tlcAliasOverrideHtml` returns `''` and `_tlcFetchAndPopulateOverrides` hides the card without
-  fetching. It stays importable; removed at 1.0.
-- **The "Create project in" select takes its choices from the deployment, not the worker**: the
-  host's configured root first (`GET /api/deployment/storage`), then the deployment's other
-  locations from `PLUGIN_API.data.getLocations()`, with a note on a location the deployment does not
-  scan.
-- Model checkpoints upload to cloud run folders through the supported URL write API.
-- Python 3.15 support. The supported range is `>=3.11,<3.16`, matching the core (3lc 3.5).
-- Requires the 3lc 3.5 core (`3lc[pandas]>=3.5.0.dev154037,<4.0.0`), resolved from the explicit
-  `staging` index until the core is released on PyPI. A plugin locking against this SDK routes `3lc` to the
-  same index (sources are not transitive).
-- `build_plugin_app` is typed to take any `HubPlugin`, so infrastructure and service plugins
-  type-check where they are served.
-- A release is built only from a `v*` tag on `main` and only against a released 3lc; staged builds
-  are numbered as pre-releases and published to the private CloudRepo `prereleases` repository.
+  that did not is refused before any row is written. The card now sends `alias_source_folder`
+  (the folder its source field held), which the host never rewrites. `register_alias` is unchanged.
+
+- Model checkpoints upload to cloud run folders through the supported URL write API, avoiding a failed upload and node-local fallback.
+
+- **Reviewed project destinations stay consistent.** Run plans report their resolved root; preparation and submission refuse a changed destination and ask for a fresh review. Accepted jobs keep the stamped root through execution.
+
+- **`shared.alias_override_ui`, the "Read this data from somewhere else for this run" card.** The Hub
+  now plans a run's data and asks where anything the run target cannot reach is, on the compute host
+  as on a node, so the card is redundant: drop it from your fragment. It stays importable and
+  unchanged on older Hubs; on a Hub whose `PLUGIN_API` has `planRun`, `_tlcAliasOverrideHtml` returns
+  `''` and `_tlcFetchAndPopulateOverrides` hides the card without fetching. Removed at 1.0.
+- **The data-source picker's `mode: 'dir'` is a folder picker.** "Select This Folder" was drawn only
+  for `mode: 'folder'`, so a plugin passing `'dir'` could not pick a folder; `'dir'` now means
+  `'folder'`.
+- **Manifest `[runtime] data_inputs` and `data_outputs`.** Dotted keys into the run body naming the
+  data a run reads and the places it writes, for the host to plan and check against the run target.
+  `harness.read_manifest()` validates both (`Manifest.data_inputs`, `Manifest.data_outputs`;
+  `parse_data_keys()`) and refuses a wrong shape. See the guide's "Data inputs and run targets".
+- **The data-source picker follows the run target** (`PLUGIN_API.getRunTarget` /
+  `onRunTargetChange`). For a node run the first location is the node's own disk,
+  labelled with the machine and offered folder, browsed through the host's `/api/infra/nodes/{id}/files`; the buckets follow,
+  each saying whether that node can read it when its storage probe covers the bucket; there is no
+  "This computer" and no Upload. Host and node folders follow the explicit operator browse policy;
+  the compute URL affects the legacy display label, not permission to browse.
+  A value the target cannot reach gets a note under the field (a folder picked on this computer and
+  then a node chosen; a typed path the node's path check says is missing; a bucket the node cannot
+  read). A Hub without `getRunTarget` gets the picker as before.
+- Browser contract (`plugin-api.d.ts`): `getRunTarget()` returns `PluginRunTarget`, gaining the Hub's
+  `label` for the target and a node's `files_root`; the optional `planRun?(body)` previews the host's
+  data plan for a run body (`PluginRunPlan`, `PluginRunPlanRef`). The shared-widget globals are
+  declared as shipped: `_tlcBindAliasAutoUpdate` with all six parameters, and
+  `_tlcAliasReviewCopy`, `_tlcProjectLocationHtml`, `_tlcBindProjectLocation`, `_tlcGetProjectRoot`,
+  `_tlcSelectedProjectRoot`, `_tlcDefaultProjectRoot`, `_tlcStorageOf`, `_tlcRootLabel`,
+  `_tlcRunTarget` and `_tlcComputeIsHere`.
+- **Alias portability and suggestions.** Suggested names follow the source root until edited (clear to reset). The shared card and registration reject local disk defaults for cloud projects before writes; a temporary local execution path with a durable cloud alias remains valid.
+- **Alias settings describe the source; they do not relocate it.** The alias name and source root remain editable, with an always-visible mapping. Folder selections refresh the source immediately; manual edits and detected parent roots are preserved appropriately. Permanent transfers belong in Storage; temporary staging stays in the common run planner. Legacy copy helpers remain inert for older fragments.
+- **Folder browsing is explicit.** The picker labels each offered folder with its machine. Host `/browse` requires configured roots and rejects paths outside them; unset or invalid roots no longer expose home. Update plugin workers and configure `TLC_DATA_SOURCE_ROOTS` when adopting this policy.
+
+
+### Fixed
+
+- **The data-source widget's bucket browse names its Connection.** The ``/api/infra/storage``
+  listing tags each bucket with the Connection it was listed through; the shared widget now keeps
+  that tag and forwards ``connection_id`` to the provider's ``/list`` route, so Browse… works on a
+  host whose storage is reached through Connections (it used to be refused with "choose the
+  Connection this location belongs to"). When a provider has several Connections, the Location
+  dropdown shows the Connection name to tell twin buckets apart, and a provider stays listed even
+  when one of its Connections' listings errored.
+
+#### Connections
+- A run body whose `_credentials` is `null` carries no service tokens, as when the key is absent,
+  instead of being refused with 400.
+- A legacy `_credential` that names no service is the job's single credential only
+  (`ctx.credential`, no-argument `connections.current_credential()`), as on a credential route. It
+  is no longer keyed under `""` in `ctx.credentials`, and no service lookup finds it; sending one
+  beside a `_credentials` map is refused.
+- `ctx.credential` and no-argument `connections.current_credential()` warn (`UserWarning`) when
+  they are `None` because the job has tokens for several services, naming
+  `ctx.get_credential(service)` / `current_credential(service)` instead. The author guide's token
+  examples name the service, so a plugin with two declared services no longer fails on
+  `current_credential().secret`.
+- `ConnectionCheckResponse.checked` is documented consistently in the code and the guide: the
+  verification steps that succeeded, in order.
+
+### Added
+
+- **`CreateNodeResponse.location`**: where a node lives, in the provider's words (a cloud region, a
+  zone, a site). The host saves it on the node record and in its history, and the Hub shows it beside
+  the node's type. Optional; `""` shows nothing.
+- **`PLUGIN_API.mountNodes(element, options?)`** (optional bridge member). An infrastructure plugin
+  page can draw the host's own node list for its provider: state, cost, startup history, auto-off,
+  rename, Terminate/Dismiss and the provider's History ledger. It is the component the Hub's
+  Deployments page draws, so provider pages stop carrying copies of it. Returns
+  `{refresh(), destroy()}`. Feature-detect it; older hosts do not define it.
+- **A route's granted token.** A route the manifest lists under `[runtime] credential_routes`
+  receives the person's chosen SECRET Connection value from the host in the host-owned
+  `x-tlc-bound-credential` header (`connections.BOUND_CREDENTIAL_HEADER`; the run body's
+  `{connection_id, provider, secret}` shape). The worker's new `connections.credential_middleware`
+  binds it around the handler with `bound_credential`, so `current_credential()` works in a route
+  as in `run_job`, for that request only. A repeated or malformed header answers 400, a value its
+  service cannot use 424.
+  `connections.encode_credential()` builds the header value for hosts and tests.
+- **Manifest `[runtime] credentials` and `credential_routes`.** `credentials = [{ service,
+  required }]` names the services a plugin may be given a token for; `credential_routes` the
+  custom routes that receive it (prefixes, `node_routes` rules). `harness.read_manifest()` validates
+  both (`Manifest.credentials` as `CredentialRequirement`s, `Manifest.credential_routes`;
+  `parse_credentials()` / `parse_credential_routes()`), and refuses routes without a service.
+- **Services' environment variables, for a subprocess.** `connections.credential_environment()`
+  returns the variables a service's tools read a token from — `huggingface` → `HF_TOKEN`, `wandb`
+  → `WANDB_API_KEY` (`connections.ENV_VAR_BY_PROVIDER`), `kaggle`'s JSON value
+  `{"username", "key"}` → `KAGGLE_USERNAME` + `KAGGLE_KEY`
+  (`connections.ENV_VARS_FROM_JSON_BY_PROVIDER`; another shape is `CredentialUnavailable`, never
+  quoting the value) — for a plugin to pass to a subprocess's `env`. The SDK sets none of them.
+- **`PLUGIN_API.chooseCredential(service)` / `PLUGIN_API.credential(service)`** (optional bridge
+  members): the host's Connection chooser for a declared service, and the remembered choice.
+- **A job's granted token.** The host-owned run-body key `_credential`
+  (`connections.CREDENTIAL_KEY`, `{connection_id, provider, secret}`) is popped by the worker and
+  exposed for `run_job`'s lifetime as `ctx.credential` / `connections.current_credential()`
+  (`SecretToken`, whose repr masks the value), restored afterwards
+  (`connections.bound_credential`). `JobContext` gains the keyword `credential`.
+- **A granted token never reaches the worker's environment.** `connections.bound_credential` (around
+  `run_job` and a `credential_routes` handler) sets only the context variable behind
+  `current_credential()` / `ctx.credential`; it writes no environment variable. `os.environ` is
+  shared by every job and request in a worker, so a token there would be visible to a concurrent
+  request with no Connection — another person's on a shared host — and used by any provider
+  library reading its default environment. With nothing process-wide bound, jobs and requests with
+  different tokens run side by side; pass the token to your library explicitly, or to a subprocess
+  via `credential_environment()`.
+- **`PLUGIN_API.createNode(providerId, request?, onNote?)`** (optional bridge member). An
+  infrastructure plugin page's "Spin up" can run the host's node-create flow (missing settings,
+  preflight, the Connection chooser, the create and its error dialog) instead of posting to
+  `/api/infra/nodes` itself, so nodes created from a provider page act on a Connection like any
+  other. Resolves the node, or `false`. Feature-detect it; older hosts do not define it.
+- **What a Connection is used for, and a check of it.** The host-owned `x-3lc-connection-use`
+  header (`CONNECTION_USE_HEADER`, `{resource_id, source_identity}`) reaches a resolver and the
+  handler as `connections.current_use()` (`ConnectionUse`, or `None`); malformed answers 400. A new
+  core route `GET /infra/connection/check` runs the plugin's `connection_check()` under the
+  request's Connection (400 without one) and answers `ConnectionCheckResponse`
+  (`identity`, `checked[]`); the default reports that the binding resolved.
+- **`CapabilitiesResponse.requires_connection`.** A provider whose nodes act on an external account
+  the request must name sets it; a host that takes its Connections from the Config Service refuses
+  to create such a node without a Connection. Emitted only when true.
+- **Facets: an infrastructure plugin opts into a surface by subclassing.** `StorageFacet`,
+  `CatalogFacet`, `WorkspaceFacet` and the legacy `LegacyOwnerCredentialsFacet` are mixins next
+  to `InfrastructurePlugin`; the base mounts each facet's routes and lists its id in the new
+  `capabilities.facets` key (always emitted; `lists_workspaces` reads true for a provider with the
+  workspaces facet). Storage transfers and bundles are served by the SDK over the registries the
+  plugin returns from `transfer_registry(url)` / `bundle_registry(url)`, with transfer and bundle
+  ids validated centrally; the legacy facet's sign-in and role-setup routes are mounted only when
+  the plugin overrides the method. Request-carried legacy `credentials` / `provider_configs` reach
+  a legacy-facet plugin through `tlc_plugin_sdk.infrastructure.legacy` (a request context, never a
+  request field) together with the request's `owner` (`current_request_owner()`; also
+  `CreateNodeRequest.owner` / `CreateStorageRequest.owner`); a plugin without that facet answers
+  such a request 400, and a `credentials` that is not an object is 400 for every plugin.
+- **The whole infrastructure wire is typed.** `tlc_plugin_sdk.infrastructure` is a package (same
+  import path) whose dataclasses all carry `from_dict`/`to_dict`: `CreateNodeRequest` gains
+  `storage_id` and a typed `workspace` (`WorkspaceRequest`) and a `to_dict`; `CreateNodeResponse`
+  gains `services` and `managed_by` (and `agent_url` is optional: a workspace answers services);
+  `NodeStateResponse` gains the `bootstrap_history` / `bootstrap_detail` / `bootstrap_failed`
+  diagnostics and `NodeProviderState` the `pending` and `exited` states; `CapabilitiesResponse`
+  gains `missing_fields`, `pricing`, `node_type_label`, `region`, `workspace_fields`, `storage`,
+  `facets`, `lists_workspaces` and a `facets_reported` flag for hosts. New: `SettingsField`,
+  `StorageCapabilities`, `StorageItem`, `Region`, `StorageListing`, `CreateStorageRequest`,
+  `StorageDeleted`, `PresignRequest`, `PresignResponse`, `ObjectListing`, `DeleteObjectsRequest`,
+  `TransferRequest`, `BundleRequest`, `GpuCatalog`, `CpuCatalog`, `Datacenters`,
+  `WorkspaceInstance`, `WorkspaceListing`, `LoginDescriptor`, `RoleDescriptor`,
+  `OwnerCredentialsDescriptor`, and `preflight_query()` for hosts. Optional keys are omitted when
+  unset and the `gpu_type` / `gpu_types` aliases are kept on both sides. `InfrastructurePlugin`
+  gains `node_diagnostics` (`GET /infra/nodes/{id}?diagnostics=true`), `secret_values`,
+  `settings_view` and `implemented_facets`.
+- **Errors people can read.** `tlc_plugin_sdk.infrastructure.errors`: `ProviderError` (502) and
+  `InvalidRequest` (400), `NotFound` (404), `NotConfigured` (409), `NotSupported` (501). The route
+  layer maps these, a validator's `ValueError`, `SettingsUnreadable` (409),
+  `CredentialUnavailable` (424) and any other exception (502) to `{"detail": "<sentence>"}`,
+  scrubbed of the plugin's secrets and the request's token and credentials — never an opaque 500.
+- **`tlc_plugin_sdk.shared.settings`: a plugin's settings from one dataclass.**
+  `PluginSettings(cls, plugin_id)` gives `load`, `save` (the merge rules every provider hand-rolled:
+  secrets keep on `""` and clear on `"-"`, fields merged by annotation, `validate=`/`coerce=`/
+  `clearable=` per field, a `normalise()` hook), `redacted`, `secret_values`, `missing_fields`,
+  `readiness` and `field_view`; `secret()` and `option()` carry the prompt and merge metadata.
+  Nested dataclass rows are re-hydrated on load, tolerating rows that predate a field. An
+  infrastructure plugin that sets `settings = PluginSettings(...)` gets `GET/POST /settings`.
+- **`tlc_plugin_sdk.infrastructure.testing`: the conformance kit.** `check_provider` /
+  `assert_conformant` drive a provider through its routes in-process and report every check by
+  group; the default run needs no cloud and no patched seam, `create_nodes=True` adds the node
+  lifecycle and `live_storage=True` the object listing and a transfer dry-run. Also a CLI
+  (`python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir>`). `FakeProvider` implements every
+  facet in memory as the reference implementation.
+- **`InfrastructurePlugin.describe_error(exc)`**: the sentence an exception the provider did not
+  word is answered with (502) on every SDK-mounted route — core, facet calls, catalogs, and the
+  transfer and bundle registries' plan, start and status — and the error a registry's background
+  job records (`TransferRegistry` / `BundleRegistry` take `describe_error=`; the routes supply the
+  plugin's to a registry built without one, and coerce to text and scrub the answer of one built
+  with its own; a registry never lets a describer's failure or non-text answer strand a job). The
+  default is the exception's text scrubbed of `secret_values()`; the SDK scrubs the raw text and
+  the hook's answer, then truncates, so an override must not truncate or re-encode; a hook that
+  raises or answers `""` falls back to the scrubbed raw text. `scrub()` moves to `tlc_plugin_sdk.infrastructure.errors`
+  (`routes.scrub` still imports).
+- **`Conflict` (409)** in the provider error family: a request that clashes with the provider's
+  state (a bucket that still holds data, credentials that did not work).
+- **Emit-only `extra` on `PresignResponse`, `Region` and `StorageListing`**, as on `StorageItem`
+  and `CapabilitiesResponse`: merged into `to_dict` first, a typed key that is set wins, `from_dict` leaves it
+  empty; an explicit `None` in it is emitted as `null` (a presign's `cors`).
+- `shared.storage_bundle.default_bundle_name(url)`: the archive name for a folder when none is
+  given (the URL's last segment).
+- `legacy.secret_credential_values(credentials, descriptor)` and `legacy.has_values(credentials)`.
+- `tlc_plugin_sdk.harness.forward_for(harness)`: a host-shaped `forward(spec, method, path, ...)`
+  over a harnessed plugin, so a host test can run its manager against real SDK routes;
+  `PluginHarness.call` takes a raw `content=` body.
+- Golden wire fixtures under `tests/fixtures/wire/`, recorded from the runpod, aws and azure route
+  code: each parses with `from_dict` and re-emits with the recorded key set.
+- The plugin guide's *Infrastructure plugins* chapter: the five-method minimum, the typed wire,
+  the facets, identity (Connections first, the legacy context), settings from a dataclass,
+  errors, testing, private routes and a checklist.
+- **`CreateNodeRequest.project_storage`** (`ProjectStorage`: `project_root_url`, `project_scan_urls`): the
+  deployment's node-reachable project storage the host sends on create, for a provider that scopes a
+  node's storage credential. Empty from an older host.
+
+### Changed
+
+- **Requires the staged 3lc core.** The base requirement is `3lc[pandas]>=3.5.0.dev149866,<4.0.0`, locked to
+  that build and resolved from the explicit `staging` index until the core is released on PyPI. A plugin locking
+  against this SDK routes `3lc` to the same index (sources are not transitive). CI and the docs build read the
+  index with the staging credentials, and CI also runs on `config-service-poc`.
+- **`secret()` takes `label=""` by default.** An unlabelled secret is masked, redacted and
+  scrubbed but never prompted for (not in `missing_fields` or `missing`), so it needs no
+  `required=False`. Prompts follow the settings dataclass's field order.
+- **An empty placement is emitted.** `GpuCatalog.placement` and `Datacenters.placement_effective`
+  are `dict | None = None`: `{}` means anywhere and is on the wire; only `None` leaves the key out.
+- **The bundle route leaves an unnamed archive to the registry.** It calls
+  `registry.start(url=..., name=<the request's name or "">)` and `BundleRegistry.start` (whose
+  `name` now defaults to `""`) names an empty one after the URL it is given, so a registry that
+  normalises the URL first gets a default taken from the normalised URL.
+- **Readable request credentials are no longer scrubbed from errors.** Scrubbing is fail-closed:
+  every string value of a request's credentials is scrubbed except a key `credential_descriptor()`
+  marks `secret: False` or one on the readable allowlist (`region`, `location`, `role_arn`,
+  `start_url`, `tenant_id`, `client_id`, `subscription_id`, `account`, `resource_group`); a key
+  the descriptor marks `secret: True` is always scrubbed. The descriptor is read only when an
+  error is scrubbed. Settings secrets are scrubbed as before.
+- **An empty request `credentials` object no longer hides a filled one.** The object with a
+  non-empty value wins, top-level or under `workspace`; two filled objects that differ answer 400.
+  An all-blank object alone is still passed on as given, so a provider can refuse a "use my account"
+  request that carries no key instead of falling back to its own.
+- **The conformance kit's legacy group reads `credential_descriptor()`** instead of demanding a
+  top-level `credential_keys` in capabilities: the descriptor must name a key (top-level, an
+  entered field, the sign-in's or the role's) and every key it emits must be on the capabilities
+  answer.
+- **`CreateNodeResponse` no longer carries `worker_url_template`.** A created node is reached by its
+  `agent_url` alone: the host talks to the node agent, which proxies its traffic to the node's
+  loopback-only workers. `CreateNodeRequest.ports` are the browser-facing app ports a provider
+  exposes besides `agent_port`; worker ports are never exposed or listed.
+- **Plugin guide: infrastructure plugins keep no project root, and a Connections section.** The
+  guide says a provider reports no root (the host carries it in the job), and documents the
+  `x-3lc-connection` seam for infrastructure plugins: `AMBIENT` never falls back to saved keys,
+  other kinds resolve through `register_resolver`, 400/424 answers, and credential precedence.
+- **The "Create project in" select takes its choices from the deployment, not the worker.** The
+  host's configured root comes first (`GET /api/deployment/storage`, the root a run gets when
+  nothing is chosen), then the deployment's other locations from `PLUGIN_API.data.getLocations()`;
+  a location the deployment does not scan is offered with a note that the Dashboard will not list
+  the project. The infrastructure plugin's bucket root is no longer asked for.
+- `build_plugin_app` is typed to take any `HubPlugin` (it only ever used the `HubPlugin` surface),
+  so infrastructure and service plugins type-check where they are served.
+- Manual release workflows build POC artifacts by default and publish to the private
+  CloudRepo `prereleases` repository only when requested. Build versions include the workflow
+  attempt, so reruns do not try to overwrite an existing artifact.
+- The staging publish reads the `CLOUDREPO_USERNAME` / `CLOUDREPO_PASSWORD`
+  secrets in place of the `CLOUDREPO_*` names.
+
+### Added
+- **`ctx.project_root_url`: the project root a job writes to.** The host resolves it at submit and
+  stamps it into the run body as `project_root_url` (exported as `PROJECT_ROOT_KEY`); a plugin that
+  creates tables or runs passes it as `root_url` to the core library instead of relying on its
+  worker's environment. A body from an older host falls back to the worker's own `tlc` root.
+
+- **`tlc_plugin_sdk.connections`: the Connection a request acts on, resolved before the handler.**
+  A host that authorized a plugin operation on a Connection sends its non-secret binding in the
+  host-owned `x-3lc-connection` header (`{id, provider, kind, metadata}`); middleware every worker
+  app now installs resolves it and exposes `current_connection()` / `current_credential()` for that
+  one request (sync handlers in a thread included), then resets them. `AMBIENT` — use the
+  deployment's own identity, never credentials saved in plugin settings — is resolved by the SDK
+  to `Ambient`; other kinds by provider resolvers a plugin registers with `register_resolver`
+  (e.g. `KEYLESS` → `AwsSession`). A malformed or repeated header answers 400, a binding the
+  worker cannot resolve 424; a request without the header is untouched.
+- **`tlc_plugin_sdk.harness`: run a plugin's routes in-process, without a compute service.**
+  `PluginHarness` builds the same Litestar app a worker serves and calls it directly — no host,
+  supervisor, socket or sign-in — for headless tests and smoke checks of a plugin's own routes
+  plus `/health`, `/ui` and `/compute`. `PluginHarness.from_manifest(dir)` loads the plugin a
+  `plugin.toml` / `[tool.tlc-compute]` manifest names (importing an uninstalled source checkout);
+  `config_root=` points `PluginConfigStore` at a prepared settings directory for the harness's
+  lifetime. The harness adds nothing to a request: identity and credentials are whatever the
+  caller passes. Also a CLI: `python -m tlc_plugin_sdk.harness <plugin_dir> GET /infra/capabilities
+  [--header NAME=VALUE]`.
+- **Storage transfers refresh object discovery.** `TransferRegistry` now tells 3LC object
+  discovery (`tlc.discovery.notify_write` / `notify_delete`) about every table, run and
+  `.3lc.yaml` object a transfer wrote or removed, once the transfer has finished — done, failed
+  or cancelled alike, and only for objects whose copy or delete actually succeeded — so the
+  Object Service lists a moved project without a rescan. A notification that fails does not fail
+  the transfer: the status payload gains a `warnings` list that says discovery could not be
+  refreshed. Pass `notify_change=` to `TransferRegistry` to substitute or silence the
+  notifier (tests do).
+- `tlc_plugin_sdk.shared.storage_transfer.notify_storage_deletes(urls, removed_folders=...)`
+  for a plugin that deletes raw storage itself: announces the deleted objects to discovery,
+  collapsing everything under a fully removed folder into that one folder so no marker is
+  written back inside a project that no longer exists. Returns the same warning strings.
+- `CreateNodeResponse.hourly_rate` (`float | None`): a provider that knows the hourly price of
+  the node it just created returns it here; the host saves it on the node record and the Hub
+  shows it as the node's cost. Omitted from the wire body when `None`.
+- Browser contract (`plugin-api.d.ts`): `getConfig("deployment_name")` returns the label the
+  Hub shows for the deployment this fragment's compute service belongs to; the optional
+  `nodeHourlyCost?(node)` renders a node record's saved (or browser-cached) hourly quote as a
+  USD/hour label, or "Cost unavailable". Both are `''`/undefined on hosts that predate them.
+- `CreateNodeRequest.compute_spec`: the host's requirement for the node agent's own
+  distribution, an exact pin (`3lc-compute==1.2.0`) or a range (`3lc-compute>=1.2,<1.3`). A
+  provider that installs the agent while creating a node installs it as one requirement; it is
+  `""` when the host has nothing to say.
 
 ### Removed
-
 - Python 3.10 support, which reached end of life on 2026-10-01. Python 3.11 is the minimum.
-- `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
-  `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
-  alias of `node_type`.
+- `CreateNodeRequest.wheelhouse`, added earlier in this cycle and never in a release: a provider
+  no longer ships a directory of wheels to a node or points the node's installs at one. Wheels
+  for an unpublished build reach a node by the host's own channel to the node agent.
+  `CreateNodeRequest.from_dict()` ignores a `wheelhouse` key from a host that still sends it.
 - The worker's `GET /project-root` route from `data_source_route_handlers()`: the root a job writes
   to is the host's to say, and is carried in the run body.
 
 ### Fixed
-
-- `PluginConfigStore.save_config` keeps a config's stored `created` and `last_run` when a save of its id
-  leaves them out. The config pages never sent them back, so every save made an old config look new
-  and unused.
-- `PluginJobs.run` delivers a start the compute refused (a 409 with its reason, a 403, an unreachable
-  service) to the card's `onError`, and resolves `{error}`, instead of an unhandled rejection.
-- Plugin workers do not resolve multidict 7.2.0, whose stricter `CIMultiDictProxy` constructor made
-  Litestar answer every request with 500 (7.2.1 works again).
+- **Storage jobs keep the request's Connection.** `BundleRegistry.start` and
+  `TransferRegistry.start` run their background work — the bundle's thread, a transfer's planning
+  thread and each of its parallel copies — in a copy of the caller's context, so
+  `connections.current_connection()` / `current_credential()` inside the provider calls are the
+  starting request's. Before, those threads started with none, and a bundle or transfer started
+  through a `KEYLESS` Connection fell back to the deployment's own identity or failed for want of
+  a credential. `shared.aliases.copy_folder_to_url` likewise runs each parallel upload in the
+  caller's context.
 - `CreateNodeRequest.from_dict` keeps `idle_ttl_s: 0` (and negatives) — "never turn off on idle" —
   instead of reading it as 1800; only a missing, unreadable or non-finite value defaults.
-- The worker does not log an `AttributeError` traceback at start-up for a plugin that subclasses
-  `HubPlugin` or `InfrastructurePlugin` directly: `initialise_runtime` is called only when the
-  plugin has it.
-- A worker starts without a home directory. `config_store` does not read `Path.home()` at import,
-  which on Windows raised when `USERPROFILE` was absent. `config_store.CONFIG_ROOT` is an override
-  (`None` by default) and `config_store.config_root()` resolves `~/.3lc-plugin-configs` when a
-  `PluginConfigStore` is built; without a home and without an override that raises
-  `ConfigRootUnavailable` (a `RuntimeError`) naming `USERPROFILE` / `HOME`.
-  `PluginHarness(config_root=...)` restores a `None` override on exit.
+- The worker no longer logs an `AttributeError` traceback at start-up for a plugin that
+  subclasses `HubPlugin` or `InfrastructurePlugin` directly: `initialise_runtime` is a
+  `ComputePlugin` hook, and is now only called when the plugin has it.
+- A worker starts without a home directory. `config_store` no longer reads `Path.home()` at
+  import, which on Windows raised when `USERPROFILE` was absent and killed every SDK-based worker
+  at start-up. `config_store.CONFIG_ROOT` is now an override (`None` by default) and
+  `config_store.config_root()` resolves `~/.3lc-plugin-configs` when a `PluginConfigStore` is
+  built; without a home and without an override that raises `ConfigRootUnavailable` (a
+  `RuntimeError`) naming `USERPROFILE` / `HOME`. `PluginHarness(config_root=...)` restores a
+  `None` override on exit.
 
 ## [0.5.0] - 2026-09-11
 

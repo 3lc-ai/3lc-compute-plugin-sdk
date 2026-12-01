@@ -116,7 +116,7 @@ id = "my-plugin"                    # URL-safe slug
 name = "My Plugin"                  # Display name
 description = "Analyzes table data quality."
 version = "1.0.0"
-min_service_version = "1.2.0"       # Minimum compute service version: the one implementing the SDK line you pin (0.7 → 1.2)
+min_service_version = "1.2.0"       # Minimum compute service version: the one implementing the SDK line you pin (0.7 → 1.2, 0.8 → 1.3)
 # min_frontend_version = "1.2.0"    # Minimum Hub version, only when ui.html needs a Hub 1.2 feature (<tlc-table-field>, TlcPicker, showResult)
 icon = "🔍"                         # Fallback emoji
 # 16x16 SVG, inline in the manifest:
@@ -2185,7 +2185,8 @@ compatibility on `MAJOR.MINOR`. (Earlier 0.x lines split this into separate `PY_
 Each Hub release implements one line: the Compute Service and the Hub **1.2** implement the
 **0.7** line, so a plugin pinning `>=0.7.0,<0.8.0` sets `min_service_version = "1.2.0"` — a
 1.1 service would refuse its worker on contract skew anyway, and the manifest floor turns that
-into a greyed-out card with a reason. The Hub reports the line it implements as
+into a greyed-out card with a reason. The Compute Service and the Hub **1.3** implement the **0.8**
+line, the one with the provider contract, generation 2. The Hub reports the line it implements as
 `PLUGIN_API.contractVersion` (`"0.7"`), and a plugin's worker reports its SDK version on
 `/health`; the plugin card shows the skew when the two lines differ.
 
@@ -2345,7 +2346,7 @@ fetched.
 - [ ] `runtime.entrypoint` points at the behavior class (`"pkg.module:ClassName"`)
 - [ ] Plugin class subclasses `ComputePlugin` (or `HubPlugin`) — behavior-only, no metadata attrs, no `register()`
 - [ ] `version` set to meaningful SemVer (not just "1.0.0")
-- [ ] `min_service_version` set to the Compute Service that implements the SDK line you pin (`1.2.0` for the 0.7 line); `min_frontend_version` only when the UI needs a Hub 1.2 feature
+- [ ] `min_service_version` set to the Compute Service that implements the SDK line you pin (`1.2.0` for the 0.7 line, `1.3.0` for the 0.8 line); `min_frontend_version` only when the UI needs a Hub 1.2 feature
 - [ ] `[runtime] data_inputs` / `data_outputs` name the run-body keys that carry data; `remote_capable` says whether a run may leave the host
 - [ ] Tests run the routes through `tlc_plugin_sdk.harness`, `run_job` through a recording `JobContext`, and the fragment through `tlc_plugin_sdk.lint`
 - [ ] `icon_svg` set to an inline 16x16 SVG literal in the manifest

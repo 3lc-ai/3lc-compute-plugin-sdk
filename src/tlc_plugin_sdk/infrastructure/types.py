@@ -984,7 +984,7 @@ class CreateNodeRequest:
         host_id: The creating host's service id.
         pricing: ``on_demand``, ``spot``, or ``""`` to leave the choice to the provider.
         compute_spec: The pip requirement for the node agent's own distribution, as one
-            requirement (``3lc-compute==1.2.0``), or ``""``.
+            requirement (``3lc-compute==1.3.0``), or ``""``.
         storage_roots: What the node's identity should at least reach. A hint, never a boundary.
         storage_id: Provider storage to attach (a network volume), or ``""``.
         flavor: Transitional. ``"workspace"`` asks for a deployment; ``""`` for a node.
