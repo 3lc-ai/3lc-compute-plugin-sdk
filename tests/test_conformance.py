@@ -18,6 +18,7 @@ from tlc_plugin_sdk.infrastructure import (
     CatalogRequest,
     CreateNodeRequest,
     CreateNodeResponse,
+    DeploymentOptions,
     DeploymentProvider,
     DeploymentRequest,
     DeploymentResponse,
@@ -27,6 +28,8 @@ from tlc_plugin_sdk.infrastructure import (
     NodeCapabilities,
     NodeProvider,
     NodeStateResponse,
+    PlacementChoice,
+    PlacementField,
     StorageCapabilities,
     StorageFacet,
     StorageListing,
@@ -226,6 +229,41 @@ def test_a_dns_facet_that_applies_half_a_change_is_caught(tmp_path: Path) -> Non
 
     report = check_provider(HalfAtomic(), plugin_id="fake", config_root=tmp_path, dns_zone=_ZONE)
     assert [c.name for c in report.failures()] == ["dns: a refused change applied nothing"]
+
+
+_FIRST_FIELD = "deployments: the options answer at least one placement field"
+_PRICED_AT_FIRST = "deployments: the deployment catalog accepts the first placement field's value"
+
+
+def test_the_deployment_catalog_is_priced_at_the_first_placement_field(tmp_path: Path) -> None:
+    report = check_provider(FakeProvider(), plugin_id="fake", config_root=tmp_path)
+    passed = {c.name for c in report.checks if c.ok}
+    assert {_FIRST_FIELD, _PRICED_AT_FIRST} <= passed, report.text()
+
+
+def test_a_first_placement_field_that_is_not_the_location_is_caught(tmp_path: Path) -> None:
+    class TierFirst(FakeProvider):
+        def deployment_options(self, selected: dict[str, str]) -> DeploymentOptions:
+            options = super().deployment_options(selected)
+            tier = PlacementField(key="tier", label="Tier", choices=[PlacementChoice(id="standard", label="Standard")])
+            options.placement.insert(0, tier)
+            return options
+
+    report = check_provider(TierFirst(), plugin_id="fake", config_root=tmp_path)
+    failed = {c.name: c.detail for c in report.failures()}
+    assert list(failed) == [_PRICED_AT_FIRST], report.text()
+    assert failed[_PRICED_AT_FIRST].startswith("tier=standard: ")
+
+
+def test_options_without_a_placement_field_are_caught(tmp_path: Path) -> None:
+    class Nowhere(FakeProvider):
+        def deployment_options(self, selected: dict[str, str]) -> DeploymentOptions:
+            options = super().deployment_options(selected)
+            options.placement = []
+            return options
+
+    report = check_provider(Nowhere(), plugin_id="fake", config_root=tmp_path)
+    assert [c.name for c in report.failures()] == [_FIRST_FIELD]
 
 
 def test_a_settings_layer_next_to_hand_rolled_settings_is_flagged(tmp_path: Path) -> None:

@@ -729,8 +729,10 @@ record: the launcher allocates the names and writes its zone (section 10).
 `DeploymentOptions`: `placement` (a list of `PlacementField`, in the order they are chosen),
 `costs` (a list of `CostNote`), `warnings` and `blockers`. A `PlacementField` is `{key, label,
 choices, default, required}`, where `choices` (`PlacementChoice`, `{id, label}`) are those valid for
-what is selected so far. A `CostNote` is `{label, description, hourly, currency, reused}`, where
-`reused` says an existing shared resource would be used.
+what is selected so far. A provider answers at least one field, and the first is the location: a
+launcher asks `catalog(purpose="deployment")` for sizes at that field's value and shows their prices
+there. A `CostNote` is `{label, description, hourly, currency, reused}`, where `reused` says an
+existing shared resource would be used.
 
 `DeploymentStorage`: `root` (the project root; `""` keeps projects on the machine's disk), `scan`
 (read-only folders to index), `data` (read-only dataset locations), `create_root` (create the
