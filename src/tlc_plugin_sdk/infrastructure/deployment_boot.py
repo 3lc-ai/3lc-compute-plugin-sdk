@@ -536,16 +536,18 @@ ALLOWED_URLS_ENV = "TLC_SERVICE_ALLOWED_URLS"
 WORKSPACE_DEFAULT_ROOT = "/root/.local/share/3LC/projects"
 
 
-def object_service_allowed_urls(project_root_url: str = "", *, schemes: Sequence[str] = ()) -> str:
+def object_service_allowed_urls(
+    project_root_url: str = "", *, schemes: Sequence[str] = (), default_root: bool = True
+) -> str:
     """The storage a full deployment's Object Service may reach, as ``TLC_SERVICE_ALLOWED_URLS``.
 
     Every URL of the provider's object store ``schemes`` (``"s3://"``, ``"abfs://"``): the machine's
     identity decides which containers the service reaches, so roots and scan folders chosen later keep
     working. On the local disk, only the project roots a deployment uses (the demo root folder, the core's
-    default, and a named local root). Everything else is refused: other local files (the services'
-    environment files, ``/proc``) and every ``http(s)`` URL.
+    default unless ``default_root`` is false, and a named local root). Everything else is refused: other
+    local files (the services' environment files, ``/proc``) and every ``http(s)`` URL.
     """
-    local = [DEMO_PROJECT_ROOT, WORKSPACE_DEFAULT_ROOT]
+    local = [DEMO_PROJECT_ROOT, *([WORKSPACE_DEFAULT_ROOT] if default_root else [])]
     root = project_root_url.strip().rstrip("/")
     if root.startswith("/") and not any(root == u or root.startswith(u + "/") for u in local):
         local.append(root)
@@ -625,7 +627,8 @@ def render_deployment_script(
 
     Raises:
         InvalidBootInput: An environment key or value, a hostname or an install directive cannot go into
-            the script, or a parameter a chosen variant needs is missing.
+            the script, a parameter a chosen variant needs is missing, or central storage comes without a
+            Config Service bootstrap.
     """
     env = {**request.env, **(identity_env or {})}
     mode = request.mode or "full"
@@ -634,6 +637,11 @@ def render_deployment_script(
     redeem_url = ""
     if request.bootstrap.record_id and request.bootstrap.token:
         redeem_url = _redeem_url(request.bootstrap.config_service_url, request.bootstrap.record_id)
+    # Settings the Config Service holds reach the services only through the key the bootstrap redeems.
+    central = request.storage.central and mode != "demo"
+    if central and not redeem_url:
+        msg = "Central storage needs a Config Service bootstrap"
+        raise InvalidBootInput(msg)
     tls_hostnames: dict[str, str] | None = None
     if tls != "none":
         names = request.hostnames
@@ -663,7 +671,6 @@ def render_deployment_script(
     # Settings the Config Service holds are read from it. A root in the environment would outrank the
     # deployment's root and pin it to what it was launched with, and a scan folder written there could
     # never be removed centrally, since scan-urls merges across sources.
-    central = request.storage.central and mode != "demo"
     if project_scan_urls and not central:
         service_env["TLC_SCAN_URLS"] = ",".join(project_scan_urls)
     if project_root_url and not central:
@@ -675,7 +682,12 @@ def render_deployment_script(
     # Like the root, the bound is this deployment's own: never one the launching host carries.
     service_env.pop(ALLOWED_URLS_ENV, None)
     if confine_object_service and mode != "demo":
-        service_env[ALLOWED_URLS_ENV] = object_service_allowed_urls(project_root_url, schemes=storage_schemes)
+        # A root in an object store leaves the core's default local root out: services that have not read
+        # their central root yet fall back to it, and a project written then is refused, not kept on disk.
+        default_root = not (central and project_root_url and not project_root_url.startswith("/"))
+        service_env[ALLOWED_URLS_ENV] = object_service_allowed_urls(
+            project_root_url, schemes=storage_schemes, default_root=default_root
+        )
     staging = _staging_index(env)
     service_env.pop(STAGING_CATALOG_ENV, None)
     service_env.pop(CORE_SPEC_ENV, None)

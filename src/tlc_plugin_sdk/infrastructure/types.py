@@ -1539,7 +1539,9 @@ class DeploymentStorage(Wire):
         central: The Config Service holds ``root`` and ``scan`` as the deployment's own settings. The
             machine's environment names neither, so its services follow those settings and a later
             change to them. The provider still grants reach to both, and the Object Service's bound still
-            admits both.
+            admits both. With a root in an object store the bound leaves out the core's default local
+            root, so a project written before the services have read their root fails instead of staying
+            on the machine's disk. A deployment that sets ``central`` carries a Config Service bootstrap.
     """
 
     root: str = ""

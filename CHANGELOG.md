@@ -43,7 +43,10 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   launcher's DNS zone written through `DnsFacet`. A deployment's machine boots from the SDK's
   `deployment_boot.render_deployment_script`. With `DeploymentStorage.central` the boot script
   writes neither the root nor the scan folders into the machine's environment, so the deployment's
-  services read both from the Config Service as the deployment's own settings.
+  services read both from the Config Service as the deployment's own settings. With a root in an
+  object store, the Object Service's bound then leaves out the core's default local root
+  (`object_service_allowed_urls(default_root=False)`), and `central` without a Config Service
+  bootstrap is refused (`InvalidBootInput`).
 - Storage (`StorageFacet`): listing, create and delete, presign, object listing and delete,
   transfers and bundles, with `StorageCapabilities`, `StorageItem` (and its `access`),
   `StorageListing`, `Region`, `CreateStorageRequest`, `StorageDeleted`, `PresignRequest`,
