@@ -1538,7 +1538,8 @@ class DeploymentStorage(Wire):
         create_root: Create the root's container when it does not exist.
         central: The Config Service holds ``root`` and ``scan`` as the deployment's own settings. The
             machine's environment names neither, so its services follow those settings and a later
-            change to them; the provider still grants reach to both and bounds the Object Service by them.
+            change to them. The provider still grants reach to both, and the Object Service's bound still
+            admits both.
     """
 
     root: str = ""

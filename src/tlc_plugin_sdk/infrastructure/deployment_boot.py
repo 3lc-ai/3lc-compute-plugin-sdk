@@ -660,8 +660,9 @@ def render_deployment_script(
     # Explicit scan entries merge with central scan-urls; never copy the launcher's own scan roots.
     service_env.pop("TLC_SCAN_URLS", None)
     service_env.pop("TLC_CONFIG_PROJECT_SCAN_URLS", None)
-    # Settings the Config Service holds are read from it: an environment value would outrank them
-    # and pin the deployment to what it was launched with.
+    # Settings the Config Service holds are read from it. A root in the environment would outrank the
+    # deployment's root and pin it to what it was launched with, and a scan folder written there could
+    # never be removed centrally, since scan-urls merges across sources.
     central = request.storage.central and mode != "demo"
     if project_scan_urls and not central:
         service_env["TLC_SCAN_URLS"] = ",".join(project_scan_urls)

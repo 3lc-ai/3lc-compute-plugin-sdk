@@ -735,9 +735,7 @@ what is selected so far. A `CostNote` is `{label, description, hourly, currency,
 `DeploymentStorage`: `root` (the project root; `""` keeps projects on the machine's disk), `scan`
 (read-only folders to index), `data` (read-only dataset locations), `create_root` (create the
 root's container when it does not exist) and `central` (the Config Service holds `root` and `scan`
-as the deployment's own settings: the machine's environment names neither). A provider built on an SDK
-without `central` drops the field when it reads the request and writes both into the environment, so a
-host sets it only for providers on an SDK that has it.
+as the deployment's own settings: the machine's environment names neither).
 
 `DnsZone` is `{id, name}`: `id` is opaque to the host and to every provider but the DNS plugin.
 
