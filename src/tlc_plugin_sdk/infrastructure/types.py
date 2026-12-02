@@ -1536,12 +1536,19 @@ class DeploymentStorage(Wire):
         scan: Read-only folders to index.
         data: Read-only dataset locations.
         create_root: Create the root's container when it does not exist.
+        central: The Config Service holds ``root`` and ``scan`` as the deployment's own settings. The
+            machine's environment names neither, so its services follow those settings and a later
+            change to them. The provider still grants reach to both, and the Object Service's bound still
+            admits both. With a root in an object store the bound leaves out the core's default local
+            root, so a project written before the services have read their root fails instead of staying
+            on the machine's disk. A deployment that sets ``central`` carries a Config Service bootstrap.
     """
 
     root: str = ""
     scan: list[str] = field(default_factory=list)
     data: list[str] = field(default_factory=list)
     create_root: bool = False
+    central: bool = False
 
 
 @dataclass

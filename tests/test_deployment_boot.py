@@ -171,6 +171,35 @@ def test_storage_settings_and_allowed_urls() -> None:
     assert "/srv/3lc/projects/x" not in object_service_allowed_urls("/srv/3lc/projects/x")
 
 
+def test_central_storage_settings_are_not_written_and_still_bound_the_object_service() -> None:
+    storage = DeploymentStorage(root="abfs://projects/root", scan=["abfs://data/a"], central=True)
+    written = _env_file(_render(_request(storage=storage), storage_schemes=["abfs://"]))
+    assert "TLC_PROJECT_ROOT_URL" not in written
+    assert "TLC_SCAN_URLS" not in written
+    # Services that have not read their central root yet fall back to the core's default: the bound refuses it.
+    assert written["TLC_SERVICE_ALLOWED_URLS"] == '"abfs://,/srv/3lc/projects"'
+    demo = _env_file(_render(_request(mode="demo", storage=storage)))
+    assert demo["TLC_PROJECT_ROOT_URL"] == '"abfs://projects/root"'
+
+
+def test_central_storage_keeps_the_default_local_root_bound_when_the_root_is_on_the_machine() -> None:
+    for root in ("", "/data/mine"):
+        storage = DeploymentStorage(root=root, central=True)
+        written = _env_file(_render(_request(storage=storage), storage_schemes=["abfs://"]))
+        assert "/root/.local/share/3LC/projects" in written["TLC_SERVICE_ALLOWED_URLS"]
+
+
+def test_central_storage_without_a_config_service_bootstrap_is_refused() -> None:
+    storage = DeploymentStorage(root="abfs://projects/root", central=True)
+    bare = DeploymentBootstrap(record_id="", config_service_url="https://config.example.test/", token="")
+    with pytest.raises(InvalidBootInput, match="Central storage needs a Config Service bootstrap"):
+        _render(_request(storage=storage, bootstrap=bare))
+    demo = _env_file(_render(_request(mode="demo", storage=storage, bootstrap=bare)))
+    assert demo["TLC_PROJECT_ROOT_URL"] == '"abfs://projects/root"'
+    launched = DeploymentStorage(root="abfs://x")
+    assert "TLC_PROJECT_ROOT_URL" in _env_file(_render(_request(storage=launched, bootstrap=bare)))
+
+
 def test_demo_mode_has_a_local_root_the_public_examples_and_no_default_plugins() -> None:
     script = _render(_request(mode="demo"))
     written = _env_file(script)
