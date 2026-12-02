@@ -733,8 +733,11 @@ what is selected so far. A `CostNote` is `{label, description, hourly, currency,
 `reused` says an existing shared resource would be used.
 
 `DeploymentStorage`: `root` (the project root; `""` keeps projects on the machine's disk), `scan`
-(read-only folders to index), `data` (read-only dataset locations) and `create_root` (create the
-root's container when it does not exist).
+(read-only folders to index), `data` (read-only dataset locations), `create_root` (create the
+root's container when it does not exist) and `central` (the Config Service holds `root` and `scan`
+as the deployment's own settings: the machine's environment names neither, the Object Service's bound
+leaves out the core's default local root when the root is in an object store, and the request carries a
+Config Service bootstrap).
 
 `DnsZone` is `{id, name}`: `id` is opaque to the host and to every provider but the DNS plugin.
 
