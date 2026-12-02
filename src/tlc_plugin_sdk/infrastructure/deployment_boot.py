@@ -581,9 +581,10 @@ def render_deployment_script(
     tutorial projects and no default plugins. ``storage.root`` is written into both services' environment;
     an empty one writes none, so the services take the root the Config Service holds, else the core's
     local default. ``storage.scan`` are folders to index. With ``storage.central`` neither is written:
-    the Config Service holds both as the deployment's settings, and they only bound the Object Service. With ``bootstrap.record_id`` and
-    ``bootstrap.token`` the machine redeems the token at the Config Service before the services start and
-    each service reads its own key from its own environment file; with both empty it redeems nothing.
+    the Config Service holds both as the deployment's settings, and they only bound the Object Service.
+    With ``bootstrap.record_id`` and ``bootstrap.token`` the machine redeems the token at the Config Service
+    before the services start and each service reads its own key from its own environment file; with both
+    empty it redeems nothing.
     ``hostnames`` are the names Caddy serves; ``None`` names the deployment by its public address under
     sslip.io (:data:`TLS_HOSTNAMES_FROM_IP`).
 
