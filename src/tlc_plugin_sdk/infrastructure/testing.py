@@ -898,7 +898,11 @@ class _Run:
                 self.check("catalog: every location has an id", all(x.id for x in found.locations))
 
     def script_schemes(self, scripts: Iterable[str]) -> None:
-        """Every deployment script rendered during the run binds its Object Service to the declared schemes."""
+        """Every deployment script rendered during the run binds its Object Service to the declared schemes.
+
+        Only scripts ``render_deployment_script`` returned with the Object Service confined are seen, and a
+        provider renders one only while its deployment lifecycle is checked (``create_deployments=True``).
+        """
         storage = self.caps.permissions.storage
         declared = sorted(storage.schemes) if storage is not None else []
         for served in {tuple(found) for found in map(_script_schemes, scripts) if found is not None}:
