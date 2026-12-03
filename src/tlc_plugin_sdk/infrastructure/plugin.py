@@ -412,6 +412,25 @@ def _option_problems(permissions: PermissionSchema) -> list[str]:
     return problems
 
 
+def _deployment_nodes_problems(plugin: InfrastructurePlugin, permissions: PermissionSchema) -> list[str]:
+    if not (isinstance(plugin, NodeProvider) and isinstance(plugin, DeploymentProvider)):
+        return []
+    if any(
+        "node.create" in option.operations or option.key == DEPLOYMENT_NODES_OPTION for option in permissions.options
+    ):
+        return []
+    required = ", ".join(NODE_OPERATIONS)
+    problems: list[str] = []
+    for option in permissions.options:
+        listed = [op for op in NODE_OPERATIONS if op in option.operations]
+        if listed:
+            problems.append(
+                f"permissions.options: option {option.key!r} lists {', '.join(listed)}, so a provider of nodes and "
+                f"deployments must declare an option that lets nodes be started, listing {required}"
+            )
+    return problems
+
+
 def _node_storage_problems(plugin: InfrastructurePlugin, permissions: PermissionSchema) -> list[str]:
     problems: list[str] = []
     inheritances = get_args(NodeStorageInheritance)
@@ -471,15 +490,18 @@ def settle_permissions(plugin: InfrastructurePlugin, caps: CapabilitiesResponse)
     """Supply the option that lets a deployment start its own nodes, when the provider declares none.
 
     A provider that is both a ``NodeProvider`` and a ``DeploymentProvider`` and declares no option
-    whose ``operations`` include ``node.create`` gets
+    whose ``operations`` include any of
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS` gets
     :data:`~tlc_plugin_sdk.infrastructure.types.DEPLOYMENT_NODES_OPTION`, on by default and
     enforced by the Config Service (``enforcement="operations"``): it enables
     :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS` and is never part of the grant.
     It is on whenever those operations are allowed on the Connection, whatever allowed them, and
     off stops every node start through the Connection, a host's as well as a deployment's;
     ``ConnectionPermissions.nodes`` does not change that.
-    A provider that declares such an option, or one with that key, keeps its own; the
-    declaration's ``PermissionSchema`` is replaced, never changed.
+    A provider that declares an option listing a node operation, or one with that key, gets
+    nothing: the supplied option may share no operation with another option, so it is the
+    provider's own options that let nodes be started (:func:`capabilities_problems` says when
+    they do not). The declaration's ``PermissionSchema`` is replaced, never changed.
 
     Args:
         plugin: The plugin whose class says which groups it provides.
@@ -488,7 +510,7 @@ def settle_permissions(plugin: InfrastructurePlugin, caps: CapabilitiesResponse)
     if not (isinstance(plugin, NodeProvider) and isinstance(plugin, DeploymentProvider)):
         return
     if any(
-        "node.create" in option.operations or option.key == DEPLOYMENT_NODES_OPTION
+        set(NODE_OPERATIONS) & set(option.operations) or option.key == DEPLOYMENT_NODES_OPTION
         for option in caps.permissions.options
     ):
         return
@@ -519,7 +541,9 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     :data:`~tlc_plugin_sdk.infrastructure.types.CONNECTION_OPERATIONS`, and none another option
     lists; at most one option enables ``node.create``, and that option, like any keyed
     :data:`~tlc_plugin_sdk.infrastructure.types.DEPLOYMENT_NODES_OPTION`, lists every one of
-    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS`; ``node_storage`` is ``never``,
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS`; a provider of nodes and
+    deployments whose options list a node operation declares an option that enables
+    ``node.create``; ``node_storage`` is ``never``,
     ``always`` or ``option``; ``node_storage_option`` is set exactly when ``node_storage`` is
     ``option`` and names a declared ``grant`` option of purpose ``nodes`` that does not enable
     ``node.create``; a ``node_storage`` other than ``never`` needs a storage schema and a
@@ -564,6 +588,7 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
         if option_keys.count(key) > 1
     ]
     problems += _option_problems(caps.permissions)
+    problems += _deployment_nodes_problems(plugin, caps.permissions)
     problems += _node_storage_problems(plugin, caps.permissions)
     storage = caps.permissions.storage
     if storage is not None and not 1 <= storage.max_rules <= _MAX_RULES:

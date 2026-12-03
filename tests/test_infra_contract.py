@@ -845,6 +845,74 @@ def test_an_option_with_the_standard_key_that_starts_no_nodes_is_refused_not_dou
     assert "listed twice" not in r.json()["detail"]
 
 
+@pytest.mark.parametrize("operation", ["node.describe", "node.terminate"])
+def test_an_option_listing_a_node_operation_without_node_create_gets_no_supplied_option_and_is_named(
+    operation: str, tmp_path: Path
+) -> None:
+    plugin = _NodesAndDeployments()
+    plugin.options = (PermissionOption(key="diag", label="Diagnostics", purpose="deployments", operations=[operation]),)
+    caps = plugin.capabilities()
+    settle_permissions(plugin, caps)
+    assert [o.key for o in caps.permissions.options] == ["diag"]
+    assert capabilities_problems(plugin, caps) == [
+        f"permissions.options: option 'diag' lists {operation}, so a provider of nodes and deployments must "
+        "declare an option that lets nodes be started, listing node.create, node.describe, node.terminate"
+    ]
+    with PluginHarness(plugin, plugin_id="nodes", config_root=tmp_path) as h:
+        r = h.get("/infra/capabilities")
+    assert r.status_code == 502
+    assert DEPLOYMENT_NODES_OPTION not in r.json()["detail"]
+
+
+def test_two_options_each_listing_a_different_node_operation_are_each_named() -> None:
+    plugin = _NodesAndDeployments()
+    plugin.options = (
+        PermissionOption(key="diag", label="Diagnostics", purpose="deployments", operations=["node.describe"]),
+        PermissionOption(key="reap", label="Reap", purpose="deployments", operations=["node.terminate"]),
+    )
+    caps = plugin.capabilities()
+    settle_permissions(plugin, caps)
+    assert [o.key for o in caps.permissions.options] == ["diag", "reap"]
+    tail = ", so a provider of nodes and deployments must declare an option that lets nodes be started, listing "
+    assert capabilities_problems(plugin, caps) == [
+        f"permissions.options: option 'diag' lists node.describe{tail}node.create, node.describe, node.terminate",
+        f"permissions.options: option 'reap' lists node.terminate{tail}node.create, node.describe, node.terminate",
+    ]
+
+
+def test_an_option_with_the_standard_key_that_lists_only_node_describe_is_one_problem() -> None:
+    plugin = _NodesAndDeployments()
+    plugin.options = (
+        PermissionOption(
+            key=DEPLOYMENT_NODES_OPTION, label="Start nodes", purpose="deployments", operations=["node.describe"]
+        ),
+    )
+    caps = plugin.capabilities()
+    settle_permissions(plugin, caps)
+    assert capabilities_problems(plugin, caps) == [
+        "permissions.options: option 'deployments_start_nodes' lets nodes be started and must list "
+        "node.create, node.describe, node.terminate"
+    ]
+
+
+def test_an_option_listing_a_node_operation_beside_the_providers_own_node_option_is_served(tmp_path: Path) -> None:
+    diag = PermissionOption(key="diag", label="Diagnostics", purpose="deployments", operations=["node.describe"])
+    own = PermissionOption(
+        key="start_nodes", label="Start nodes", purpose="deployments", operations=list(NODE_OPERATIONS)
+    )
+    plugin = _NodesAndDeployments()
+    plugin.options = (diag, own)
+    assert _served_options(plugin, tmp_path) == [diag, own]
+
+
+def test_a_provider_of_nodes_alone_may_list_a_node_operation_without_node_create() -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(
+        options=[PermissionOption(key="diag", label="D", purpose="nodes", operations=["node.describe"])]
+    )
+    assert capabilities_problems(_Nodes(), caps) == []
+
+
 def test_a_provider_of_nodes_alone_gets_no_deployment_nodes_option(tmp_path: Path) -> None:
     assert _served_options(_Nodes(), tmp_path) == []
 

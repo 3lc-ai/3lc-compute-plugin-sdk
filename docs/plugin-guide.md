@@ -674,14 +674,18 @@ anything it says about this host is read from the machine's own identity.
     Connection's allowed operations: it applies at once, to every use of the Connection, and never
     appears in `ConnectionPermissions.options`.
   - A provider of nodes and deployments needs one option that lets a deployment start its own
-    nodes (`node.create`, `node.describe`, `node.terminate`). Declare none and the SDK serves
-    `deployments_start_nodes` ("Deployments start their own nodes"), on by default and enforced by
-    `operations`. It is on whenever those operations are allowed on the Connection, and off stops
-    every node start through the Connection, a host's as well as a deployment's. Declare your own,
-    enforced by `grant`, only when your grant must install something for it.
+    nodes (`node.create`, `node.describe`, `node.terminate`). List none of those in your options
+    and the SDK serves `deployments_start_nodes` ("Deployments start their own nodes"), on by
+    default and enforced by `operations`. It is on whenever those operations are allowed on the
+    Connection, and off stops every node start through the Connection, a host's as well as a
+    deployment's. Declare your own, enforced by `grant`, only when your grant must install
+    something for it. An option of yours that lists any node operation means the SDK supplies
+    nothing, so you then declare the option that lists all three yourself.
   - `node_storage` says whether a node gets the Connection's storage access: `never` (the
     default), `always` (your template always gives the node identity storage access, as on
     Azure), or `option`, with `node_storage_option` naming the `grant` option that decides it.
+    What a node inherits is the node identity your grant installed, never wider than the
+    Connection's storage rules; `always` is a promise about your grant template, not a widening.
 - **`nodes`**, set exactly when the class is a `NodeProvider`: kinds, configured types, pricing,
   how a node reaches storage, and `type_connections` for node types that each have a credential
   of their own.
