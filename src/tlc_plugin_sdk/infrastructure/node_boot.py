@@ -32,11 +32,13 @@ from typing import TYPE_CHECKING, Literal
 from tlc_plugin_sdk.infrastructure.boot import (
     CORE_SPEC_ENV,
     SYSTEM_PACKAGES,
+    BootProgress,
     InvalidBootInput,
     apt_block,
     core_spec,
     index_install_flags,
     preamble,
+    read_boot_lines,
     shell_path,
     snippet,
     uv_install_block,
@@ -49,13 +51,10 @@ if TYPE_CHECKING:
     from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest
 
 __all__ = [
-    "AGENT_DISTRIBUTION",
     "AGENT_WHEEL_URLS_ENV",
     "CONTAINER",
     "CORE_SPEC_ENV",
-    "DIRECTIVES",
     "MACHINE",
-    "NODE_PYTHON",
     "NODE_STAGES",
     "USER",
     "BootProgress",
@@ -65,23 +64,21 @@ __all__ = [
     "render_node_script",
 ]
 
-#: The node agent's distribution.
-AGENT_DISTRIBUTION = "3lc-compute"
-#: The Python the agent's virtualenv is built with.
-NODE_PYTHON = "3.12"
+_AGENT_DISTRIBUTION = "3lc-compute"
+_NODE_PYTHON = "3.12"
 #: The create request's ``env`` entry naming agent wheels the host uploaded to project storage, comma-separated,
 #: each ``<url>#sha256=<hex>``. The provider passes the ones its download command reaches as ``wheel_urls``.
 AGENT_WHEEL_URLS_ENV = "TLC_NODE_AGENT_WHEEL_URLS"
-#: Entries of the create request's ``env`` that direct the boot script and never reach the agent's environment.
-DIRECTIVES = frozenset({CORE_SPEC_ENV, AGENT_WHEEL_URLS_ENV})
+# Entries of the create request's ``env`` that direct the boot script and never reach the agent's environment.
+_DIRECTIVES = frozenset({CORE_SPEC_ENV, AGENT_WHEEL_URLS_ENV})
 
 #: Every stage the script reports, in order; ``installing system packages`` only with :attr:`NodeLayout.apt`,
 #: ``downloading agent wheels`` only with wheels, ``checking the GPU`` only for a GPU node, and
 #: ``node agent started`` only when the script starts the agent in the background and it answers.
 NODE_STAGES = (
     "initializing",
-    "installing system packages",
     "installing uv",
+    "installing system packages",
     "creating Python environment",
     "downloading agent wheels",
     "installing Compute Service",
@@ -102,7 +99,7 @@ class NodeLayout:
     Paths may use ``$HOME``; the script expands it.
 
     Attributes:
-        root: The node's own directory: uv in ``<root>/bin``, the terminate script.
+        root: The node's own directory, private to its owner: uv in ``<root>/bin``, the terminate script.
         venv: The agent's virtualenv.
         log_file: Where everything the script prints goes; ``""`` leaves it on standard output.
         agent_log: Where the agent's output goes when the script starts it in the background.
@@ -111,8 +108,9 @@ class NodeLayout:
         start: ``background``: start the agent and wait for it to answer. ``exec``: become the agent (a
             container's main process). ``none``: stop once it is installed; the provider starts it.
         inherit_env: The agent's environment is already in the script's (a container's), so the script
-            carries none of its values. Without it, a script that starts the agent exports the environment,
-            and one that does not (``start="none"``) carries only the index credentials, for its install.
+            carries none of its values and its install reads the index credentials by name. Without it, a
+            script that starts the agent exports the environment, and one that does not (``start="none"``)
+            carries only the index credentials, for its install. Not with ``start="none"``.
         keep_venv: Keep an existing virtualenv and upgrade ``3lc-compute`` and ``3lc`` in it, instead of
             building it afresh.
         apt: Install :data:`~tlc_plugin_sdk.infrastructure.boot.SYSTEM_PACKAGES` that are missing.
@@ -133,6 +131,9 @@ class NodeLayout:
         for path in (self.root, self.venv, self.log_file, self.agent_log, self.home):
             if path:
                 shell_path(path)
+        if self.inherit_env and self.start == "none":
+            msg = "A layout whose script starts no agent has no agent environment to inherit"
+            raise InvalidBootInput(msg)
         if self.start == "background" and not self.agent_log:
             msg = "A layout that starts the agent in the background needs an agent log"
             raise InvalidBootInput(msg)
@@ -203,9 +204,10 @@ def node_environment(
     """The node agent's environment: ``request.env``, its token and idle TTL, then ``env``, less directives.
 
     ``TLC_NODE_TOKEN`` is ``request.token`` and ``TLC_NODE_IDLE_TTL_S`` is ``request.idle_ttl_s`` in whole
-    seconds (1800 when not finite); ``env`` is laid over all of it. :data:`DIRECTIVES` and the names in
-    ``drop_env`` are left out. A provider whose platform carries the environment (a container's) passes this
-    to it; the script reads the same through :func:`render_node_script`.
+    seconds (1800 when not finite); ``env`` is laid over all of it. The directives (:data:`CORE_SPEC_ENV`,
+    :data:`AGENT_WHEEL_URLS_ENV`) and the names in ``drop_env`` are left out. A provider whose platform
+    carries the environment (a container's) passes this to it; the script reads the same through
+    :func:`render_node_script`.
 
     Raises:
         InvalidBootInput: For a name that is not an environment variable's, or a value with a NUL character.
@@ -220,7 +222,7 @@ def node_environment(
         "TLC_NODE_IDLE_TTL_S": str(int(ttl)) if math.isfinite(ttl) else "1800",
         **(env or {}),
     }
-    dropped = DIRECTIVES | set(drop_env)
+    dropped = _DIRECTIVES | set(drop_env)
     kept: dict[str, str] = {}
     for key, value in merged.items():
         if not _ENV_NAME_RE.fullmatch(str(key)):
@@ -235,10 +237,10 @@ def node_environment(
 
 
 def _is_agent_wheel(address: str) -> bool:
-    """Whether the wheel at ``address`` holds :data:`AGENT_DISTRIBUTION`, by its file name."""
+    """Whether the wheel at ``address`` holds :data:`_AGENT_DISTRIBUTION`, by its file name."""
     name = address.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
     match = _WHEEL_NAME_RE.match(name)
-    return match is not None and re.sub(r"[-_.]+", "-", match.group(1)).lower() == AGENT_DISTRIBUTION
+    return match is not None and re.sub(r"[-_.]+", "-", match.group(1)).lower() == _AGENT_DISTRIBUTION
 
 
 def _files_block(files: Mapping[str, str]) -> str:
@@ -279,12 +281,17 @@ def _start_block(layout: NodeLayout, host: str, port: int) -> str:
     if layout.start == "none":
         return ""
     if layout.start == "exec":
-        return f'stage="starting node agent"\nreport "$stage"\nexec {command}\n'
+        # exec replaces the script, so a failure after it is reported by nobody: import the agent first.
+        return (
+            'stage="starting node agent"\nreport "$stage"\n'
+            f"{shell_path(layout.python)} -c 'import tlc_compute.node_agent'\n"
+            f"exec {command}\n"
+        )
     log = shell_path(layout.agent_log)
     out = "> /dev/console" if layout.progress == "console" else ">&3"
     return f"""stage="starting node agent"
 report "$stage"
-nohup {command} >> {log} 2>&1 < /dev/null &
+nohup {command} >> {log} 2>&1 < /dev/null 3>&- &
 agent_pid=$!
 # An agent that exits at once (a wrong build, a missing module) is otherwise invisible until the host's boot timeout.
 for _ in $(seq 1 30); do
@@ -293,6 +300,7 @@ for _ in $(seq 1 30); do
     agent_status=0
     wait "$agent_pid" || agent_status=$?
     tail -n 40 {log} | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' {out} || true
+    boot_log_quoted=1
     exit $((agent_status == 0 ? 1 : agent_status))
   fi
   if (exec 9<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then
@@ -360,9 +368,8 @@ def render_node_script(
     exports = ""
     if layout.start != "none" and not layout.inherit_env:
         exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in sorted(agent_env.items()))
-    index_flags, index_exports = index_install_flags(
-        agent_env if layout.start != "none" else install_env, inline_credentials=layout.start == "none"
-    )
+    inline = layout.start == "none"
+    index_flags, index_exports = index_install_flags(install_env if inline else agent_env, inline_credentials=inline)
     terminate = ""
     if terminate_command.strip():
         if layout.start == "none":
@@ -375,7 +382,7 @@ def render_node_script(
             f"printf '#!/bin/bash\\n%s\\n' {shlex.quote(terminate_command.strip())} > {shell_path(path)}\n"
             f"export TLC_NODE_TERMINATE_CMD={shell_path('/bin/bash ' + path)}\n"
         )
-    spec = request.compute_spec.strip() or default_compute_spec.strip() or AGENT_DISTRIBUTION
+    spec = request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION
     core = core_spec(install_env, default="")
     venv = shell_path(layout.venv)
     targets: list[str] = []
@@ -394,23 +401,26 @@ def render_node_script(
     upgrade = " --upgrade-package 3lc-compute --upgrade-package 3lc" if layout.keep_venv else ""
     flags = f" {index_flags}" if index_flags else ""
     create = (
-        f"[ -x {shell_path(layout.python)} ] || uv venv {venv} --python {NODE_PYTHON}"
+        f"[ -x {shell_path(layout.python)} ] || uv venv {venv} --python {_NODE_PYTHON}"
         if layout.keep_venv
-        else f"uv venv --clear {venv} --python {NODE_PYTHON}"
+        else f"uv venv --clear {venv} --python {_NODE_PYTHON}"
     )
     authenticate = index_exports + "\n" if index_exports else ""
-    system = f'stage="installing system packages"\nreport "$stage"\n{apt_block(SYSTEM_PACKAGES)}' if layout.apt else ""
+    # Bounded so the whole boot stays well inside the host's wait for a new node's agent.
+    apt = apt_block(SYSTEM_PACKAGES, update_s=60, install_s=300)
+    system = f'stage="installing system packages"\nreport "$stage"\n{apt}' if layout.apt else ""
     gpu = _gpu_block() if request.kind == "gpu" else ""
     return (
         preamble(log_file=layout.log_file, progress=layout.progress, home=layout.home)
         + 'report "$stage"\n'
+        + f"(umask 077 && mkdir -p {shell_path(layout.root)})\n"
         + exports
         + _files_block(files or {})
         + terminate
         + snippet(before_install)
-        + system
         + uv_install_block(layout.uv_dir)
         + f"export TLC_COMPUTE_UV={shell_path(layout.uv)}\n"
+        + system
         + 'stage="creating Python environment"\nreport "$stage"\n'
         + f"{create}\n"
         + wheels
@@ -426,87 +436,11 @@ def render_node_script(
 
 # ── reading the progress back ────────────────────────────────────────────────
 
-_BOOT_LOG_CAP = 600
-
-
-@dataclasses.dataclass(frozen=True)
-class BootProgress:
-    """What a node's boot script said about itself, read from its console or output.
-
-    Attributes:
-        history: The :data:`NODE_STAGES` reached, in the order first reached.
-        stage: The last stage reached; ``""`` before the script reported anything.
-        failed: Whether the script failed.
-        failed_stage: The stage it failed in; ``""`` unless it failed.
-        exit_code: The failed command's exit code; ``None`` unless it failed.
-        gpus: What ``nvidia-smi`` named, one entry per GPU.
-        log: The redacted last lines of the script's or the agent's log, printed when it failed.
-    """
-
-    history: tuple[str, ...] = ()
-    stage: str = ""
-    failed: bool = False
-    failed_stage: str = ""
-    exit_code: int | None = None
-    gpus: tuple[str, ...] = ()
-    log: tuple[str, ...] = ()
-
-    @property
-    def detail(self) -> str:
-        """The current stage or the failure, in a sentence, with the end of the log of a failure (bounded)."""
-        if self.failed:
-            detail = f"The boot script failed while {self.failed_stage} (exit {self.exit_code})."
-            tail = ""
-            for entry in reversed(self.log):
-                if len(tail) + len(entry) + 3 > _BOOT_LOG_CAP:
-                    break
-                tail = entry if not tail else f"{entry} | {tail}"
-            return f"{detail} Log: {tail}" if tail else detail
-        if not self.stage:
-            return "Waiting for the node's boot script."
-        detail = self.stage[0].upper() + self.stage[1:] + "."
-        if self.gpus and NODE_STAGES.index(self.stage) >= NODE_STAGES.index("checking the GPU"):
-            detail += " GPU: " + ", ".join(self.gpus) + "."
-        return detail
-
 
 def read_boot_console(text: str) -> BootProgress:
-    """The boot script's progress, from the text its ``3LC_BOOT`` lines went to (a console, an output).
+    """The node script's progress from the text its ``3LC_BOOT`` lines went to (a console, an output).
 
-    Only the script's own stage names and the GPU names are repeated; anything else a line carries is left
-    out. A failed script's ``3LC_BOOT_LOG`` lines are kept, already redacted on the machine.
+    Its :data:`NODE_STAGES`, GPU names, and a failure with its exit code and the redacted log it quoted. A
+    script that runs again (a restarted container) starts the reading afresh.
     """
-    history: list[str] = []
-    gpus: list[str] = []
-    log: list[str] = []
-    stage, failed_stage, exit_code = "", "", None
-    for line in text.splitlines():
-        if "3LC_BOOT_LOG " in line:
-            log.append(line.split("3LC_BOOT_LOG ", 1)[1].strip())
-            continue
-        if "3LC_BOOT " not in line:
-            continue
-        value = line.split("3LC_BOOT ", 1)[1].strip()
-        if value.startswith("gpu: "):
-            name = re.sub(r"[^\w .,()/+-]", "", value[5:])[:80].strip()
-            if name and name not in gpus:
-                gpus.append(name)
-            continue
-        failure = re.fullmatch(r"failed: (.+?) \(exit ([0-9]+)\)", value)
-        named = failure.group(1) if failure else value
-        known = next((item for item in NODE_STAGES if named == item or named.startswith(item + " ")), "")
-        if failure:
-            failed_stage, exit_code = known or "starting", int(failure.group(2))
-        elif known:
-            stage = known
-            if known not in history:
-                history.append(known)
-    return BootProgress(
-        history=tuple(history),
-        stage=stage,
-        failed=exit_code is not None,
-        failed_stage=failed_stage,
-        exit_code=exit_code,
-        gpus=tuple(gpus),
-        log=tuple(log) if exit_code is not None else (),
-    )
+    return read_boot_lines(text, NODE_STAGES)

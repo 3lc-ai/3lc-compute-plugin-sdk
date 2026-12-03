@@ -1,10 +1,11 @@
 #!/bin/bash
 set -e -o pipefail
 export HOME="/root"
-mkdir -p "/var/log"
+(umask 077 && mkdir -p "/var/log")
 touch "/var/log/3lc-node-agent-boot.log" && chmod 600 "/var/log/3lc-node-agent-boot.log"
 exec >> "/var/log/3lc-node-agent-boot.log" 2>&1
 stage=initializing
+boot_log_quoted=
 report() { printf '3LC_BOOT %s\n' "$1" > /dev/console; }
 redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
@@ -21,10 +22,13 @@ boot_exit() {
   local code=$?
   if [ "$code" = 0 ]; then return 0; fi
   report "failed: $stage (exit $code)"
-  tail -n 30 "/var/log/3lc-node-agent-boot.log" | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' > /dev/console || true
+  if [ -z "$boot_log_quoted" ]; then
+    tail -n 30 "/var/log/3lc-node-agent-boot.log" | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' > /dev/console || true
+  fi
 }
 trap boot_exit EXIT
 report "$stage"
+(umask 077 && mkdir -p "/opt/3lc-node")
 export TLC_NODE_IDLE_TTL_S=1800
 export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'"'"'s $ecret'
 export TLC_NODE_PIP_INDEX_STAGING_URL=https://staging.example.test/simple
@@ -32,22 +36,6 @@ export TLC_NODE_PIP_INDEX_STAGING_USERNAME=reader
 export TLC_NODE_PIP_INDEX_URLS=https://staging.example.test/simple
 export TLC_NODE_TOKEN=tlc_node_tttttttttttttttttttttttttttttttt
 export TLC_RUNTIME_CONFIG=prod
-stage="installing system packages"
-report "$stage"
-export DEBIAN_FRONTEND=noninteractive
-APT="apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 -o Acquire::Languages=none -o DPkg::Lock::Timeout=120"
-missing=""
-for package in curl ca-certificates build-essential python3-dev libgl1 libglib2.0-0; do
-  dpkg -s "$package" >/dev/null 2>&1 || missing="$missing $package"
-done
-if [ -n "$missing" ]; then
-  echo "apt: installing$missing"
-  if ! timeout 120 $APT update -y >/dev/null 2>&1; then
-    echo "apt: update did not finish in 120s; trying once more"
-    timeout 120 $APT update -y >/dev/null 2>&1 || true
-  fi
-  timeout 900 $APT install -y $missing >/dev/null 2>&1 || echo "apt: install did not complete"
-fi
 stage="installing uv"
 report "$stage"
 if [ "$("/opt/3lc-node/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then
@@ -60,6 +48,26 @@ if [ ! -x "/opt/3lc-node/bin/uv" ]; then
 fi
 export PATH="/opt/3lc-node/bin:$PATH"
 export TLC_COMPUTE_UV="/opt/3lc-node/bin/uv"
+stage="installing system packages"
+report "$stage"
+export DEBIAN_FRONTEND=noninteractive
+APT="apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 -o Acquire::Languages=none -o DPkg::Lock::Timeout=120"
+missing=""
+for package in curl ca-certificates build-essential python3-dev libgl1 'libglib2.0-0|libglib2.0-0t64'; do
+  present=0
+  for name in ${package//|/ }; do
+    dpkg-query -W -f='${Status}' "$name" 2>/dev/null | grep -q 'ok installed' && present=1
+  done
+  [ "$present" = 1 ] || missing="$missing ${package%%|*}"
+done
+if [ -n "$missing" ]; then
+  echo "apt: installing$missing"
+  if ! timeout 60 $APT update -y >/dev/null 2>&1; then
+    echo "apt: update did not finish in 60s; trying once more"
+    timeout 60 $APT update -y >/dev/null 2>&1 || true
+  fi
+  timeout 300 $APT install -y $missing >/dev/null 2>&1 || echo "apt: install did not complete"
+fi
 stage="creating Python environment"
 report "$stage"
 uv venv --clear "/opt/3lc-agent" --python 3.12
@@ -78,7 +86,7 @@ else
 fi
 stage="starting node agent"
 report "$stage"
-nohup "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 >> "/var/log/3lc-node-agent.log" 2>&1 < /dev/null &
+nohup "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 >> "/var/log/3lc-node-agent.log" 2>&1 < /dev/null 3>&- &
 agent_pid=$!
 # An agent that exits at once (a wrong build, a missing module) is otherwise invisible until the host's boot timeout.
 for _ in $(seq 1 30); do
@@ -87,6 +95,7 @@ for _ in $(seq 1 30); do
     agent_status=0
     wait "$agent_pid" || agent_status=$?
     tail -n 40 "/var/log/3lc-node-agent.log" | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' > /dev/console || true
+    boot_log_quoted=1
     exit $((agent_status == 0 ? 1 : agent_status))
   fi
   if (exec 9<>/dev/tcp/127.0.0.1/8800) 2>/dev/null; then

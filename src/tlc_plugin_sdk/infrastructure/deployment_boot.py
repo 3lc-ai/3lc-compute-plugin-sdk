@@ -31,14 +31,15 @@ import shlex
 from typing import TYPE_CHECKING, Literal
 
 from tlc_plugin_sdk.infrastructure.boot import (
-    _NODE_INDEX_PREFIX,
     CORE_SPEC_ENV,
     INDEX_STRATEGY,
+    NODE_INDEX_PREFIX,
     REDACT_FUNCTION,
     SYSTEM_PACKAGES,
     UV_VERSION,
     VERIFY_WHEEL_FUNCTION,
     WHEEL_DIGEST_MARK,
+    BootProgress,
     InvalidBootInput,
     apt_block,
     core_spec,
@@ -48,6 +49,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
     pin_wheel,
     pinned_wheel,
     preamble,
+    read_boot_lines,
     snippet,
     uv_install_block,
     wheels_block,
@@ -67,6 +69,7 @@ __all__ = [
     "CORE_PRERELEASES",
     "CORE_SPEC_ENV",
     "DEMO_PROJECT_ROOT",
+    "DEPLOYMENT_STAGES",
     "INDEX_STRATEGY",
     "IP_PLACEHOLDER",
     "JOURNAL_WATCH_PATH",
@@ -85,6 +88,7 @@ __all__ = [
     "VERIFY_WHEEL_FUNCTION",
     "WHEEL_DIGEST_MARK",
     "WORKSPACE_DEFAULT_ROOT",
+    "BootProgress",
     "InvalidBootInput",
     "caddy_block",
     "core_spec",
@@ -92,6 +96,7 @@ __all__ = [
     "object_service_allowed_urls",
     "pin_wheel",
     "pinned_wheel",
+    "read_deployment_console",
     "render_deployment_script",
     "tls_hostnames_for_ip",
 ]
@@ -108,6 +113,28 @@ def _hostname(value: str) -> str:
         msg = f"'{text}' is not a valid hostname for the workspace's TLS certificate"
         raise InvalidBootInput(msg)
     return text
+
+
+#: Every stage the script reports, in order; ``downloading service wheels`` only with wheels, the DNS and
+#: certificate stages only with TLS on the machine, ``waiting for the services to answer`` only when asked to.
+DEPLOYMENT_STAGES = (
+    "initializing",
+    "installing uv",
+    "installing the services",
+    "downloading service wheels",
+    "redeeming the workspace's keys",
+    "starting the services",
+    "waiting for DNS to name this machine",
+    "obtaining certificates",
+    "waiting for the services to answer",
+    "boot finished",
+)
+
+
+def read_deployment_console(text: str) -> BootProgress:
+    """The deployment script's progress from the machine's console: its :data:`DEPLOYMENT_STAGES`, a failure with
+    its exit code and log, and the journal tails of failing services (``BootProgress.journals``)."""
+    return read_boot_lines(text, DEPLOYMENT_STAGES)
 
 
 #: Where the deployment's uv lives; the Compute Service provisions plugin environments with it.
@@ -146,7 +173,7 @@ def _staging_index(env: dict[str, str]) -> _StagingIndex | None:
     """
     if env.get(STAGING_CATALOG_ENV, "").strip() != "1":
         return None
-    prefix = f"{_NODE_INDEX_PREFIX}{_STAGING_INDEX_NAME}_"
+    prefix = f"{NODE_INDEX_PREFIX}{_STAGING_INDEX_NAME}_"
     url, username, password = (env.get(f"{prefix}{field}", "").strip() for field in ("URL", "USERNAME", "PASSWORD"))
     if not (url and username and password):
         msg = (
@@ -528,7 +555,7 @@ def render_deployment_script(
     service_env.pop(CORE_SPEC_ENV, None)
     # Index settings direct this script's install and are read by nothing on the machine afterwards; the
     # staging index reaches the services as their own plugin index above.
-    for key in [k for k in service_env if k.startswith(_NODE_INDEX_PREFIX)]:
+    for key in [k for k in service_env if k.startswith(NODE_INDEX_PREFIX)]:
         service_env.pop(key)
     if staging is not None:
         # The deployment lists the catalogs it is configured with and installs what they pin from this index.
@@ -579,7 +606,8 @@ def render_deployment_script(
         public_address_command=public_address_command,
         wait_for_dns=wait_for_dns,
     )
-    return f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}{snippet(before_install)}{apt_block(SYSTEM_PACKAGES)}{uv_install_block(UV_DIR)}stage="installing the services"
+    return f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}report "$stage"
+{snippet(before_install)}{apt_block(SYSTEM_PACKAGES)}{uv_install_block(UV_DIR)}stage="installing the services"
 report "$stage"
 uv venv /opt/3lc --python 3.12
 {install}mkdir -p /etc/3lc /srv/3lc/projects

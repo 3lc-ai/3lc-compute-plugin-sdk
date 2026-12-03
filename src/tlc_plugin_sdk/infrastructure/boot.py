@@ -14,6 +14,7 @@ Standard library only, and no import of the rest of the SDK at run time.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import shlex
 from typing import TYPE_CHECKING, Literal
@@ -26,22 +27,21 @@ if TYPE_CHECKING:
 __all__ = [
     "CORE_SPEC_ENV",
     "INDEX_STRATEGY",
+    "NODE_INDEX_PREFIX",
     "REDACT_FUNCTION",
     "SYSTEM_PACKAGES",
     "UV_VERSION",
     "VERIFY_WHEEL_FUNCTION",
     "WHEEL_DIGEST_MARK",
+    "BootProgress",
     "InvalidBootInput",
     "apt_block",
     "core_spec",
-    "env_key",
-    "env_value",
     "index_install_flags",
     "pin_wheel",
     "pinned_wheel",
     "preamble",
-    "shell_path",
-    "snippet",
+    "read_boot_lines",
     "uv_install_block",
     "wheels_block",
 ]
@@ -101,6 +101,7 @@ VERIFY_WHEEL_FUNCTION = """verify_wheel() {
   local got
   got=$(sha256sum "$1" | cut -d' ' -f1)
   if [ "$got" != "$2" ]; then
+    echo "wheel ${1##*/} is not the file the host built: sha256 $got, expected $2"
     report "failed: wheel ${1##*/} is not the file the host built (sha256 $got, expected $2)"
     exit 1
   fi
@@ -150,6 +151,9 @@ def wheels_block(urls: Sequence[str], download_command: str, *, label: str, fall
     Raises:
         InvalidBootInput: When an address carries no digest, or there is no download command.
     """
+    if not re.fullmatch(r"[a-z][a-z ]*", label):
+        msg = f"{label[:40]!r} is not a stage label: lowercase words"
+        raise InvalidBootInput(msg)
     if not download_command.strip():
         msg = "Wheel URLs need the command that downloads them with the machine's identity"
         raise InvalidBootInput(msg)
@@ -190,8 +194,10 @@ else
 # ``3lc-compute-plugin-sdk>=X.Y.0.dev0``), which uv 0.8 refuses.
 UV_VERSION = "0.13.10"
 
-_NODE_INDEX_PREFIX = "TLC_NODE_PIP_INDEX_"
-_NODE_INDEX_URL_RE = re.compile(rf"^{_NODE_INDEX_PREFIX}([A-Z0-9_]+)_URL$")
+#: The prefix of the create request's ``env`` entries that name an extra package index and its read credentials:
+#: ``TLC_NODE_PIP_INDEX_URLS``, and ``TLC_NODE_PIP_INDEX_<NAME>_URL`` / ``_USERNAME`` / ``_PASSWORD``.
+NODE_INDEX_PREFIX = "TLC_NODE_PIP_INDEX_"
+_NODE_INDEX_URL_RE = re.compile(rf"^{NODE_INDEX_PREFIX}([A-Z0-9_]+)_URL$")
 INDEX_STRATEGY = "unsafe-first-match"  # the host's own: every index is searched, not just the first that answers
 #: The create request's ``env`` entry naming the core to install beside ``3lc-compute``: the launching host's own
 #: build or line. The host sends it with the staging index, where the newest core may be another line's (a ``3.6``
@@ -243,8 +249,8 @@ def index_install_flags(env: dict[str, str], *, inline_credentials: bool = False
         if not match:
             continue
         name = match.group(1)
-        username = env.get(f"{_NODE_INDEX_PREFIX}{name}_USERNAME", "")
-        password = env.get(f"{_NODE_INDEX_PREFIX}{name}_PASSWORD", "")
+        username = env.get(f"{NODE_INDEX_PREFIX}{name}_USERNAME", "")
+        password = env.get(f"{NODE_INDEX_PREFIX}{name}_PASSWORD", "")
         if value.strip() and username and password:
             credentialed[value.strip()] = name
     flags = [f"--index-strategy {INDEX_STRATEGY}"]
@@ -256,7 +262,7 @@ def index_install_flags(env: dict[str, str], *, inline_credentials: bool = False
             continue
         flags.append(f"--index {shlex.quote(f'{name.lower()}={url}')}")
         for field in ("USERNAME", "PASSWORD"):
-            source = f"{_NODE_INDEX_PREFIX}{name}_{field}"
+            source = f"{NODE_INDEX_PREFIX}{name}_{field}"
             value = shlex.quote(env[source]) if inline_credentials else f'"${source}"'
             exports.append(f"export UV_INDEX_{name}_{field}={value}")
     return " ".join(flags), "\n".join(exports)
@@ -327,7 +333,8 @@ def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str
     (appended to; ``""`` keeps it on standard output). The script runs under ``set -e -o pipefail``: any
     command that fails outside a condition, in a pipeline too, ends it, and on its way out it reports
     ``failed: $stage (exit <code>)`` and the redacted last lines of its log as ``3LC_BOOT_LOG`` lines.
-    A script that sets ``stage`` before each step therefore says where it stopped. ``home`` is exported
+    A script that sets ``stage`` before each step therefore says where it stopped; one that has already
+    quoted a more telling log (the agent's) sets ``boot_log_quoted=1`` to leave its own out. ``home`` is exported
     as ``HOME`` when given (a cloud's first boot runs without one).
     """
     out = "> /dev/console" if progress == "console" else ">&3"
@@ -341,13 +348,18 @@ def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str
         log = shell_path(log_file)
         directory = log_file.rsplit("/", 1)[0] or "/"
         lines += [
-            f"mkdir -p {shell_path(directory)}",
+            f"(umask 077 && mkdir -p {shell_path(directory)})",
             f"touch {log} && chmod 600 {log}",
             f"exec >> {log} 2>&1",
         ]
-        tail = f"  tail -n 30 {log} | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' {out} || true\n"
+        tail = (
+            '  if [ -z "$boot_log_quoted" ]; then\n'
+            f"    tail -n 30 {log} | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' {out} || true\n"
+            "  fi\n"
+        )
     lines += [
         "stage=initializing",
+        "boot_log_quoted=",
         f"report() {{ printf '3LC_BOOT %s\\n' \"$1\" {out}; }}",
     ]
     return (
@@ -390,31 +402,52 @@ export PATH={shell_path(uv_dir + ":$PATH")}
 
 #: What a Python package built from source and the common imaging wheels need on Ubuntu: compilers and
 #: Python headers (a dependency that ships no Linux wheel), and ``libgl1`` + ``libglib2.0-0``, which OpenCV's
-#: wheel loads even headless.
-SYSTEM_PACKAGES = ("curl", "ca-certificates", "build-essential", "python3-dev", "libgl1", "libglib2.0-0")
+#: wheel loads even headless. ``a|b`` is one package under either name: Ubuntu 24.04 renamed
+#: ``libglib2.0-0`` to ``libglib2.0-0t64`` and keeps the old name as an alias apt installs from.
+SYSTEM_PACKAGES = (
+    "curl",
+    "ca-certificates",
+    "build-essential",
+    "python3-dev",
+    "libgl1",
+    "libglib2.0-0|libglib2.0-0t64",
+)
+_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*(\|[a-z0-9][a-z0-9.+-]*)*$")
 
 
-def apt_block(packages: Sequence[str]) -> str:
+def apt_block(packages: Sequence[str], *, update_s: int = 120, install_s: int = 900) -> str:
     """Shell that defines ``$APT`` (apt with bounded waits) and installs ``packages`` unless all are there.
 
-    Best effort: it never fails the boot. A machine whose image has every package (``dpkg -s``) skips
-    apt altogether; otherwise one bounded index update, retried once, then one bounded install. ``$APT``
-    stays defined for later lines.
+    Best effort: it never fails the boot. A package is there when ``dpkg-query`` says it is installed under
+    any of its names (``a|b``); one that is missing is installed under its first name. A machine whose
+    image has every package skips apt altogether; otherwise one index update of at most ``update_s``
+    seconds, tried twice, then one install of at most ``install_s``. ``$APT`` stays defined for later lines.
+
+    Raises:
+        InvalidBootInput: When a package name is not one.
     """
+    for package in packages:
+        if not _PACKAGE_RE.fullmatch(package):
+            msg = f"{package[:80]!r} is not a package name"
+            raise InvalidBootInput(msg)
     names = " ".join(shlex.quote(name) for name in packages)
     return f"""export DEBIAN_FRONTEND=noninteractive
 APT="apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 -o Acquire::Languages=none -o DPkg::Lock::Timeout=120"
 missing=""
 for package in {names}; do
-  dpkg -s "$package" >/dev/null 2>&1 || missing="$missing $package"
+  present=0
+  for name in ${{package//|/ }}; do
+    dpkg-query -W -f='${{Status}}' "$name" 2>/dev/null | grep -q 'ok installed' && present=1
+  done
+  [ "$present" = 1 ] || missing="$missing ${{package%%|*}}"
 done
 if [ -n "$missing" ]; then
   echo "apt: installing$missing"
-  if ! timeout 120 $APT update -y >/dev/null 2>&1; then
-    echo "apt: update did not finish in 120s; trying once more"
-    timeout 120 $APT update -y >/dev/null 2>&1 || true
+  if ! timeout {int(update_s)} $APT update -y >/dev/null 2>&1; then
+    echo "apt: update did not finish in {int(update_s)}s; trying once more"
+    timeout {int(update_s)} $APT update -y >/dev/null 2>&1 || true
   fi
-  timeout 900 $APT install -y $missing >/dev/null 2>&1 || echo "apt: install did not complete"
+  timeout {int(install_s)} $APT install -y $missing >/dev/null 2>&1 || echo "apt: install did not complete"
 fi
 """
 
@@ -422,3 +455,112 @@ fi
 def snippet(text: str) -> str:
     """A provider's shell lines, ending in exactly one newline; ``""`` stays empty."""
     return text.rstrip("\n") + "\n" if text.strip() else ""
+
+
+# ── reading the progress back ────────────────────────────────────────────────
+
+_LOG_CAP = 600
+
+
+@dataclasses.dataclass(frozen=True)
+class BootProgress:
+    """What a boot script said about itself, read from its console or output.
+
+    Attributes:
+        history: The known stages reached, in the order first reached.
+        stage: The last known stage reached; ``""`` before the script reported one.
+        failed: Whether the script failed.
+        failed_stage: The known stage it failed in; ``""`` unless it failed in one.
+        exit_code: The failed command's exit code; ``None`` unless it failed.
+        gpus: What ``nvidia-smi`` named, one entry per GPU.
+        log: The redacted last lines of the script's or the agent's log, printed when it failed.
+        journals: Per service unit, the redacted journal lines of its newest dump
+            (``3LC_JOURNAL_BEGIN`` … ``3LC_JOURNAL_END``).
+    """
+
+    history: tuple[str, ...] = ()
+    stage: str = ""
+    failed: bool = False
+    failed_stage: str = ""
+    exit_code: int | None = None
+    gpus: tuple[str, ...] = ()
+    log: tuple[str, ...] = ()
+    journals: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @property
+    def detail(self) -> str:
+        """The current stage or the failure, in a sentence, with the end of the log of a failure (bounded)."""
+        if self.failed:
+            where = f" while {self.failed_stage}" if self.failed_stage else ""
+            detail = f"The boot script failed{where} (exit {self.exit_code})."
+            tail = ""
+            for entry in reversed(self.log):
+                if len(tail) + len(entry) + 3 > _LOG_CAP:
+                    break
+                tail = entry if not tail else f"{entry} | {tail}"
+            return f"{detail} Log: {tail}" if tail else detail
+        if not self.stage:
+            return "Waiting for the boot script."
+        detail = self.stage[0].upper() + self.stage[1:] + "."
+        return detail + (" GPU: " + ", ".join(self.gpus) + "." if self.gpus else "")
+
+
+def read_boot_lines(text: str, stages: Sequence[str]) -> BootProgress:
+    """A boot script's progress from the text its ``3LC_BOOT`` lines went to, recognising ``stages``.
+
+    Only stage names from ``stages``, GPU names and the script's quoted log and journal lines are kept;
+    anything else a line carries is left out. A script that starts again (``initializing`` after other
+    lines, a container restarted) starts the reading afresh.
+    """
+    history: list[str] = []
+    gpus: list[str] = []
+    log: list[str] = []
+    journals: dict[str, list[str]] = {}
+    stage, failed_stage, exit_code = "", "", None
+    for line in text.splitlines():
+        if "3LC_BOOT_LOG " in line:
+            log.append(line.split("3LC_BOOT_LOG ", 1)[1].strip())
+            continue
+        if "3LC_JOURNAL_BEGIN " in line:
+            unit = (line.split("3LC_JOURNAL_BEGIN ", 1)[1].split() or [""])[0]
+            if unit:
+                journals[unit] = []
+            continue
+        if "3LC_JOURNAL_END " in line:
+            continue
+        if "3LC_JOURNAL " in line:
+            unit, _, entry = line.split("3LC_JOURNAL ", 1)[1].partition(" ")
+            if unit in journals and entry.strip():
+                journals[unit].append(entry.strip())
+            continue
+        if "3LC_BOOT " not in line:
+            continue
+        value = line.split("3LC_BOOT ", 1)[1].strip()
+        if value == "initializing" and (history or exit_code is not None):
+            history, gpus, log, journals = [], [], [], {}
+            stage, failed_stage, exit_code = "", "", None
+        if value.startswith("gpu: "):
+            name = re.sub(r"[^\w .,()/+-]", "", value[5:])[:80].strip()
+            if name and name not in gpus:
+                gpus.append(name)
+            continue
+        failure = re.fullmatch(r"failed: (.+?) \(exit ([0-9]+)\)", value)
+        named = failure.group(1) if failure else value
+        known = next((item for item in stages if named == item or named.startswith(item + " ")), "")
+        if failure:
+            failed_stage, exit_code = known, int(failure.group(2))
+        elif known:
+            stage = known
+            if known not in history:
+                history.append(known)
+    failed = exit_code is not None
+    return BootProgress(
+        history=tuple(history),
+        stage=stage,
+        failed=failed,
+        failed_stage=failed_stage,
+        exit_code=exit_code,
+        gpus=tuple(gpus),
+        log=tuple(log) if failed else (),
+        journals=tuple((unit, tuple(lines)) for unit, lines in journals.items()),
+    )

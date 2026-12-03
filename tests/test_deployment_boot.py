@@ -528,3 +528,27 @@ def test_the_machine_installs_its_own_uv_and_only_the_core_the_host_names() -> N
     assert _env_file(script)["TLC_COMPUTE_UV"] == '"/opt/3lc-uv/uv"'
     assert "Environment=PATH=/opt/3lc-uv:/usr/local/sbin" in script
     assert script.index('stage="installing uv"') < script.index("uv venv /opt/3lc")
+
+
+def test_the_console_reads_back_the_deployment_stages_and_journals() -> None:
+    from tlc_plugin_sdk.infrastructure.deployment_boot import DEPLOYMENT_STAGES, read_deployment_console
+
+    script = _render(wait_for_health=True)
+    optional = {"downloading service wheels", "waiting for DNS to name this machine", "obtaining certificates"}
+    for stage in set(DEPLOYMENT_STAGES[1:-1]) - optional:
+        assert f'stage="{stage}"' in script, stage
+    console = "\n".join([
+        "3LC_BOOT initializing",
+        "3LC_BOOT installing uv",
+        "3LC_BOOT installing the services",
+        "3LC_BOOT starting the services",
+        "3LC_BOOT waiting for the services to answer",
+        "3LC_JOURNAL_BEGIN 3lc-compute unanswered",
+        "3LC_JOURNAL 3lc-compute 2026-12-03T10:00:00+0000 vm 3lc-compute[7]: boom",
+        "3LC_JOURNAL_END 3lc-compute",
+        "3LC_BOOT failed: waiting for the services to answer (exit 1)",
+    ])
+    progress = read_deployment_console(console)
+    assert progress.history[:2] == ("initializing", "installing uv")
+    assert (progress.failed_stage, progress.exit_code) == ("waiting for the services to answer", 1)
+    assert progress.journals == (("3lc-compute", ("2026-12-03T10:00:00+0000 vm 3lc-compute[7]: boom",)),)

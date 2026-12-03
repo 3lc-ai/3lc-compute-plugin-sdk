@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -121,7 +122,8 @@ def test_a_machine_exports_the_environment_and_authenticates_indexes_by_name() -
         "--index staging=https://staging.example.test/simple 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4\n"
     ) in script
     assert 'export TLC_COMPUTE_UV="/opt/3lc-node/bin/uv"\n' in script
-    assert 'stage="installing system packages"' in script
+    assert script.index('stage="installing uv"') < script.index('stage="installing system packages"')
+    assert "timeout 300 $APT install" in script and "libglib2.0-0|libglib2.0-0t64" in script
 
 
 def test_a_container_carries_no_value_of_its_environment() -> None:
@@ -189,6 +191,8 @@ def test_values_that_cannot_go_into_the_script_are_refused() -> None:
         dataclasses.replace(MACHINE, venv='/opt/"$(reboot)"')
     with pytest.raises(InvalidBootInput, match="agent log"):
         dataclasses.replace(MACHINE, agent_log="")
+    with pytest.raises(InvalidBootInput, match="inherit"):
+        dataclasses.replace(USER, inherit_env=True)
 
 
 def test_the_agent_environment_drops_directives_and_named_variables() -> None:
@@ -219,10 +223,10 @@ _FAKE_UV = f"""#!/bin/bash
 case "$1" in
   --version) echo "uv {UV_VERSION} (stub)" ;;
   venv)
+    echo "venv $*" >> "$STUB_CALLS"
     for arg in "$@"; do case "$arg" in -*|venv|3.*) ;; *) dir=$arg ;; esac; done
     mkdir -p "$dir/bin"
-    printf '#!/bin/bash\\necho "agent $* uv=$TLC_COMPUTE_UV"\\nexit "${{STUB_AGENT_EXIT:-0}}"\\n' > "$dir/bin/python"
-    chmod +x "$dir/bin/python" ;;
+    cp "$STUB_DIR/fake-python" "$dir/bin/python" ;;
   pip)
     echo "pip $*" >> "$STUB_CALLS"
     if [ -n "$STUB_PIP_SAYS" ]; then echo "$STUB_PIP_SAYS"; fi
@@ -230,9 +234,21 @@ case "$1" in
 esac
 """
 
+# The agent: ``-c`` is the script's import check; with STUB_AGENT_LISTEN it listens on its port for a while.
+_FAKE_PYTHON = """#!/bin/bash
+if [ "$1" = -c ]; then exit "${STUB_IMPORT_EXIT:-0}"; fi
+echo "agent $* uv=$TLC_COMPUTE_UV"
+if [ -n "$STUB_AGENT_LISTEN" ]; then
+  listen="import socket, time; s = socket.socket(); s.bind(('127.0.0.1', ${@: -1})); s.listen(); time.sleep(5)"
+  exec "$STUB_PYTHON" -c "$listen"
+fi
+exit "${STUB_AGENT_EXIT:-0}"
+"""
+
 _FAKE_CURL = """#!/bin/bash
 echo "curl $*" >> "$STUB_CALLS"
 if [ -n "$STUB_CURL_EXIT" ]; then exit "$STUB_CURL_EXIT"; fi
+if [ -n "$STUB_INSTALLER_EMPTY" ]; then exit 0; fi
 printf 'mkdir -p "$UV_UNMANAGED_INSTALL" && cp %s "$UV_UNMANAGED_INSTALL/uv"\\n' "$STUB_DIR/fake-uv"
 """
 
@@ -243,8 +259,9 @@ def _run(tmp_path: Path, script: str, **stub_env: str) -> tuple[int, str, str]:
     stubs.mkdir(exist_ok=True)
     for name, body in {
         "fake-uv": _FAKE_UV,
+        "fake-python": _FAKE_PYTHON,
         "curl": _FAKE_CURL,
-        "sleep": "#!/bin/bash\n:\n",
+        "sleep": "#!/bin/bash\nexec /bin/sleep 0.1\n",
         "nvidia-smi": "#!/bin/bash\nexit 9\n",
     }.items():
         (stubs / name).write_text(body)
@@ -255,6 +272,7 @@ def _run(tmp_path: Path, script: str, **stub_env: str) -> tuple[int, str, str]:
         "HOME": str(tmp_path / "home"),
         "STUB_DIR": str(stubs),
         "STUB_CALLS": str(calls),
+        "STUB_PYTHON": sys.executable,
         **stub_env,
     }
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
@@ -358,18 +376,75 @@ def test_an_agent_that_exits_at_once_fails_the_boot_with_its_log(tmp_path: Path)
     assert code == 5
     assert "3LC_BOOT_LOG agent -m tlc_compute.node_agent" in out
     assert _stages(out)[-1] == "failed: starting node agent (exit 5)"
+    progress = read_boot_console(out)
+    assert "agent -m tlc_compute.node_agent" in progress.detail
+    assert "installing Compute Service" not in " ".join(progress.log)
+
+
+def test_an_agent_that_answers_is_reported_started(tmp_path: Path) -> None:
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    layout = _local(tmp_path, start="background")
+    script = _render(_request(kind="cpu", agent_port=port), layout=layout)
+    started = time.monotonic()
+    code, out, _ = _run(tmp_path, script, STUB_AGENT_LISTEN="1")
+    assert code == 0, out
+    assert time.monotonic() - started < 4, "the agent kept the script's output open"
+    assert _stages(out)[-2:] == ["starting node agent", "node agent started"]
+    assert read_boot_console(out).stage == "node agent started"
+
+
+def test_an_agent_that_cannot_import_fails_before_exec(tmp_path: Path) -> None:
+    code, out, _ = _run(tmp_path, _render(layout=_local(tmp_path)), STUB_IMPORT_EXIT="1")
+    assert code == 1
+    assert _stages(out)[-1] == "failed: starting node agent (exit 1)"
+    assert "agent -m" not in (tmp_path / "boot.log").read_text()
+
+
+def test_an_installer_that_leaves_no_uv_fails_in_installing_uv(tmp_path: Path) -> None:
+    code, out, calls = _run(tmp_path, _render(layout=_local(tmp_path)), STUB_INSTALLER_EMPTY="1")
+    assert code == 1
+    assert _stages(out)[-1] == "failed: installing uv (exit 1)"
+    assert "uv is not at" in read_boot_console(out).detail
+    assert "\nvenv " not in calls
+
+
+def test_a_user_install_runs_again_on_the_kept_venv_and_its_directory_stays_private(tmp_path: Path) -> None:
+    layout = dataclasses.replace(
+        USER,
+        root=str(tmp_path / "state"),
+        venv=str(tmp_path / "state" / "venv"),
+        log_file=str(tmp_path / "state" / "boot.log"),
+    )
+    script = _render(layout=layout, before_agent='echo "agent installed" >&3')
+    code, out, calls = _run(tmp_path, script)
+    assert code == 0, out
+    assert out.splitlines()[-1] == "agent installed"
+    assert (tmp_path / "state").stat().st_mode & 0o077 == 0
+    assert (tmp_path / "state" / "boot.log").stat().st_mode & 0o077 == 0
+    code, out, calls = _run(tmp_path, script)
+    assert code == 0, out
+    assert [line for line in calls.splitlines() if line.startswith("venv ")] == [calls.splitlines()[1]]
+    assert calls.count("--upgrade-package 3lc-compute --upgrade-package 3lc ") == 2
+    assert "export UV_INDEX" not in out and _PASSWORD not in out
 
 
 def _run_apt(tmp_path: Path, *, installed: bool) -> str:
     stubs = tmp_path / "apt-stubs"
     stubs.mkdir()
-    (stubs / "dpkg").write_text(f"#!/bin/bash\nexit {0 if installed else 1}\n")
+    # Installed under the Ubuntu 24.04 name of glib only, as on noble.
+    present = "case \"$4\" in libglib2.0-0) exit 1 ;; *) printf 'install ok installed' ;; esac"
+    (stubs / "dpkg-query").write_text(f"#!/bin/bash\n{present if installed else 'exit 1'}\n")
     (stubs / "apt-get").write_text(f'#!/bin/bash\necho "apt-get $*" >> {tmp_path}/apt\n')
     (stubs / "timeout").write_text('#!/bin/bash\nshift\nexec "$@"\n')
     for stub in stubs.iterdir():
         stub.chmod(0o755)
     env = {"PATH": f"{stubs}:/usr/bin:/bin"}
-    subprocess.run(["bash", "-c", "set -e\n" + apt_block(["libgl1", "curl"])], env=env, check=True)
+    block = apt_block(["libgl1", "libglib2.0-0|libglib2.0-0t64", "curl"])
+    subprocess.run(["bash", "-c", "set -e -o pipefail\n" + block], env=env, check=True)
     return (tmp_path / "apt").read_text() if (tmp_path / "apt").exists() else ""
 
 
@@ -379,7 +454,9 @@ def test_system_packages_already_there_skip_apt(tmp_path: Path) -> None:
 
 def test_missing_system_packages_are_installed(tmp_path: Path) -> None:
     calls = _run_apt(tmp_path, installed=False)
-    assert "update -y" in calls and "install -y libgl1 curl" in calls
+    assert "update -y" in calls and "install -y libgl1 libglib2.0-0 curl" in calls
+    with pytest.raises(InvalidBootInput, match="package name"):
+        apt_block(["curl; reboot"])
 
 
 # ── reading it back ──────────────────────────────────────────────────────────
@@ -410,4 +487,11 @@ def test_the_console_reads_back_stages_gpus_and_the_exit_code() -> None:
     assert failed.detail == (
         "The boot script failed while starting node agent (exit 1). Log: ModuleNotFoundError: tlc_compute"
     )
-    assert read_boot_console("").detail == "Waiting for the node's boot script."
+    assert read_boot_console("").detail == "Waiting for the boot script."
+    restarted = read_boot_console(
+        console + "\n3LC_BOOT failed: starting node agent (exit 1)\n3LC_BOOT initializing\n3LC_BOOT installing uv"
+    )
+    assert not restarted.failed and restarted.exit_code is None and restarted.log == ()
+    assert restarted.history == ("initializing", "installing uv") and restarted.gpus == ()
+    unknown = read_boot_console("3LC_BOOT failed: somewhere else (exit 2)")
+    assert unknown.failed and unknown.failed_stage == "" and unknown.detail == "The boot script failed (exit 2)."

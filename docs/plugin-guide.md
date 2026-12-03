@@ -767,6 +767,50 @@ A machine with more than one identity attached tells its workers which to use th
 machine's environment, under a name the node agent passes to workers. Which machine image, GPU
 driver and boot script a node gets is yours and not part of the contract.
 
+#### The node boot script
+
+The SDK renders the script that turns a fresh machine into a node:
+`tlc_plugin_sdk.infrastructure.node_boot.render_node_script(request, layout=..., default_compute_spec=...)`.
+It installs a pinned `uv` into the node's own directory (never one the machine already has), a
+virtualenv, and `request.compute_spec` (else your `default_compute_spec`) with the `3lc` the host
+names in `TLC_NODE_CORE_SPEC`, from the indexes `request.env` names, then starts
+`python -m tlc_compute.node_agent` with `TLC_COMPUTE_UV` pointing at that `uv`. It runs under
+`set -e -o pipefail` and reports each stage as a `3LC_BOOT <stage>` line (`node_boot.NODE_STAGES`);
+a failed step reports `3LC_BOOT failed: <stage> (exit N)` with the redacted end of its log as
+`3LC_BOOT_LOG` lines (the agent's own log when it is the agent that exited). `read_boot_console(text)`
+reads those lines back into a `BootProgress` (`history`, `stage`, `failed`, `failed_stage`,
+`exit_code`, `gpus`, `log`, `detail`) for your `node_diagnostics`; a script that runs again (a
+restarted container) starts the reading afresh. With `start="exec"` the script imports the agent
+before it becomes it, so an agent that cannot start still fails the boot in `starting node agent`;
+what the agent does after that is its own output.
+
+Where things go is a `NodeLayout`; three are ready:
+
+| Layout | For | What it does |
+|---|---|---|
+| `MACHINE` | A cloud VM's first boot (user data, custom data), as root | Logs to `/var/log/3lc-node-agent-boot.log`, reports on the serial console, installs uv and then the system packages the image lacks (bounded to six minutes), starts the agent in the background and waits for it to answer |
+| `CONTAINER` | A container's start command (`["bash", "-lc", script]`) | Carries none of the environment's values (pass `node_environment(request, ...)` to the container), prints everything, becomes the agent |
+| `USER` | A machine of the user's own, reached as that user | Keeps and upgrades `~/.3lc-node-agent/venv` in a directory only that user reads, prints its progress, starts nothing: you start the agent with `layout.python`, exporting `TLC_COMPUTE_UV=layout.uv`. A machine without `curl` fails in `installing uv` with exit 127 |
+
+What differs per provider is a parameter:
+
+| Parameter | What you supply |
+|---|---|
+| `env` | Your additions to the agent's environment (the identity's client id); the SDK adds `TLC_NODE_TOKEN` and `TLC_NODE_IDLE_TTL_S` from the request |
+| `drop_env` | Names never copied onto a node, whoever put them in the environment (your cloud's credential variables) |
+| `wheel_urls`, `download_command`, `wheel_fallback` | Wheels in your storage, each `<url>#sha256=<hex>`, and the shell that downloads `$1` into the directory `$2` with the machine's identity. A wheel of `3lc-compute` replaces the requirement. A file with another digest always fails the boot; a download that fails installs from the index, or fails the boot without `wheel_fallback` |
+| `terminate_command` | Shell that ends this machine; written to a file the agent runs on idle |
+| `files` | Files to write first, such as a script your terminate command runs |
+| `before_install`, `before_agent` | Shell lines of your own, before anything is installed and once the agent is installed |
+
+A deployment's console reads back the same way: `deployment_boot.read_deployment_console(text)` knows
+`deployment_boot.DEPLOYMENT_STAGES` and also returns the journal tails of failing services
+(`BootProgress.journals`).
+
+`testing.assert_node_script(script, secrets=..., max_bytes=...)` checks a rendered script in your
+tests: valid bash, none of the given values in it, within your channel's size limit. A value that
+cannot go into the script raises `InvalidBootInput`, a 400.
+
 ### Catalog
 
 `catalog(request)` answers typed `Offer`s for one `purpose` (`gpu_node`, `cpu_node`,

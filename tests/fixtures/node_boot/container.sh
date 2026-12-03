@@ -2,6 +2,7 @@
 set -e -o pipefail
 exec 3>&1
 stage=initializing
+boot_log_quoted=
 report() { printf '3LC_BOOT %s\n' "$1" >&3; }
 redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
@@ -21,6 +22,7 @@ boot_exit() {
 }
 trap boot_exit EXIT
 report "$stage"
+(umask 077 && mkdir -p "/opt/3lc-node")
 stage="installing uv"
 report "$stage"
 if [ "$("/opt/3lc-node/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then
@@ -51,4 +53,5 @@ else
 fi
 stage="starting node agent"
 report "$stage"
+"/opt/3lc-agent/bin/python" -c 'import tlc_compute.node_agent'
 exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800

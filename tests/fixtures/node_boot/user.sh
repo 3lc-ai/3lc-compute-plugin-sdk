@@ -1,10 +1,11 @@
 #!/bin/bash
 set -e -o pipefail
 exec 3>&1
-mkdir -p "$HOME/.3lc-node-agent"
+(umask 077 && mkdir -p "$HOME/.3lc-node-agent")
 touch "$HOME/.3lc-node-agent/bootstrap.log" && chmod 600 "$HOME/.3lc-node-agent/bootstrap.log"
 exec >> "$HOME/.3lc-node-agent/bootstrap.log" 2>&1
 stage=initializing
+boot_log_quoted=
 report() { printf '3LC_BOOT %s\n' "$1" >&3; }
 redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
@@ -21,10 +22,13 @@ boot_exit() {
   local code=$?
   if [ "$code" = 0 ]; then return 0; fi
   report "failed: $stage (exit $code)"
-  tail -n 30 "$HOME/.3lc-node-agent/bootstrap.log" | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' >&3 || true
+  if [ -z "$boot_log_quoted" ]; then
+    tail -n 30 "$HOME/.3lc-node-agent/bootstrap.log" | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' >&3 || true
+  fi
 }
 trap boot_exit EXIT
 report "$stage"
+(umask 077 && mkdir -p "$HOME/.3lc-node-agent")
 stage="installing uv"
 report "$stage"
 if [ "$("$HOME/.3lc-node-agent/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then
