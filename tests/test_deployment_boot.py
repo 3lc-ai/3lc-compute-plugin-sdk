@@ -21,6 +21,7 @@ from tlc_plugin_sdk.infrastructure import (
     DeploymentStorage,
     deployment_boot,
 )
+from tlc_plugin_sdk.infrastructure.boot import preamble
 from tlc_plugin_sdk.infrastructure.deployment_boot import (
     BOOT_STATUS_FILE,
     InvalidBootInput,
@@ -83,7 +84,7 @@ def test_the_module_imports_only_the_standard_library() -> None:
 
 def test_the_script_reports_its_stages_installs_and_starts_both_services() -> None:
     script = _render()
-    assert script.startswith("#!/bin/bash\nset -e\n")
+    assert script.startswith("#!/bin/bash\nset -e -o pipefail\n")
     assert "report() { printf '3LC_BOOT %s\\n' \"$1\" > /dev/console; }" in script
     for stage in ("installing the services", "redeeming the workspace's keys", "starting the services"):
         assert f'stage="{stage}"\nreport "$stage"' in script
@@ -100,6 +101,16 @@ def test_the_request_spec_wins_over_the_default_and_extra_specs_are_quoted() -> 
     script = _render(_request(compute_spec="3lc-compute>=1.2,<1.3"), extra_specs=["pkg[extra]>=1"])
     assert "uv pip install --python /opt/3lc/bin/python 3lc '3lc-compute>=1.2,<1.3' 'pkg[extra]>=1'\n" in script
     _assert_bash(script)
+
+
+@pytest.mark.parametrize("spec", ["--index-url=https://evil.example.test/simple", "-e .", "pkg; rm -rf /"])
+def test_a_spec_that_is_not_a_requirement_is_refused(spec: str) -> None:
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(_request(compute_spec=spec))
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(default_compute_spec=spec)
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(extra_specs=[spec])
 
 
 def test_index_settings_in_the_request_reach_the_install_and_not_the_services() -> None:
@@ -376,11 +387,11 @@ def test_a_wheel_without_a_digest_is_refused(address: str) -> None:
 
 def _run_wheel_block(tmp_path: Path, payload: bytes, digest: str) -> tuple[int, str]:
     """Run the wheel block alone, with ``cp`` as the download and ``report`` printing to stdout."""
-    from tlc_plugin_sdk.infrastructure.deployment_boot import _wheels_block
+    from tlc_plugin_sdk.infrastructure.boot import wheels_block
 
     source = tmp_path / "agent-1.0-py3-none-any.whl"
     source.write_bytes(payload)
-    block = _wheels_block([pin_wheel(str(source), digest)], 'cp "$1" "$2"', fallback="3lc-compute")
+    block = wheels_block([pin_wheel(str(source), digest)], 'cp "$1" "$2"', label="wheels", fallback=["3lc-compute"])
     script = "set -e\nreport() { printf '3LC_BOOT %s\\n' \"$1\"; }\n" + block + 'echo "INSTALL=${INSTALL[*]}"\n'
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
     return done.returncode, done.stdout
@@ -412,19 +423,15 @@ def _run_health_block(tmp_path: Path, *, curl_exit: int) -> tuple[int, str, str]
     if bash is None:
         pytest.skip("no bash")
     console, status = tmp_path / "console", tmp_path / "status"
-    block = (
-        deployment_boot
-        ._health_block(True)
-        .replace("> /dev/console", f">> {console}")  # a device: a file stands in, appended to
-        .replace(BOOT_STATUS_FILE, str(status))
-    )
-    prelude = f"""set -e
-report() {{ printf '3LC_BOOT %s\\n' "$1" >> {console}; }}
-curl() {{ return {curl_exit}; }}
+    block = (preamble(log_file="", progress="console") + deployment_boot._health_block(True)).replace(
+        "> /dev/console", f">> {console}"
+    )  # a device: a file stands in, appended to
+    block = block.replace(BOOT_STATUS_FILE, str(status))
+    prelude = f"""curl() {{ return {curl_exit}; }}
 sleep() {{ :; }}
 journalctl() {{ echo "2026-11-24T10:00:00+0000 vm 3lc[7]: boom TLC_API_KEY=tlc_svc_secret"; }}
 """
-    script = prelude + block + 'report "boot finished"\n'
+    script = block.replace("trap boot_exit EXIT\n", "trap boot_exit EXIT\n" + prelude) + 'report "boot finished"\n'
     result = subprocess.run([bash], input=script, text=True, capture_output=True, check=False)
 
     def read(path: Path) -> str:
@@ -521,3 +528,37 @@ def test_every_documented_constant_is_exported() -> None:
         if previous.startswith("#:") and line[:1].isupper() and "=" in line
     }
     assert documented and documented <= set(deployment_boot.__all__), documented - set(deployment_boot.__all__)
+
+
+def test_the_machine_installs_its_own_uv_and_only_the_core_the_host_names() -> None:
+    script = _render(_request(env={"TLC_NODE_PIP_INDEX_URLS": "https://pypi.example.test/simple"}))
+    assert "3lc>=0.0.0.dev0" not in script
+    assert "--extra-index-url https://pypi.example.test/simple 3lc 3lc-compute\n" in script
+    assert 'env UV_UNMANAGED_INSTALL="/opt/3lc-uv" sh' in script
+    assert _env_file(script)["TLC_COMPUTE_UV"] == '"/opt/3lc-uv/uv"'
+    assert "Environment=PATH=/opt/3lc-uv:/usr/local/sbin" in script
+    assert script.index('stage="installing uv"') < script.index("uv venv /opt/3lc")
+
+
+def test_the_console_reads_back_the_deployment_stages_and_journals() -> None:
+    from tlc_plugin_sdk.infrastructure.deployment_boot import DEPLOYMENT_STAGES, read_deployment_console
+
+    script = _render(wait_for_health=True)
+    optional = {"downloading service wheels", "waiting for DNS to name this machine", "obtaining certificates"}
+    for stage in set(DEPLOYMENT_STAGES[1:-1]) - optional:
+        assert f'stage="{stage}"' in script, stage
+    console = "\n".join([
+        "3LC_BOOT initializing",
+        "3LC_BOOT installing uv",
+        "3LC_BOOT installing the services",
+        "3LC_BOOT starting the services",
+        "3LC_BOOT waiting for the services to answer",
+        "3LC_JOURNAL_BEGIN 3lc-compute unanswered",
+        "3LC_JOURNAL 3lc-compute 2026-12-03T10:00:00+0000 vm 3lc-compute[7]: boom",
+        "3LC_JOURNAL_END 3lc-compute",
+        "3LC_BOOT failed: waiting for the services to answer (exit 1)",
+    ])
+    progress = read_deployment_console(console)
+    assert progress.history[:2] == ("initializing", "installing uv")
+    assert (progress.failed_stage, progress.exit_code) == ("waiting for the services to answer", 1)
+    assert progress.journals == (("3lc-compute", ("2026-12-03T10:00:00+0000 vm 3lc-compute[7]: boom",)),)

@@ -169,6 +169,7 @@ __all__ = [
     "FakeSettings",
     "acting_as",
     "assert_conformant",
+    "assert_node_script",
     "check_provider",
     "connection_headers",
     "main",
@@ -1300,6 +1301,39 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
     report = check_provider(plugin, plugin_id=plugin_id, **options)
     if not report.ok:
         raise AssertionError(report.text())
+
+
+def assert_node_script(script: str, *, secrets: Iterable[str] = (), max_bytes: int | None = None) -> None:
+    """Check a rendered node boot script the way a provider's tests should: valid bash, no secret, fits.
+
+    The script must start with ``#!/bin/bash``, pass ``bash -n`` (skipped where there is no bash), hold
+    none of ``secrets`` (the values a provider's channel must not carry, such as a token the container's
+    environment carries instead), and be at most ``max_bytes`` long in UTF-8 (the channel's cap: EC2's
+    16 KB of user data, Azure's 64 KB of custom data).
+
+    Raises:
+        AssertionError: Naming what is wrong, never a secret's value.
+    """
+    import shutil
+    import subprocess
+
+    if not script.startswith("#!/bin/bash\n"):
+        msg = "The node script does not start with #!/bin/bash"
+        raise AssertionError(msg)
+    bash = shutil.which("bash")
+    if bash is not None:
+        done = subprocess.run([bash, "-n"], input=script, text=True, capture_output=True, check=False)
+        if done.returncode != 0:
+            msg = f"The node script is not valid bash: {done.stderr.strip()[:400]}"
+            raise AssertionError(msg)
+    leaked = [index for index, secret in enumerate(secrets) if secret and secret in script]
+    if leaked:
+        msg = f"The node script holds secret number(s) {', '.join(str(i) for i in leaked)} of those given"
+        raise AssertionError(msg)
+    size = len(script.encode("utf-8"))
+    if max_bytes is not None and size > max_bytes:
+        msg = f"The node script is {size} bytes, over the {max_bytes} its channel takes"
+        raise AssertionError(msg)
 
 
 # ── The reference provider ─────────────────────────────────────────────────────

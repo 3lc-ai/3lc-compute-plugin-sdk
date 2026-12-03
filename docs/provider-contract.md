@@ -713,7 +713,8 @@ services, in the create request's `env`; the provider passes `env` to the node a
 credential of its own. A machine with more than one identity attached must tell its workers which
 to use: the provider sets that in the machine's environment at bootstrap, under names the node
 agent passes to workers; no response field carries it. Which machine image, GPU driver and boot
-script a node gets is the plugin's own and not part of this contract.
+script a node gets is the plugin's own and not part of this contract; the SDK renders a boot script
+for the common layouts (`tlc_plugin_sdk.infrastructure.node_boot.render_node_script`).
 
 ### 8.1 Catalog
 
@@ -895,9 +896,12 @@ as the machine itself.
 The script, run once as root on Ubuntu:
 
 - reports progress on the machine's console as `3LC_BOOT <stage>` lines, and a failed stage as
-  `3LC_BOOT failed: <stage>`, which a provider's `deployment_state` reads back; everything it prints
+  `3LC_BOOT failed: <stage> (exit N)` with the redacted end of its log as `3LC_BOOT_LOG` lines,
+  which a provider's `deployment_state` reads back; everything it prints
   goes to `/var/log/3lc-workspace-boot.log`, and `/etc/3lc/boot-status` records one line per stage;
-- installs `uv` and a virtualenv at `/opt/3lc`, then `3lc` and `3lc-compute` (from `compute_spec`,
+- installs the system packages a source build needs when the image lacks them, a pinned `uv` at
+  `/opt/3lc-uv` (the Compute Service's `TLC_COMPUTE_UV`) and a virtualenv at `/opt/3lc`, then `3lc`
+  (the launcher's `TLC_NODE_CORE_SPEC` when it sent one) and `3lc-compute` (from `compute_spec`,
   else the provider's default) from the indexes the launcher's `env` names;
 - when given wheel addresses, downloads each with the machine's identity, verifies its SHA-256
   before installing it, and fails the boot with a `3LC_BOOT` line when a file differs, never
