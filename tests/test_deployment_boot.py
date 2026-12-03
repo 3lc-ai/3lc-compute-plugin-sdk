@@ -19,6 +19,7 @@ from tlc_plugin_sdk.infrastructure import (
     DeploymentHostnames,
     DeploymentRequest,
     DeploymentStorage,
+    StorageLocationSchema,
     deployment_boot,
 )
 from tlc_plugin_sdk.infrastructure.boot import preamble
@@ -30,6 +31,7 @@ from tlc_plugin_sdk.infrastructure.deployment_boot import (
     render_deployment_script,
     tls_hostnames_for_ip,
 )
+from tlc_plugin_sdk.infrastructure.testing import assert_deployment_script
 
 _TOKEN = "tlc_boot_" + "x" * 24
 _ADDRESS = "curl -s http://metadata.test/public-ip"
@@ -58,6 +60,10 @@ def _render(request: DeploymentRequest | None = None, **kwargs: Any) -> str:
     kwargs.setdefault("default_compute_spec", "3lc-compute")
     kwargs.setdefault("public_address_command", _ADDRESS)
     return render_deployment_script(request or _request(), **kwargs)
+
+
+def _schema(scheme: str, *more: str) -> StorageLocationSchema:
+    return StorageLocationSchema(scheme=scheme, example=f"{scheme}://data", pattern=".*", schemes=[scheme, *more])
 
 
 def _env_file(script: str) -> dict[str, str]:
@@ -173,7 +179,7 @@ def test_env_values_are_escaped_and_unusable_ones_refused() -> None:
 
 def test_storage_settings_and_allowed_urls() -> None:
     storage = DeploymentStorage(root="abfs://projects/root", scan=["abfs://data/a", "abfs://data/b"])
-    written = _env_file(_render(_request(storage=storage), storage_schemes=["abfs://", "az://"]))
+    written = _env_file(_render(_request(storage=storage), storage=_schema("abfs", "az")))
     assert written["TLC_PROJECT_ROOT_URL"] == '"abfs://projects/root"'
     assert written["TLC_SCAN_URLS"] == '"abfs://data/a,abfs://data/b"'
     assert written["TLC_SERVICE_ALLOWED_URLS"] == '"abfs://,az://,/srv/3lc/projects,/root/.local/share/3LC/projects"'
@@ -184,7 +190,7 @@ def test_storage_settings_and_allowed_urls() -> None:
 
 def test_central_storage_settings_are_not_written_and_still_bound_the_object_service() -> None:
     storage = DeploymentStorage(root="abfs://projects/root", scan=["abfs://data/a"], central=True)
-    written = _env_file(_render(_request(storage=storage), storage_schemes=["abfs://"]))
+    written = _env_file(_render(_request(storage=storage), storage=_schema("abfs")))
     assert "TLC_PROJECT_ROOT_URL" not in written
     assert "TLC_SCAN_URLS" not in written
     # Services that have not read their central root yet fall back to the core's default: the bound refuses it.
@@ -196,7 +202,7 @@ def test_central_storage_settings_are_not_written_and_still_bound_the_object_ser
 def test_central_storage_keeps_the_default_local_root_bound_when_the_root_is_on_the_machine() -> None:
     for root in ("", "/data/mine"):
         storage = DeploymentStorage(root=root, central=True)
-        written = _env_file(_render(_request(storage=storage), storage_schemes=["abfs://"]))
+        written = _env_file(_render(_request(storage=storage), storage=_schema("abfs")))
         assert "/root/.local/share/3LC/projects" in written["TLC_SERVICE_ALLOWED_URLS"]
 
 
@@ -562,3 +568,20 @@ def test_the_console_reads_back_the_deployment_stages_and_journals() -> None:
     assert progress.history[:2] == ("initializing", "installing uv")
     assert (progress.failed_stage, progress.exit_code) == ("waiting for the services to answer", 1)
     assert progress.journals == (("3lc-compute", ("2026-12-03T10:00:00+0000 vm 3lc-compute[7]: boom",)),)
+
+
+def test_the_object_service_is_bound_to_the_schemes_the_provider_declares() -> None:
+    one, two = _schema("s3"), _schema("abfss", "abfs")
+    assert _schema("s3").schemes == ["s3"]
+    assert StorageLocationSchema.from_dict({"scheme": "s3", "example": "", "pattern": ""}).schemes == ["s3"]
+    for schema in (one, two):
+        assert_deployment_script(_render(storage=schema), storage=schema)
+    assert _env_file(_render(storage=two))["TLC_SERVICE_ALLOWED_URLS"].startswith('"abfss://,abfs://,/srv/')
+    # A provider without an object store binds the Object Service to the local roots alone.
+    assert_deployment_script(_render(), storage=None)
+    with pytest.raises(
+        AssertionError, match=r"serves the schemes \['abfs', 'abfss'\] and permissions.storage declares \['abfss'\]"
+    ):
+        assert_deployment_script(_render(storage=two), storage=_schema("abfss"))
+    with pytest.raises(AssertionError, match="sets no TLC_SERVICE_ALLOWED_URLS"):
+        assert_deployment_script(_render(confine_object_service=False), storage=one)
