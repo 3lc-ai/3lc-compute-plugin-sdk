@@ -52,8 +52,11 @@ from tlc_plugin_sdk.infrastructure.transitional import (
 )
 
 __all__ = [
+    "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
+    "DEPLOYMENT_NODES_OPTION",
     "FIELD_KEY_PATTERN",
+    "NODE_OPERATIONS",
     "OPERATIONS",
     "PROVIDER_PATTERN",
     "AccessMethod",
@@ -113,8 +116,10 @@ __all__ = [
     "NodeProviderState",
     "NodeStateResponse",
     "NodeStorageAccess",
+    "NodeStorageInheritance",
     "ObjectListing",
     "Offer",
+    "PermissionEnforcement",
     "PermissionOption",
     "PermissionSchema",
     "PlacementChoice",
@@ -198,6 +203,31 @@ Pricing = Literal["on_demand", "spot"]
 NodeStorageAccess = Literal["identity", "ambient", "none"]
 CatalogPurpose = Literal["gpu_node", "cpu_node", "deployment"]
 GrantUpdateStatus = Literal["pending", "ready", "applied", "no_changes", "permission_required", "failed"]
+#: Who enforces a permission option: the customer's grant in the account (``grant``), or the Config
+#: Service alone, through the Connection's allowed operations (``operations``).
+PermissionEnforcement = Literal["grant", "operations"]
+#: Whether a node started through a Connection gets the Connection's storage access: ``never``,
+#: ``always``, or as the grant option named by ``PermissionSchema.node_storage_option`` says.
+NodeStorageInheritance = Literal["never", "always", "option"]
+
+#: The key of the option the SDK supplies for a provider that starts both nodes and deployments
+#: and declares no option enabling ``node.create`` itself.
+DEPLOYMENT_NODES_OPTION = "deployments_start_nodes"
+#: The Config Service operations a deployment needs to start, check and stop its own nodes.
+NODE_OPERATIONS: tuple[str, ...] = ("node.create", "node.describe", "node.terminate")
+#: The operations the Config Service can allow on a Connection, the ones an option enforced by
+#: ``operations`` may list.
+CONNECTION_OPERATIONS: tuple[str, ...] = (
+    *NODE_OPERATIONS,
+    "workspace.create",
+    "storage.list",
+    "storage.discover",
+    "storage.create",
+    "storage.presign",
+    "storage.delete",
+    "storage.transfer",
+    "credential.use",
+)
 
 
 # ── Errors ─────────────────────────────────────────────────────────────────────
@@ -429,13 +459,23 @@ class HostIdentity(Wire):
 class PermissionOption(Wire):
     """A provider-declared switch of a Connection's permissions.
 
+    A ``grant`` option is part of what the customer grants in the account: its value is
+    ``ConnectionPermissions.options[key]``, changing it is a grant update, and its ``operations``
+    are allowed while it is on. An ``operations`` option is enforced by the Config Service alone:
+    it is on exactly when every one of its ``operations`` is among the Connection's allowed
+    operations, whatever purpose allowed them; turning it off removes those operations for every
+    use of the Connection, deployments and hosts alike. A change applies at once, and the option
+    is never a key of ``ConnectionPermissions.options``.
+
     Attributes:
-        key: The key in ``ConnectionPermissions.options``, unique among the options.
+        key: The option's id, unique among the options; for a ``grant`` option, its key in
+            ``ConnectionPermissions.options``.
         label: What a person reads.
         purpose: Which of the three purposes it belongs under.
         help: A sentence shown with it.
         default: Its value on a new Connection.
         operations: The Config Service operations it enables.
+        enforcement: Who enforces it; an unreadable value reads as ``grant``.
     """
 
     key: str
@@ -444,6 +484,7 @@ class PermissionOption(Wire):
     help: str = ""
     default: bool = False
     operations: list[str] = field(default_factory=list)
+    enforcement: PermissionEnforcement = "grant"
 
 
 @dataclass
@@ -474,10 +515,15 @@ class PermissionSchema(Wire):
     Attributes:
         options: The provider's own switches.
         storage: How storage rules are written, or ``None`` when this provider has none.
+        node_storage: Whether a node started through a Connection gets the Connection's storage
+            access: ``never``, ``always``, or as the ``grant`` option ``node_storage_option`` says.
+        node_storage_option: The key of that option; set exactly when ``node_storage`` is ``option``.
     """
 
     options: list[PermissionOption] = field(default_factory=list)
     storage: StorageLocationSchema | None = None
+    node_storage: NodeStorageInheritance = "never"
+    node_storage_option: str = ""
 
 
 @dataclass

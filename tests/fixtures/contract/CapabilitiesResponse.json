@@ -178,7 +178,8 @@
             "node.create",
             "node.describe",
             "node.terminate"
-          ]
+          ],
+          "enforcement": "grant"
         }
       ],
       "storage": {
@@ -192,7 +193,9 @@
         ],
         "help": "A bucket, or a folder in one. * matches any run of characters.",
         "max_rules": 20
-      }
+      },
+      "node_storage": "always",
+      "node_storage_option": ""
     },
     "nodes": {
       "kinds": [

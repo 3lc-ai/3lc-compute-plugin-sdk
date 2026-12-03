@@ -1596,6 +1596,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
                     access_modes=["read", "read_write_no_delete", "read_write"],
                     help="A bucket, or a folder in one. * matches any run of characters.",
                 ),
+                node_storage="always",
             ),
             nodes=NodeCapabilities(
                 kinds=["gpu", "cpu"],

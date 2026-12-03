@@ -271,7 +271,8 @@ class ConnectionPermissions:
         nodes: 3LC may start nodes.
         storage: The locations 3LC may reach, at most :data:`MAX_STORAGE_RULES`. The upper bound
             on what a project root or a data location may be.
-        options: Provider-declared switches, keyed as the provider's ``PermissionSchema.options``.
+        options: Provider-declared switches enforced by the grant, keyed as the provider's
+            ``PermissionSchema.options`` whose ``enforcement`` is ``grant``.
     """
 
     deployments: bool = False
