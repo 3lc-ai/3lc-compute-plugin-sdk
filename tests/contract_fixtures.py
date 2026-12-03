@@ -612,7 +612,7 @@ class _AwsDeployments(_StorageDeclared, NodeProvider, DeploymentProvider, Catalo
 
 
 class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
-    flags = StorageCapabilities(kind="container", label="Azure storage container", bundle=False)
+    flags = StorageCapabilities(kind="bucket", label="Azure storage container", bundle=False)
     caps = CapabilitiesResponse(
         provider="azure",
         display_name="Azure",
