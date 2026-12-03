@@ -528,11 +528,11 @@ and at most one preferred; permission option keys are unique and `enforcement` i
 `CONNECTION_OPERATIONS`, and none another option lists; at most one option enables `node.create`,
 and that option, like any option keyed `deployments_start_nodes`, lists all of `node.create`,
 `node.describe` and `node.terminate`; a provider of nodes and deployments whose options list any of
-those three declares an option that enables `node.create`; `node_storage` is `never`, `always` or `option`;
-`node_storage_option` is set exactly when `node_storage` is `option` and names a declared `grant`
-option of purpose `nodes` that does not enable `node.create`; a `node_storage` other than `never`
-needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; `nodes` and `deployments`
-are set exactly as the class's mixins say. The conformance kit also checks that `provider` equals
+those three declares an option that enables `node.create`; `node_storage` is `never`, `always` or
+`option`; `node_storage_option` is set exactly when `node_storage` is `option` and names a declared
+`grant` option of purpose `nodes` that does not enable `node.create`; a `node_storage` other than
+`never` needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; `nodes` and
+`deployments` are set exactly as the class's mixins say. The conformance kit also checks that `provider` equals
 the plugin id.
 
 **Readiness.** `InfrastructurePlugin.readiness()` answers `{ready, missing_fields}` from the

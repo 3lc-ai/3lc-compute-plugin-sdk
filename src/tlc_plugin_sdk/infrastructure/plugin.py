@@ -415,21 +415,20 @@ def _option_problems(permissions: PermissionSchema) -> list[str]:
 def _deployment_nodes_problems(plugin: InfrastructurePlugin, permissions: PermissionSchema) -> list[str]:
     if not (isinstance(plugin, NodeProvider) and isinstance(plugin, DeploymentProvider)):
         return []
-    if any("node.create" in option.operations for option in permissions.options):
+    if any(
+        "node.create" in option.operations or option.key == DEPLOYMENT_NODES_OPTION for option in permissions.options
+    ):
         return []
-    listing = {
-        option.key: [op for op in NODE_OPERATIONS if op in option.operations]
-        for option in permissions.options
-        if set(NODE_OPERATIONS) & set(option.operations)
-    }
-    if not listing:
-        return []
-    listed = [op for op in NODE_OPERATIONS if any(op in ops for ops in listing.values())]
-    return [
-        f"permissions.options: {list(listing)!r} list {', '.join(listed)} but none lists node.create, "
-        "and a provider of nodes and deployments whose options list a node operation declares the option "
-        f"that lets nodes be started, listing {', '.join(NODE_OPERATIONS)}"
-    ]
+    required = ", ".join(NODE_OPERATIONS)
+    problems: list[str] = []
+    for option in permissions.options:
+        listed = [op for op in NODE_OPERATIONS if op in option.operations]
+        if listed:
+            problems.append(
+                f"permissions.options: option {option.key!r} lists {', '.join(listed)}, so a provider of nodes and "
+                f"deployments must declare an option that lets nodes be started, listing {required}"
+            )
+    return problems
 
 
 def _node_storage_problems(plugin: InfrastructurePlugin, permissions: PermissionSchema) -> list[str]:

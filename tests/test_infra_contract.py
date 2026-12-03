@@ -855,14 +855,44 @@ def test_an_option_listing_a_node_operation_without_node_create_gets_no_supplied
     settle_permissions(plugin, caps)
     assert [o.key for o in caps.permissions.options] == ["diag"]
     assert capabilities_problems(plugin, caps) == [
-        f"permissions.options: ['diag'] list {operation} but none lists node.create, and a provider of nodes "
-        "and deployments whose options list a node operation declares the option that lets nodes be started, "
-        "listing node.create, node.describe, node.terminate"
+        f"permissions.options: option 'diag' lists {operation}, so a provider of nodes and deployments must "
+        "declare an option that lets nodes be started, listing node.create, node.describe, node.terminate"
     ]
     with PluginHarness(plugin, plugin_id="nodes", config_root=tmp_path) as h:
         r = h.get("/infra/capabilities")
     assert r.status_code == 502
     assert DEPLOYMENT_NODES_OPTION not in r.json()["detail"]
+
+
+def test_two_options_each_listing_a_different_node_operation_are_each_named() -> None:
+    plugin = _NodesAndDeployments()
+    plugin.options = (
+        PermissionOption(key="diag", label="Diagnostics", purpose="deployments", operations=["node.describe"]),
+        PermissionOption(key="reap", label="Reap", purpose="deployments", operations=["node.terminate"]),
+    )
+    caps = plugin.capabilities()
+    settle_permissions(plugin, caps)
+    assert [o.key for o in caps.permissions.options] == ["diag", "reap"]
+    tail = ", so a provider of nodes and deployments must declare an option that lets nodes be started, listing "
+    assert capabilities_problems(plugin, caps) == [
+        f"permissions.options: option 'diag' lists node.describe{tail}node.create, node.describe, node.terminate",
+        f"permissions.options: option 'reap' lists node.terminate{tail}node.create, node.describe, node.terminate",
+    ]
+
+
+def test_an_option_with_the_standard_key_that_lists_only_node_describe_is_one_problem() -> None:
+    plugin = _NodesAndDeployments()
+    plugin.options = (
+        PermissionOption(
+            key=DEPLOYMENT_NODES_OPTION, label="Start nodes", purpose="deployments", operations=["node.describe"]
+        ),
+    )
+    caps = plugin.capabilities()
+    settle_permissions(plugin, caps)
+    assert capabilities_problems(plugin, caps) == [
+        "permissions.options: option 'deployments_start_nodes' lets nodes be started and must list "
+        "node.create, node.describe, node.terminate"
+    ]
 
 
 def test_an_option_listing_a_node_operation_beside_the_providers_own_node_option_is_served(tmp_path: Path) -> None:
