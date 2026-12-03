@@ -179,9 +179,9 @@ __all__ = [
     "main",
 ]
 
-#: The check groups, each skippable by name.
 #: The idle TTL of the node the kit leaves unattended (``unattended_s``).
 UNATTENDED_IDLE_TTL_S = 60.0
+#: The check groups, each skippable by name.
 GROUPS: tuple[str, ...] = (
     "shape",
     "connect",
@@ -1368,10 +1368,12 @@ def assert_node_script(
     environment carries instead), and be at most ``max_bytes`` long in UTF-8 (the channel's cap: EC2's
     16 KB of user data, Azure's 64 KB of custom data).
 
-    ``ends_itself`` is for the script of a machine that exists only to be the node (a cloud VM), with an idle
-    TTL: the script must give the agent a terminate command, end in a power-off whatever the provider's
-    removal did, and end the machine when the boot fails or never brings the agent up, as
-    :func:`~tlc_plugin_sdk.infrastructure.node_boot.render_node_script` does for a layout with ``power_off``.
+    ``ends_itself`` is for the script of a node with an idle TTL that nothing but the node itself may be left
+    to end (a cloud VM, a container the platform keeps once its process has ended): the script must give the
+    agent a terminate command of its own, and run it when the boot fails or never brings the agent up, as
+    :func:`~tlc_plugin_sdk.infrastructure.node_boot.render_node_script` does whenever it writes a terminate
+    script. A script that starts the agent beside itself runs on a machine of the node's own, and must also
+    end in a power-off whatever the provider's removal did; one that becomes the agent (a container's) cannot.
 
     Raises:
         AssertionError: Naming what is wrong, never a secret's value.
@@ -1400,14 +1402,17 @@ def assert_node_script(
         from tlc_plugin_sdk.infrastructure.node_boot import BOOT_DEADLINE_S, BOOT_FAILURE_GRACE_S
 
         needed = {
-            "a terminate command for the agent": "export TLC_NODE_TERMINATE_CMD=",
-            "a power-off after the provider's removal": "\nshutdown -P now || poweroff -f\n",
+            "a terminate command for the agent": "\nexport TLC_NODE_TERMINATE_CMD=",
             "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; (exec 9<>/dev/tcp/",
-            "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; exec /bin/bash ",
+            "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; for attempt in 1 2 3; do /bin/bash ",
         }
+        if not re.search(r"^exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):
+            needed["a power-off after the provider's removal"] = "\nshutdown -P now || poweroff -f\n"
         missing = [what for what, text in needed.items() if text not in script]
+        if script.count("\nexport TLC_NODE_TERMINATE_CMD=") > 1:
+            missing.append("a single terminate command (the script sets the agent's twice)")
         if missing:
-            msg = f"The node script does not end an unattended machine. It lacks {', '.join(missing)}"
+            msg = f"The node script does not end an unattended node. It lacks {', '.join(missing)}"
             raise AssertionError(msg)
 
 

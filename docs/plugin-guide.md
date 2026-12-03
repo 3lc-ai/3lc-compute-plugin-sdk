@@ -818,7 +818,7 @@ What differs per provider is a parameter:
 | `env` | Your additions to the agent's environment (the identity's client id); the SDK adds `TLC_NODE_TOKEN` and `TLC_NODE_IDLE_TTL_S` from the request |
 | `drop_env` | Names never copied onto a node, whoever put them in the environment (your cloud's credential variables) |
 | `wheel_urls`, `download_command`, `wheel_fallback` | Wheels in your storage, each `<url>#sha256=<hex>`, and the shell that downloads `$1` into the directory `$2` with the machine's identity. A wheel of `3lc-compute` replaces the requirement. A file with another digest always fails the boot; a download that fails installs from the index, or fails the boot without `wheel_fallback` |
-| `terminate_command` | Shell that removes this machine at your cloud; written to a file the agent runs on idle. On `MACHINE` the file tries it three times and then powers the machine off whatever came of it, and runs without a command too, so set your cloud's shutdown behaviour to remove a machine that powers off where it has one. The same file runs when the boot fails or brings no agent up within 30 minutes. A command that needs `uvx` names the one beside the script's uv, `f"{layout.uv_dir}/uvx"`, not `$HOME/.local/bin/uvx` |
+| `terminate_command` | Shell that removes this machine at your cloud; written to a file the agent runs on idle. On `MACHINE` the file tries it three times and then powers the machine off whatever came of it, and runs without a command too, so set your cloud's shutdown behaviour to remove a machine that powers off where it has one. On `CONTAINER` the file is your command alone: give one unless your platform removes a container whose process has ended. The file also runs when the boot fails or brings no agent up within 30 minutes, with the agent's environment. The script sets `TLC_NODE_TERMINATE_CMD` itself and leaves out an `env` entry of that name. A command that needs `uvx` names the one beside the script's uv, `f"{layout.uv_dir}/uvx"`, not `$HOME/.local/bin/uvx` |
 | `files` | Files to write first, such as a script your terminate command runs |
 | `before_install`, `before_agent` | Shell lines of your own, before anything is installed and once the agent is installed. `before_install` runs before uv exists, so a warm-up that needs `uv` or `uvx` (an AWS CLI fetched with `uvx`, say) goes in `before_agent` |
 
@@ -828,7 +828,7 @@ A deployment's console reads back the same way: `deployment_boot.read_deployment
 
 `testing.assert_node_script(script, secrets=..., max_bytes=...)` checks a rendered script in your
 tests: valid bash, none of the given values in it, within your channel's size limit. Pass
-`ends_itself=True` for a cloud machine's script: it must end the machine when nobody attends to it. A value that
+`ends_itself=True` for the script of a node with an idle TTL, a cloud machine's or a container's: it must end the node when nobody attends to it. A value that
 cannot go into the script raises `InvalidBootInput`, a 400.
 
 ### Catalog
@@ -1375,8 +1375,8 @@ Catalog rows are drawn with `TlcCatalog` (see *Listing what a provider offers* b
    `ProviderError` and friends).
 8. `assert_conformant(...)` green in CI, with `create_nodes=True` (and `create_deployments=True`)
    against your patched seam.
-9. A node nobody attends to ends itself: `assert_node_script(script, ends_itself=True)` in CI for a
-   cloud machine, and one run with `unattended_s` against a real account.
+9. A node nobody attends to ends itself: `assert_node_script(script, ends_itself=True)` in CI, and
+   one run with `unattended_s` against a real account.
 
 ## Long-Running Jobs (`run_job(ctx)`)
 

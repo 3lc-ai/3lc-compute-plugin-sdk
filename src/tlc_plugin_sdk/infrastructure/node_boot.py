@@ -19,9 +19,12 @@ files to write, and shell lines of its own before the install and before the age
 for the idle TTL. On a machine that exists only to be this node (:attr:`NodeLayout.power_off`) the script
 always gives the agent one: the provider's removal, tried three times, then a power-off whatever came of it,
 so a provider whose removal is refused, or that has none, still leaves a stopped machine and never a running
-one. The same script runs when the boot fails, or has not brought the agent up by :data:`BOOT_DEADLINE_S`,
-where there is no agent to watch the idle TTL. A container ends with its agent, so its script needs no
-command; a machine of the user's own is never ended.
+one. A container cannot power anything off: its terminate script is the provider's removal alone, and a
+provider gives one unless its platform removes a container whose process has ended. Whatever the script is,
+it also runs when the boot fails, and when the boot has not brought the agent up by :data:`BOOT_DEADLINE_S`,
+where there is no agent to watch the idle TTL. The script owns the name ``TLC_NODE_TERMINATE_CMD`` whenever it
+writes one: an entry of that name in the environment it is given is left out. A machine of the user's own is
+never ended.
 
 The script carries the agent's environment (its token included) unless the layout inherits it: it is the
 same trust class as the machine itself, and belongs only in the channel a cloud gives a machine's first boot.
@@ -80,15 +83,20 @@ _NODE_PYTHON = "3.12"
 #: The create request's ``env`` entry naming agent wheels the host uploaded to project storage, comma-separated,
 #: each ``<url>#sha256=<hex>``. The provider passes the ones its download command reaches as ``wheel_urls``.
 AGENT_WHEEL_URLS_ENV = "TLC_NODE_AGENT_WHEEL_URLS"
-#: How long a machine's boot may take to bring the agent up before the machine ends itself: twice a host's wait
+#: How long a node's boot may take to bring the agent up before the node ends itself: twice a host's wait
 #: for a new node's agent, so no boot a host still waits for is cut short.
 BOOT_DEADLINE_S = 1800
-#: How long a machine whose boot failed stays up, for a host to read the failure from its console.
+#: How long a node whose boot failed stays up, for a host to read the failure from its console or output.
 BOOT_FAILURE_GRACE_S = 300
 # One try of the provider's removal: an API call or two, with room for a CLI that installs itself first.
 _TERMINATE_ATTEMPT_S = 90
 # Entries of the create request's ``env`` that direct the boot script and never reach the agent's environment.
 _DIRECTIVES = frozenset({CORE_SPEC_ENV, AGENT_WHEEL_URLS_ENV})
+# The agent's terminate command. The script sets it whenever it writes a terminate script.
+_TERMINATE_ENV = "TLC_NODE_TERMINATE_CMD"
+# Bind addresses that mean every interface: a process on the machine reaches such an agent on the loopback.
+_EVERY_INTERFACE = frozenset({"0.0.0.0", "::"})
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]*$|^::[A-Za-z0-9.:]*$")
 
 #: Every stage the script reports, in order; ``installing system packages`` only with :attr:`NodeLayout.apt`,
 #: ``downloading agent wheels`` only with wheels, ``checking the GPU`` only for a GPU node, and
@@ -138,8 +146,9 @@ class NodeLayout:
         apt: Install the :data:`~tlc_plugin_sdk.infrastructure.boot.SYSTEM_PACKAGES` that are missing, but for
             ``curl`` and ``ca-certificates``: uv's installer runs first and needs them in the image.
         power_off: The machine exists only to be this node, and the script runs as root on it: its terminate
-            script ends in a power-off, and a boot that fails or outlasts :data:`BOOT_DEADLINE_S` runs it.
-            Only with ``start="background"``. Never for a machine that is someone's own.
+            script tries the provider's removal three times and ends in a power-off, and there is one
+            whether or not the provider has a removal. Only with ``start="background"``. Never for a machine
+            that is someone's own.
     """
 
     root: str
@@ -205,7 +214,8 @@ MACHINE = NodeLayout(
     power_off=True,
 )
 #: A container's start command (``bash -lc <script>``): the environment comes with the container, everything
-#: goes to its output, and the script becomes the agent.
+#: goes to its output, and the script becomes the agent. A failed boot keeps the container up for
+#: :data:`BOOT_FAILURE_GRACE_S` before the terminate script runs, since the script is its main process.
 CONTAINER = NodeLayout(
     root="/opt/3lc-node",
     venv="/opt/3lc-agent",
@@ -313,12 +323,41 @@ fi
 
 
 def _has_idle_ttl(agent_env: Mapping[str, str]) -> bool:
-    """Whether the agent ends an idle node: its ``TLC_NODE_IDLE_TTL_S`` is above zero (or not a number, which
-    the agent reads as its default)."""
+    """Whether the agent ends an idle node: its ``TLC_NODE_IDLE_TTL_S`` is above zero.
+
+    Read as the agent reads it: a missing or empty value is its default, which is above zero. A value that is
+    not a number counts as above zero too, so a node is never left without its end over a malformed TTL.
+    """
+    raw = agent_env.get("TLC_NODE_IDLE_TTL_S", "").strip()
+    if not raw:
+        return True
     try:
-        return float(agent_env.get("TLC_NODE_IDLE_TTL_S", "") or "nan") > 0
+        return not float(raw) <= 0
     except ValueError:
         return True
+
+
+def _probe_address(agent_host: str) -> str:
+    """The address a process on the machine reaches an agent bound to ``agent_host`` at.
+
+    Raises:
+        InvalidBootInput: ``agent_host`` is not a host name or an IP address.
+    """
+    host = agent_host.strip()
+    if not _HOST_RE.fullmatch(host):
+        msg = f"{agent_host[:80]!r} is not an address the node agent can bind"
+        raise InvalidBootInput(msg)
+    return "127.0.0.1" if host in _EVERY_INTERFACE else host
+
+
+def _detached_output(layout: NodeLayout) -> str:
+    """Shell that sets ``out`` to where a detached process of the script writes: the console when it can.
+
+    A console that cannot be opened must not keep the process from starting, so it is tried first.
+    """
+    if layout.progress != "console":
+        return "out=/dev/null\n"
+    return 'out=/dev/console; { : > "$out"; } 2>/dev/null || out=/dev/null\n'
 
 
 def _terminate_script(layout: NodeLayout, command: str) -> str:
@@ -329,7 +368,6 @@ def _terminate_script(layout: NodeLayout, command: str) -> str:
     """
     if not layout.power_off:
         return f"#!/bin/bash\n{command}\n"
-    out = "/dev/console" if layout.progress == "console" else "/dev/null"
     removal = ""
     if command:
         removal = (
@@ -343,35 +381,55 @@ def _terminate_script(layout: NodeLayout, command: str) -> str:
         "#!/bin/bash\n"
         "# Ends this machine: the provider's removal, then a power-off whatever came of it.\n"
         'if [ -z "${TLC_NODE_ENDING:-}" ]; then\n'
-        f'  TLC_NODE_ENDING=1 setsid nohup /bin/bash "$0" > {out} 2>&1 < /dev/null &\n'
+        + "".join(f"  {line}\n" for line in _detached_output(layout).splitlines())
+        + '  TLC_NODE_ENDING=1 setsid nohup /bin/bash "$0" > "$out" 2>&1 < /dev/null &\n'
         "  exit 0\n"
         "fi\n" + removal + 'echo "3LC_NODE powering this machine off"\n'
         "shutdown -P now || poweroff -f\n"
     )
 
 
-def _deadline_block(layout: NodeLayout, port: int) -> str:
-    """Shell that ends the machine if the agent does not answer by :data:`BOOT_DEADLINE_S`.
+def _end_command(layout: NodeLayout) -> str:
+    """One line of shell that runs the terminate script until it succeeds, three times at most.
+
+    A power-off script answers at once and does its own tries; a container's is the provider's removal itself,
+    so the tries here are its only ones when no agent runs it.
+    """
+    script = shell_path(layout.terminate_script)
+    return f"for attempt in 1 2 3; do /bin/bash {script} && break; sleep 10; done"
+
+
+def _deadline_block(layout: NodeLayout, address: str, port: int) -> str:
+    """Shell that ends the node if the agent does not answer by :data:`BOOT_DEADLINE_S`.
 
     A watcher in a session of its own, so it outlives the boot script; it looks once, at the deadline, so
-    nothing needs to disarm it.
+    nothing needs to disarm it. It starts after the script has set the agent's environment, so the terminate
+    script it runs has what the agent's own run of it has.
     """
-    out = "/dev/console" if layout.progress == "console" else "/dev/null"
     watch = (
-        f"sleep {BOOT_DEADLINE_S}; (exec 9<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null && exit 0; "
+        f"sleep {BOOT_DEADLINE_S}; (exec 9<>/dev/tcp/{address}/{port}) 2>/dev/null && exit 0; "
         f'echo "3LC_NODE no node agent after {BOOT_DEADLINE_S} s"; '
-        f"exec /bin/bash {shell_path(layout.terminate_script)}"
+        f"{_end_command(layout)}"
     )
-    return f"setsid nohup /bin/bash -c {shlex.quote(watch)} > {out} 2>&1 < /dev/null 3>&- &\n"
+    return (
+        _detached_output(layout) + f'setsid nohup /bin/bash -c {shlex.quote(watch)} > "$out" 2>&1 < /dev/null 3>&- &\n'
+    )
 
 
 def _failure_block(layout: NodeLayout) -> str:
-    """Shell for the failure report's end: end the machine once a host has had time to read its console."""
-    end = f"sleep {BOOT_FAILURE_GRACE_S}; exec /bin/bash {shell_path(layout.terminate_script)}"
+    """Shell for the failure report's end: end the node once a host has had time to read the failure.
+
+    A machine's script hands that to a session of its own and ends. A container's script is the container's
+    main process, and what it leaves behind dies with it, so it stays to do it itself.
+    """
+    end = f"sleep {BOOT_FAILURE_GRACE_S}; {_end_command(layout)}"
+    if layout.start == "exec":
+        return f"  {end} || true\n"
     return f"  setsid nohup /bin/bash -c {shlex.quote(end)} > /dev/null 2>&1 < /dev/null 3>&- &\n"
 
 
 def _start_block(layout: NodeLayout, host: str, port: int) -> str:
+    address = _probe_address(host)
     command = f"{shell_path(layout.python)} -m tlc_compute.node_agent --host {shlex.quote(host)} --port {port}"
     if layout.start == "none":
         return ""
@@ -398,7 +456,7 @@ for _ in $(seq 1 30); do
     boot_log_quoted=1
     exit $((agent_status == 0 ? 1 : agent_status))
   fi
-  if (exec 9<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then
+  if (exec 9<>/dev/tcp/{address}/{port}) 2>/dev/null; then
     report "node agent started"
     break
   fi
@@ -450,13 +508,18 @@ def render_node_script(
             has talked to it for the idle TTL (``TLC_NODE_TERMINATE_CMD``, through
             :attr:`NodeLayout.terminate_script`). A layout with :attr:`NodeLayout.power_off` tries it three
             times, :data:`_TERMINATE_ATTEMPT_S` seconds each, and then powers the machine off whatever came of
-            it; without a command it only powers off. It also runs that when the boot fails or outlasts
-            :data:`BOOT_DEADLINE_S`, unless the node has no idle TTL. Not with ``start="none"``.
+            it; without a command it only powers off. A container's script needs one unless the platform
+            removes a container whose process has ended. Whenever there is a terminate script, the boot runs
+            it too, :data:`BOOT_FAILURE_GRACE_S` after it failed and when it outlasts :data:`BOOT_DEADLINE_S`,
+            unless the node has no idle TTL. The command gets the agent's environment in every case, and an
+            ``env`` or request entry named ``TLC_NODE_TERMINATE_CMD`` is left out in favour of the script's own.
+            Not with ``start="none"``.
         files: Files to write before the install, ``{path: content}``, readable by their owner only.
         before_install: Shell lines run before anything is installed (a mirror choice, say).
         before_agent: Shell lines run once the agent is installed, before it starts; with ``start="none"``
             the script's last lines.
-        agent_host: The address the agent binds.
+        agent_host: The address the agent binds. The script looks for the agent there, on the loopback when
+            it is every interface (``0.0.0.0``, ``::``).
 
     Returns:
         The script, starting with ``#!/bin/bash``.
@@ -468,7 +531,12 @@ def render_node_script(
         InvalidBootInput: An environment name or value, a directive, a requirement, a wheel address or a file
             cannot go into the script, or a parameter a chosen option needs is missing.
     """
-    agent_env = node_environment(request, env=env, drop_env=drop_env)
+    if terminate_command.strip() and layout.start == "none":
+        msg = "A node whose agent the provider starts gets its terminate command from the provider"
+        raise InvalidBootInput(msg)
+    ends = bool(terminate_command.strip()) or layout.power_off
+    address = _probe_address(agent_host)
+    agent_env = node_environment(request, env=env, drop_env=(*drop_env, _TERMINATE_ENV) if ends else drop_env)
     install_env = {**request.env, **(env or {})}
     exports = ""
     if layout.start != "none" and not layout.inherit_env:
@@ -476,17 +544,14 @@ def render_node_script(
     inline = layout.start == "none"
     index_flags, index_exports = index_install_flags(install_env if inline else agent_env, inline_credentials=inline)
     terminate, on_failure = "", ""
-    if terminate_command.strip() and layout.start == "none":
-        msg = "A node whose agent the provider starts gets its terminate command from the provider"
-        raise InvalidBootInput(msg)
-    if terminate_command.strip() or layout.power_off:
+    if ends:
         path = layout.terminate_script
         terminate = _files_block({path: _terminate_script(layout, terminate_command.strip())}) + (
-            f"export TLC_NODE_TERMINATE_CMD={shell_path('/bin/bash ' + path)}\n"
+            f"export {_TERMINATE_ENV}={shell_path('/bin/bash ' + path)}\n"
         )
         # A node without an idle TTL is one its host means to keep: it is not ended for a slow or failed boot either.
-        if layout.power_off and _has_idle_ttl(agent_env):
-            terminate += _deadline_block(layout, int(request.agent_port))
+        if _has_idle_ttl(agent_env):
+            terminate += _deadline_block(layout, address, int(request.agent_port))
             on_failure = _failure_block(layout)
     spec = requirement_spec(request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION)
     extras = [requirement_spec(extra) for extra in extra_specs]
@@ -522,8 +587,8 @@ def render_node_script(
         preamble(log_file=layout.log_file, progress=layout.progress, home=layout.home, on_failure=on_failure)
         + 'report "$stage"\n'
         + f"(umask 077 && mkdir -p {shell_path(layout.root)})\n"
-        + terminate
         + exports
+        + terminate
         + _files_block(files or {})
         + snippet(before_install)
         + uv_install_block(layout.uv_dir)
