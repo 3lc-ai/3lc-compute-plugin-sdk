@@ -34,6 +34,7 @@ from litestar.types import ExceptionHandlersMap
 
 from tlc_plugin_sdk.connections import (
     CONNECTION_HEADER,
+    KIND_AMBIENT,
     LAUNCHER_ZONE_HEADER,
     CredentialUnavailable,
     current_connection,
@@ -338,11 +339,15 @@ def _nothing_named(refusal: PermissionDenied) -> PermissionDenied:
     """A refused listing of a Connection that names no storage, saying why nothing is offered in its place.
 
     The provider's own sentence and remedy are kept. What is added depends on what the binding records:
-    no installed permissions at all (the Connection was never verified), or permissions without an
-    exact storage location.
+    the Compute Service's own sign-in (no Connection, or an ambient one with no permissions, which has
+    no grant to verify), no installed permissions at all (a granted Connection that was never
+    verified), or permissions without an exact storage location.
     """
     binding = current_connection()
-    if binding is not None and binding.permissions is None:
+    if binding is None or (binding.permissions is None and binding.kind == KIND_AMBIENT):
+        why = "The Compute Service's own sign-in names no storage, so there is none to list in its place."
+        fix = "Let that sign-in list storage, or use a Connection that grants storage by name."
+    elif binding.permissions is None:
         why = "This Connection has not been verified, so the storage it grants is not known."
         fix = "Verify the Connection to list the storage it grants."
     else:

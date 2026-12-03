@@ -459,10 +459,15 @@ def test_a_refused_listing_answers_the_storage_the_connection_names(fake: Any) -
         assert r.json()["detail"].startswith("The fake account does not let these credentials list its buckets. ")
         assert "grants no storage by name" in r.json()["detail"]
         assert "Give the Connection a storage location and verify it" in r.json()["remedy"]
-    unverified = connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT"))
+    unverified = connection_headers(ConnectionBinding("conn-1", "fake", "KEYLESS"))
     r = h.get("/infra/storage", headers=unverified)
     assert r.status_code == 403 and "has not been verified" in r.json()["detail"], r.text
     assert r.json()["remedy"] == "Verify the Connection to list the storage it grants."
+    # The Compute Service's own sign-in has no grant to verify.
+    r = h.get("/infra/storage", headers=connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT")))
+    assert r.status_code == 403 and "has not been verified" not in r.json()["detail"], r.text
+    assert "The Compute Service's own sign-in names no storage" in r.json()["detail"]
+    assert r.json()["remedy"] == "Let that sign-in list storage, or use a Connection that grants storage by name."
 
 
 class _Kinds(InfrastructurePlugin, StorageFacet):
