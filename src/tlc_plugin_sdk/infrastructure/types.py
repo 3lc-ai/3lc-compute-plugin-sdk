@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Literal, Self
+from typing import Any, ClassVar, Literal, Self, cast
 
 from tlc_plugin_sdk.connections import ConnectionKind, ConnectionPermissions, StorageAccessMode, StorageRule
 from tlc_plugin_sdk.infrastructure._wire import (
@@ -197,6 +197,10 @@ FIELD_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,39}$"
 FieldKind = Literal["text", "secret", "select"]
 Purpose = Literal["deployments", "nodes", "storage"]
 NodeKind = Literal["gpu", "cpu"]
+StorageKind = Literal["bucket", "volume"]
+#: The kinds of storage the contract defines: ``bucket`` is addressed by URL (an S3 bucket, an Azure container),
+#: ``volume`` is mounted on a node. A provider's own word for one goes in ``StorageCapabilities.label``.
+STORAGE_KINDS: tuple[StorageKind, ...] = ("bucket", "volume")
 Pricing = Literal["on_demand", "spot"]
 #: How a node reaches storage: through the identity attached to it, with what the machine already
 #: has, or not at all.
@@ -587,8 +591,11 @@ class StorageCapabilities:
     """What the storage a provider offers can do: the ``storage`` object of capabilities, and the header of a listing.
 
     Attributes:
-        kind: ``"bucket"`` or ``"volume"``.
-        label: What the Hub calls one (``"S3 bucket"``, ``"RunPod network volume"``).
+        kind: ``"bucket"`` (storage addressed by URL) or ``"volume"`` (storage mounted on a node); a
+            declaration with any other kind is refused. Readers offer storage by kind, so the
+            provider's own word ("container") goes in ``label``.
+        label: What the Hub calls one (``"S3 bucket"``, ``"Azure storage container"``,
+            ``"RunPod network volume"``).
         creatable: ``POST /infra/storage`` works.
         upload: ``POST /infra/storage/presign`` (mode ``upload``) works.
         browse: ``GET /infra/storage/list`` works.
@@ -601,7 +608,7 @@ class StorageCapabilities:
         upload_hint: Why the browser cannot fill this storage right now, in a sentence.
     """
 
-    kind: str
+    kind: StorageKind
     label: str
     creatable: bool = True
     upload: bool = True
@@ -619,7 +626,7 @@ class StorageCapabilities:
         """Parse the ``storage`` object of capabilities or the header of a listing."""
         d = _mapping(data)
         return cls(
-            kind=_str(d.get("kind")),
+            kind=cast("StorageKind", _str(d.get("kind"))),
             label=_str(d.get("label")),
             creatable=_bool(d.get("creatable"), True),
             upload=_bool(d.get("upload"), True),
@@ -1999,13 +2006,15 @@ class StorageItem:
     ``volume://<id>``); ``default`` is whether a node gets this storage when the request names
     none (``None`` when the provider has no such notion). ``access`` is what the request's
     Connection may do in it, or ``None`` when the provider does not say: the provider's storage
-    capabilities then say what works, and the storage routes still authorize each call.
+    capabilities then say what works, and the storage routes still authorize each call. ``kind``
+    is one of :data:`STORAGE_KINDS`; a provider may leave it empty, and the listing route then
+    fills it from the listing's capabilities, so every item a reader gets carries its kind.
     """
 
     id: str
     name: str = ""
     url: str = ""
-    kind: str = ""
+    kind: StorageKind | Literal[""] = ""
     region: str = ""
     size_gb: int | None = None
     default: bool | None = None
@@ -2020,7 +2029,7 @@ class StorageItem:
             id=_str(d.get("id")),
             name=_str(d.get("name")),
             url=_str(d.get("url")),
-            kind=_str(d.get("kind")),
+            kind=cast("StorageKind", _str(d.get("kind"))),
             region=_str(d.get("region")),
             size_gb=_opt_int(d.get("size_gb")),
             default=_opt_bool(d.get("default")),

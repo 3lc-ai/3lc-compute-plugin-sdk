@@ -43,6 +43,7 @@ from tlc_plugin_sdk.connections import (
 from tlc_plugin_sdk.infrastructure.errors import (
     InvalidRequest,
     NotFound,
+    PermissionDenied,
     ProviderError,
     code_for_status,
     error_body,
@@ -58,6 +59,7 @@ from tlc_plugin_sdk.infrastructure.plugin import (
 )
 from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet
 from tlc_plugin_sdk.infrastructure.types import (
+    STORAGE_KINDS,
     BundleRequest,
     CatalogRequest,
     CreateNodeRequest,
@@ -74,6 +76,9 @@ from tlc_plugin_sdk.infrastructure.types import (
     NodeAccessRequest,
     NodeCheckRequest,
     PresignRequest,
+    StorageItem,
+    StorageKind,
+    StorageListing,
     SweepRequest,
     TransferRequest,
     VerifyRequest,
@@ -291,6 +296,70 @@ def _refuse_connection() -> None:
     """400 when the host sent a Connection to a call that is the plugin's own business."""
     if current_connection() is not None:
         raise ProviderHTTPError(400, "This route is never sent a Connection", "invalid_request")
+
+
+# ── Storage listing ────────────────────────────────────────────────────────────
+
+
+def _defined_kind(kind: str) -> StorageKind:
+    """``kind`` when the contract defines it.
+
+    Raises:
+        ProviderError: When it is not one of :data:`~tlc_plugin_sdk.infrastructure.types.STORAGE_KINDS`.
+    """
+    for defined in STORAGE_KINDS:
+        if kind == defined:
+            return defined
+    msg = f"This plugin answers storage of kind {kind!r}, which the provider contract does not define"
+    raise ProviderError(msg, remedy="Update the plugin.")
+
+
+def _with_kind(item: StorageItem, default: str) -> StorageItem:
+    """``item`` with its kind settled: an empty one is ``default``, and an undefined one is refused."""
+    item.kind = _defined_kind(item.kind or default)
+    return item
+
+
+def _named_storage(facet: StorageFacet) -> list[StorageItem]:
+    """The storage of every exact location in the Connection's installed storage rules, one item per URL."""
+    binding = current_connection()
+    rules = binding.permissions.storage if binding is not None and binding.permissions is not None else []
+    named: dict[str, StorageItem] = {}
+    for rule in rules:
+        if "*" in rule.location:
+            continue
+        item = facet.named_storage(rule.location)
+        if item is not None and item.url:
+            named.setdefault(item.url.rstrip("/"), item)
+    return list(named.values())
+
+
+def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageListing:
+    """What ``GET /infra/storage`` answers: the provider's listing and the storage the Connection names.
+
+    The Connection's installed storage rules name locations it may reach whatever the credential may
+    enumerate. Each exact one's storage (:meth:`StorageFacet.named_storage`) is in the answer once,
+    after what the provider listed. A listing the account refuses is not an error when the
+    Connection names storage: the named storage is then the whole answer. Every item leaves with a
+    kind the contract defines, the listing's own when the provider set none.
+
+    Raises:
+        PermissionDenied: When the listing is refused and the Connection names no storage.
+        ProviderError: When the listing or an item is of a kind the contract does not define.
+    """
+    named = _named_storage(facet)
+    try:
+        listing = facet.list_storage(fallback_url=fallback_url)
+    except PermissionDenied:
+        if not named:
+            raise
+        listing = StorageListing(capabilities=facet.storage_capabilities())
+    listed = {item.url.rstrip("/") for item in listing.storage}
+    listing.storage.extend(item for item in named if item.url.rstrip("/") not in listed)
+    kind = _defined_kind(listing.capabilities.kind)
+    for item in listing.storage:
+        _with_kind(item, kind)
+    return listing
 
 
 # ── Capabilities ───────────────────────────────────────────────────────────────
@@ -740,7 +809,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_get("/infra/storage", sync_to_thread=True, exception_handlers=_ERRORS)
     def _list_storage(fallback_url: str = "") -> dict[str, Any]:
         _require_connection()
-        return answer(plugin, lambda: facet.list_storage(fallback_url=fallback_url).to_dict())
+        return answer(plugin, lambda: storage_listing(facet, fallback_url=fallback_url).to_dict())
 
     @http_post("/infra/storage", status_code=201, sync_to_thread=True, exception_handlers=_ERRORS)
     def _create_storage(data: dict[str, Any]) -> dict[str, Any]:
@@ -751,7 +820,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             if not req.name:
                 msg = "The storage needs a name"
                 raise InvalidRequest(msg)
-            return facet.create_storage(req).to_dict()
+            return _with_kind(facet.create_storage(req), facet.storage_capabilities().kind).to_dict()
 
         return answer(plugin, run)
 

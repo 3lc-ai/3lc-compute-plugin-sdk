@@ -1037,11 +1037,27 @@ The transfer and bundle routes are the SDK's: a provider hands back a `TransferR
 facet handed out. A copy stays within one storage: a transfer whose source and destination are on
 different registries answers 400. A transfer or bundle id the SDK does not know answers 404.
 
-`list_storage` takes `fallback_url`, the deployment's project root, for a credential that may not
-list storage: its bucket stands in for the listing. `StorageListing`: `capabilities`, `storage` (a
-list of `StorageItem`), `regions`, `account` and `region`. `StorageCapabilities`: `kind`, `label`,
-`creatable`, `upload`, `browse`, `download`, `bundle`, `delete`, `transfer`, `rename`, `default_id`
-and `upload_hint`.
+`StorageListing`: `capabilities`, `storage` (a list of `StorageItem`), `regions`, `account` and
+`region`. `StorageCapabilities`: `kind`, `label`, `creatable`, `upload`, `browse`, `download`,
+`bundle`, `delete`, `transfer`, `rename`, `default_id` and `upload_hint`.
+
+A storage `kind` is `bucket` (storage addressed by URL: an S3 bucket, an Azure container) or
+`volume` (storage mounted on a node). Readers decide by kind what they offer: a file picker offers
+buckets. A provider's own word for its storage goes in `label`. Capabilities that declare another
+kind are refused, and so is a listing with an item of another kind. An item may leave `kind`
+empty: the route fills in the listing's.
+
+The listing includes the storage a Connection names. For every exact location (one without a `*`)
+in the Connection's installed `permissions.storage`, the route asks `named_storage(location)` for
+the storage that holds it and adds the items `list_storage` did not answer, each once. The
+provider builds that item from the location alone, without a call to the account. When
+`list_storage` raises `PermissionDenied` and the Connection names storage, the answer is the named
+storage alone and not an error: a credential scoped to its own storage usually may not enumerate
+the account. A provider that declares `PermissionSchema.storage` implements `named_storage`.
+
+`list_storage` takes `fallback_url`, the deployment's project root. It serves a call whose
+Connection carries no storage rules, a host's own identity, when its credential may not list
+storage: the root's bucket stands in for the listing.
 
 `StorageItem`: `id`, `name`, `url`, `kind`, `region`, `size_gb`, `default`, `managed_by` and
 `access`. `access` (`StorageAccess`) says what the request's Connection may do in that storage, so

@@ -845,7 +845,13 @@ what a provider offers* below for `TlcCatalog`.
 ### Storage
 
 `StorageFacet` is the buckets, containers or volumes the Data page fills and browses. Abstract:
-`storage_capabilities()` (what your storage can do) and `list_storage(fallback_url=)`. Optional,
+`storage_capabilities()` (what your storage can do; its `kind` is `bucket` for storage addressed
+by URL or `volume` for storage mounted on a node, and your own word for it goes in `label`) and
+`list_storage(fallback_url=)`. If your Connections carry storage rules, implement
+`named_storage(location)`: the item for the storage that holds a rule's location, built without a
+call to the account. The listing route adds those items, so a Connection's own storage is offered
+even when its credential may not enumerate storage; raise `PermissionDenied` from `list_storage`
+when the account refuses. Optional,
 each answering 501 until you override it and set its flag: `create_storage`, `delete_storage`,
 `presign` (the browser's upload and download URLs; say `cors=False` when the storage would
 refuse the browser's upload), `list_objects`, `delete_objects`, and `transfer_registry(url)` /

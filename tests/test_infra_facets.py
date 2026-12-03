@@ -55,6 +55,7 @@ from tlc_plugin_sdk.infrastructure import (
     StorageCandidates,
     StorageCapabilities,
     StorageFacet,
+    StorageItem,
     StorageListing,
     StorageRoot,
     SweepItem,
@@ -419,6 +420,81 @@ def test_a_storage_method_left_at_its_default_answers_501(tmp_path: Path) -> Non
         assert h.get("/infra/capabilities").json()["operations"] == ["storage"]
         r = h.post("/infra/storage", json_body={"name": "x"}, headers=headers)
         assert r.status_code == 501 and r.json()["code"] == "not_supported"
+
+
+def _rules(*locations: str) -> dict[str, str]:
+    permissions = ConnectionPermissions(storage=[StorageRule(location, "read_write") for location in locations])
+    return connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT", permissions=permissions))
+
+
+def test_the_listing_includes_the_storage_the_connection_names(fake: Any) -> None:
+    _, h = fake
+    # A bucket the account does not list (another account's), named twice, beside a pattern that names none.
+    headers = _rules("fake://elsewhere/projects", "fake://elsewhere/data/", "fake://fake-data", "fake://team-*/x")
+    listing = StorageListing.from_dict(h.get("/infra/storage", headers=headers).json())
+    assert [(i.id, i.url, i.kind) for i in listing.storage] == [
+        ("fake-data", "fake://fake-data", "bucket"),
+        ("elsewhere", "fake://elsewhere", "bucket"),
+    ]
+    named = listing.storage[1]
+    assert named.access is not None and [g.url for g in named.access.grants] == [
+        "fake://elsewhere/projects",
+        "fake://elsewhere/data/",
+    ]
+
+
+def test_a_refused_listing_answers_the_storage_the_connection_names(fake: Any) -> None:
+    plugin, h = fake
+    plugin.refuse_storage_listing = True
+    r = h.get("/infra/storage", headers=_KEYLESS)
+    assert r.status_code == 200, r.text
+    listing = StorageListing.from_dict(r.json())
+    assert [(i.url, i.kind) for i in listing.storage] == [("fake://fake-data", "bucket")]
+    assert listing.capabilities.kind == "bucket" and listing.capabilities.browse
+    # A Connection that names no storage, or only patterns, has nothing to stand in: the refusal is the answer.
+    for headers in (_rules(), _rules("fake://team-*")):
+        r = h.get("/infra/storage", headers=headers)
+        assert r.status_code == 403 and r.json()["code"] == "permission_denied", r.text
+
+
+class _Kinds(InfrastructurePlugin, StorageFacet):
+    """A storage provider whose declared kind and item kinds a test chooses."""
+
+    def __init__(self, kind: str, *item_kinds: str) -> None:
+        self.kind, self.item_kinds = kind, item_kinds
+
+    def get_ui_fragment(self) -> str:
+        return ""
+
+    def capabilities(self) -> CapabilitiesResponse:
+        return CapabilitiesResponse(provider="kinds", display_name="Kinds", ready=True)
+
+    def storage_capabilities(self) -> StorageCapabilities:
+        return StorageCapabilities(kind=self.kind, label="K", creatable=False, transfer=False)  # type: ignore[arg-type]
+
+    def list_storage(self, *, fallback_url: str = "") -> StorageListing:
+        items = [StorageItem(id=f"s{n}", url=f"k://s{n}", kind=kind) for n, kind in enumerate(self.item_kinds)]  # type: ignore[arg-type]
+        return StorageListing(capabilities=self.storage_capabilities(), storage=items)
+
+
+def test_an_item_without_a_kind_takes_the_listing_s(tmp_path: Path) -> None:
+    headers = connection_headers(ConnectionBinding("c", "kinds", "AMBIENT"))
+    with PluginHarness(_Kinds("bucket", "", "volume"), plugin_id="kinds", config_root=tmp_path) as h:
+        items = h.get("/infra/storage", headers=headers).json()["storage"]
+    assert [i["kind"] for i in items] == ["bucket", "volume"]
+
+
+@pytest.mark.parametrize(("kind", "item_kinds"), [("container", ()), ("bucket", ("container",)), ("", ("",))])
+def test_storage_of_a_kind_the_contract_does_not_define_is_refused(
+    kind: str, item_kinds: tuple[str, ...], tmp_path: Path
+) -> None:
+    headers = connection_headers(ConnectionBinding("c", "kinds", "AMBIENT"))
+    with PluginHarness(_Kinds(kind, *item_kinds), plugin_id="kinds", config_root=tmp_path) as h:
+        r = h.get("/infra/storage", headers=headers)
+        assert r.status_code == 502 and "does not define" in r.json()["detail"], r.text
+        declared = h.get("/infra/capabilities")
+    if kind != "bucket":
+        assert declared.status_code == 502 and "storage.kind" in declared.json()["detail"], declared.text
 
 
 # ── Deployments and the launcher's zone ──────────────────────────────────────
