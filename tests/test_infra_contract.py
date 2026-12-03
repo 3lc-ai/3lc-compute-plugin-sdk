@@ -16,6 +16,7 @@ from tlc_plugin_sdk.connections import ConnectionBinding, CredentialUnavailable
 from tlc_plugin_sdk.contract import HubPlugin
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
+    CONNECTION_OPERATIONS,
     CONTRACT_GENERATION,
     DEPLOYMENT_NODES_OPTION,
     NODE_OPERATIONS,
@@ -516,7 +517,85 @@ def test_a_valid_declaration_has_no_problems() -> None:
                     ]
                 ),
             ),
-            "more than one option enables node.create",
+            "node.create may be listed by one option only, and more than one lists it: ['a', 'b']",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[
+                        PermissionOption(
+                            key="o", label="O", purpose="storage", operations=["storage.lst"], enforcement="operations"
+                        )
+                    ]
+                ),
+            ),
+            "the Config Service does not allow on a Connection: ['storage.lst']",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[
+                        PermissionOption(
+                            key="a",
+                            label="A",
+                            purpose="storage",
+                            operations=["storage.discover"],
+                            enforcement="operations",
+                        ),
+                        PermissionOption(key="b", label="B", purpose="storage", operations=["storage.discover"]),
+                    ]
+                ),
+            ),
+            "storage.discover may be listed by one option only, and more than one lists it: ['a', 'b']",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[
+                        PermissionOption(
+                            key="start", label="S", purpose="deployments", operations=list(NODE_OPERATIONS)
+                        )
+                    ],
+                    storage=_STORAGE,
+                    node_storage="option",
+                    node_storage_option="start",
+                ),
+            ),
+            "'start' must be an option of purpose 'nodes' that does not enable node.create",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[
+                        PermissionOption(key="start", label="S", purpose="nodes", operations=list(NODE_OPERATIONS))
+                    ],
+                    storage=_STORAGE,
+                    node_storage="option",
+                    node_storage_option="start",
+                ),
+            ),
+            "'start' must be an option of purpose 'nodes' that does not enable node.create",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[PermissionOption(key="ingress", label="I", purpose="deployments")],
+                    storage=_STORAGE,
+                    node_storage="option",
+                    node_storage_option="ingress",
+                ),
+            ),
+            "'ingress' must be an option of purpose 'nodes' that does not enable node.create",
         ),
         (
             lambda c: setattr(
@@ -559,6 +638,98 @@ def test_a_declaration_that_breaks_a_rule_is_named_and_never_answered(spoil: Any
         r = h.get("/infra/capabilities")
     assert r.status_code == 502 and r.json()["code"] == "provider_error"
     assert says in r.json()["detail"] and r.json()["remedy"]
+
+
+@pytest.mark.parametrize("misspelt", ["operation", "Grant", "", "grants"])
+def test_a_misspelt_enforcement_is_refused_not_read_as_the_default(misspelt: str, tmp_path: Path) -> None:
+    caps = _valid()
+    option = PermissionOption(key="o", label="O", purpose="nodes", operations=["storage.list"])
+    option.enforcement = misspelt  # type: ignore[assignment]
+    caps.permissions = PermissionSchema(options=[option])
+    problems = capabilities_problems(_Nodes(), caps)
+    assert problems == [
+        f"permissions.options: option 'o' has enforcement {misspelt!r}, not one of grant, operations"
+    ], problems
+
+    class Spoiled(_Nodes):
+        def capabilities(self) -> CapabilitiesResponse:
+            return caps
+
+    with PluginHarness(Spoiled(), plugin_id="nodes", config_root=tmp_path) as h:
+        r = h.get("/infra/capabilities")
+    assert r.status_code == 502, r.text
+
+
+@pytest.mark.parametrize("misspelt", ["allways", "Always", "", "options"])
+def test_a_misspelt_node_storage_is_refused_not_read_as_the_default(misspelt: str, tmp_path: Path) -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(storage=_STORAGE)
+    caps.permissions.node_storage = misspelt  # type: ignore[assignment]
+    problems = capabilities_problems(_Nodes(), caps)
+    assert problems == [f"permissions.node_storage: {misspelt!r} is not one of never, always, option"], problems
+
+    class Spoiled(_Nodes):
+        def capabilities(self) -> CapabilitiesResponse:
+            return caps
+
+    with PluginHarness(Spoiled(), plugin_id="nodes", config_root=tmp_path) as h:
+        r = h.get("/infra/capabilities")
+    assert r.status_code == 502, r.text
+
+
+@pytest.mark.parametrize("operation", CONNECTION_OPERATIONS)
+def test_an_option_enforced_by_operations_may_list_any_connection_operation(operation: str) -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(
+        options=[
+            PermissionOption(
+                key="o",
+                label="O",
+                purpose="nodes",
+                operations=list(NODE_OPERATIONS) if operation in NODE_OPERATIONS else [operation],
+                enforcement="operations",
+            )
+        ]
+    )
+    assert capabilities_problems(_Nodes(), caps) == []
+
+
+@pytest.mark.parametrize("operation", ["node.state", "node.delete", "catalog", "connection.verify", "storage"])
+def test_an_option_enforced_by_operations_may_not_list_a_provider_operation(operation: str) -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(
+        options=[
+            PermissionOption(key="o", label="O", purpose="nodes", operations=[operation], enforcement="operations")
+        ]
+    )
+    assert capabilities_problems(_Nodes(), caps) == [
+        "permissions.options: option 'o' is enforced by operations and lists operations the Config Service does "
+        f"not allow on a Connection: [{operation!r}]"
+    ]
+
+
+def test_two_options_that_each_list_only_node_create_are_one_problem() -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(
+        options=[
+            PermissionOption(key="a", label="A", purpose="nodes", operations=["node.create"]),
+            PermissionOption(key="b", label="B", purpose="nodes", operations=["node.create"], enforcement="operations"),
+        ]
+    )
+    assert capabilities_problems(_Nodes(), caps) == [
+        "permissions.options: node.create may be listed by one option only, and more than one lists it: ['a', 'b']"
+    ]
+
+
+def test_grant_options_may_share_an_operation_other_than_node_create() -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(
+        options=[
+            PermissionOption(key="a", label="A", purpose="storage", operations=["storage.discover"]),
+            PermissionOption(key="b", label="B", purpose="storage", operations=["storage.discover", "storage.list"]),
+        ]
+    )
+    assert capabilities_problems(_Nodes(), caps) == []
 
 
 def test_node_storage_declared_by_an_option_or_always_is_valid() -> None:
@@ -637,7 +808,10 @@ def test_a_provider_of_nodes_and_deployments_gets_the_deployment_nodes_option_en
         key="deployments_start_nodes",
         label="Deployments start their own nodes",
         purpose="deployments",
-        help="A deployment created through this Connection starts, checks and stops its nodes through it.",
+        help=(
+            "A deployment created through this Connection starts, checks and stops its nodes through it. "
+            "Off, no node is started through this Connection at all, by a deployment or a host."
+        ),
         default=True,
         operations=["node.create", "node.describe", "node.terminate"],
         enforcement="operations",

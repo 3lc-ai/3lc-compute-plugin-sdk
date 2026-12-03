@@ -64,6 +64,7 @@ from tlc_plugin_sdk.infrastructure.transitional import (
     WorkspaceRequest,
 )
 from tlc_plugin_sdk.infrastructure.types import (
+    CONNECTION_OPERATIONS,
     CONTRACT_GENERATION,
     DEPLOYMENT_NODES_OPTION,
     FIELD_KEY_PATTERN,
@@ -171,6 +172,7 @@ from tlc_plugin_sdk.shared.settings import (
 )
 
 __all__ = [
+    "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
     "DEPLOYMENT_NODES_OPTION",
     "ERROR_CODES",

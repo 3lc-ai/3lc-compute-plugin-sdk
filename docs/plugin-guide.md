@@ -676,8 +676,9 @@ anything it says about this host is read from the machine's own identity.
   - A provider of nodes and deployments needs one option that lets a deployment start its own
     nodes (`node.create`, `node.describe`, `node.terminate`). Declare none and the SDK serves
     `deployments_start_nodes` ("Deployments start their own nodes"), on by default and enforced by
-    `operations`. Declare your own, enforced by `grant`, only when your grant must install
-    something for it.
+    `operations`. It is on whenever those operations are allowed on the Connection, and off stops
+    every node start through the Connection, a host's as well as a deployment's. Declare your own,
+    enforced by `grant`, only when your grant must install something for it.
   - `node_storage` says whether a node gets the Connection's storage access: `never` (the
     default), `always` (your template always gives the node identity storage access, as on
     Azure), or `option`, with `node_storage_option` naming the `grant` option that decides it.

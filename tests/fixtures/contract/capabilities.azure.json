@@ -262,7 +262,7 @@
           "key": "deployments_start_nodes",
           "label": "Deployments start their own nodes",
           "purpose": "deployments",
-          "help": "A deployment created through this Connection starts, checks and stops its nodes through it.",
+          "help": "A deployment created through this Connection starts, checks and stops its nodes through it. Off, no node is started through this Connection at all, by a deployment or a host.",
           "default": true,
           "operations": [
             "node.create",

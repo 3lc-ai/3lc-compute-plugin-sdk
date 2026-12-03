@@ -52,6 +52,7 @@ from tlc_plugin_sdk.infrastructure.transitional import (
 )
 
 __all__ = [
+    "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
     "DEPLOYMENT_NODES_OPTION",
     "FIELD_KEY_PATTERN",
@@ -214,6 +215,19 @@ NodeStorageInheritance = Literal["never", "always", "option"]
 DEPLOYMENT_NODES_OPTION = "deployments_start_nodes"
 #: The Config Service operations a deployment needs to start, check and stop its own nodes.
 NODE_OPERATIONS: tuple[str, ...] = ("node.create", "node.describe", "node.terminate")
+#: The operations the Config Service can allow on a Connection, the ones an option enforced by
+#: ``operations`` may list.
+CONNECTION_OPERATIONS: tuple[str, ...] = (
+    *NODE_OPERATIONS,
+    "workspace.create",
+    "storage.list",
+    "storage.discover",
+    "storage.create",
+    "storage.presign",
+    "storage.delete",
+    "storage.transfer",
+    "credential.use",
+)
 
 
 # ── Errors ─────────────────────────────────────────────────────────────────────

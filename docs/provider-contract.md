@@ -225,7 +225,7 @@ copy a caller sent.
 | Field | Type | Meaning |
 |---|---|---|
 | `deployments` | `bool` | 3LC may start managed deployments. |
-| `nodes` | `bool` | 3LC may start nodes. |
+| `nodes` | `bool` | 3LC may start nodes: what is installed in the account lets it. Whether node operations are allowed on the Connection is the Config Service's to say (section 6). |
 | `storage` | list of `StorageRule` | The locations 3LC may reach, at most 20. The upper bound on what a project root or a data location may be. |
 | `options` | `dict[str, bool]` | Provider-declared switches enforced by the grant, keyed as `PermissionSchema.options`. An option enforced by operations is never a key here. |
 
@@ -478,8 +478,8 @@ decided by the Config Service alone.
 `StorageLocationSchema` or `null` when storage rules do not apply to this provider; and
 `node_storage` with `node_storage_option`, whether a node started through a Connection gets the
 Connection's storage access: `never` (the default), `always`, or `option`, as the `grant` option
-whose key `node_storage_option` holds says. `node_storage_option` is set exactly when
-`node_storage` is `option`.
+of purpose `nodes` whose key `node_storage_option` holds says. `node_storage_option` is set
+exactly when `node_storage` is `option`.
 
 - `PermissionOption`: `key` (unique), `label`, `purpose`, `help`, `default`, `operations` (the
   Config Service operations the option enables) and `enforcement`, who enforces it:
@@ -490,7 +490,17 @@ whose key `node_storage_option` holds says. `node_storage_option` is set exactly
     operations. The option is on exactly when every one of its `operations` is allowed, whatever
     purpose allowed them, and turning it off removes those operations for every use of the
     Connection, deployments and hosts alike. A change applies at once and nothing changes in the
-    account. Its key is never in `ConnectionPermissions.options`.
+    account. Its key is never in `ConnectionPermissions.options`. Its `operations` are ones the
+    Config Service can allow on a Connection (`CONNECTION_OPERATIONS`), and no other option, of
+    either enforcement, lists any of them.
+
+  `ConnectionPermissions.nodes` and an option that enables `node.create` answer different
+  questions. `nodes` says what the grant installed in the account lets 3LC do; the Config Service
+  stores it and allows no operation because of it. The node operations on a Connection are
+  allowed by its allowed operations alone, so with an option enforced by `operations` that
+  enables `node.create` off, no node is started through the Connection, by a deployment or a
+  host, whatever `nodes` says. With it on, a node still starts only where what the account grants
+  lets it.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
   location must match, wildcards included), `access_modes` (default `read` and `read_write`; a
   cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help` and
@@ -511,13 +521,16 @@ is 2; field keys match their pattern and are unique in their list, a key is not 
 field and an account default, and no access method's field shares a key with the account's (two
 methods may share keys, since a Connection has one method); `secret` is true exactly when `kind` is
 `secret`; `max_length` is 1 to 2048; `choices` only on a select; at most one access method per kind
-and at most one preferred; permission option keys are unique and an option enforced by
-`operations` lists some; at most one option enables `node.create`, and that option, like any option
-keyed `deployments_start_nodes`, lists all of `node.create`, `node.describe` and `node.terminate`;
+and at most one preferred; permission option keys are unique and `enforcement` is `grant` or
+`operations`; an option enforced by `operations` lists some operations, all of
+`CONNECTION_OPERATIONS`, and none another option lists; at most one option enables `node.create`,
+and that option, like any option keyed `deployments_start_nodes`, lists all of `node.create`,
+`node.describe` and `node.terminate`; `node_storage` is `never`, `always` or `option`;
 `node_storage_option` is set exactly when `node_storage` is `option` and names a declared `grant`
-option; a `node_storage` other than `never` needs a `storage` schema and a `NodeProvider`;
-`max_rules` is 1 to 20; `nodes` and `deployments` are set exactly as the class's mixins say. The
-conformance kit also checks that `provider` equals the plugin id.
+option of purpose `nodes` that does not enable `node.create`; a `node_storage` other than `never`
+needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; `nodes` and `deployments`
+are set exactly as the class's mixins say. The conformance kit also checks that `provider` equals
+the plugin id.
 
 **Readiness.** `InfrastructurePlugin.readiness()` answers `{ready, missing_fields}` from the
 plugin's settings layer, each missing setting as a `FormField`, for
@@ -942,6 +955,13 @@ include `node.create` (`settle_permissions`). A provider whose grant has to inst
 its deployments to start nodes declares the option itself, enforced by `grant`, and the SDK leaves
 it alone. Either way, a provider of nodes and deployments serves exactly one option enabling
 `node.create`.
+
+The label names the use the option is for, not the extent of its effect. Enforced by
+`operations`, the option is on whenever `node.create`, `node.describe` and `node.terminate` are
+among the Connection's allowed operations, whatever allowed them, and turning it off removes them
+for every use of the Connection: no node is started, checked or stopped through it, by a
+deployment or by a host. It is independent of `ConnectionPermissions.nodes` (section 6), which the
+Config Service does not consult for node operations.
 
 ## 10. Names and DNS
 
