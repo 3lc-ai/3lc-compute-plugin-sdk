@@ -897,6 +897,18 @@ class _Run:
             if found is not None:
                 self.check("catalog: every location has an id", all(x.id for x in found.locations))
 
+    def script_schemes(self, scripts: Iterable[str]) -> None:
+        """Every deployment script rendered during the run binds its Object Service to the declared schemes."""
+        storage = self.caps.permissions.storage
+        declared = sorted(storage.schemes) if storage is not None else []
+        for served in {tuple(found) for found in map(_script_schemes, scripts) if found is not None}:
+            self.check(
+                "deployments: the script's Object Service serves the schemes permissions.storage declares",
+                list(served) == declared,
+                f"serves {list(served)}, declares {declared}: pass the declared schema to "
+                "render_deployment_script(storage=...)",
+            )
+
     def deployments(self) -> None:
         if not self.listed("deployment.create"):
             return
@@ -1282,9 +1294,13 @@ def check_provider(
                     ("workspaces", run.workspaces),
                     ("errors", run.errors),
                 )
-                for group, fn in groups:
-                    if group not in skipped and fn is not None:
-                        fn()
+                from tlc_plugin_sdk.infrastructure.deployment_boot import rendered_scripts
+
+                with rendered_scripts() as scripts:
+                    for group, fn in groups:
+                        if group not in skipped and fn is not None:
+                            fn()
+                run.script_schemes(scripts)
     return ConformanceReport(checks=[*run.checks, *route_checks], operations=provided_operations(plugin))
 
 
@@ -1337,13 +1353,26 @@ def assert_node_script(script: str, *, secrets: Iterable[str] = (), max_bytes: i
         raise AssertionError(msg)
 
 
+def _script_schemes(script: str) -> list[str] | None:
+    """The object-store schemes a deployment script binds its Object Service to; ``None`` when it binds none."""
+    from tlc_plugin_sdk.infrastructure.deployment_boot import ALLOWED_URLS_ENV
+
+    found = re.search(rf"^{ALLOWED_URLS_ENV}=\"?([^\"\n]*)\"?$", script, flags=re.MULTILINE)
+    if found is None:
+        return None
+    return sorted(entry[: -len("://")] for entry in found.group(1).split(",") if entry.endswith("://"))
+
+
 def assert_deployment_script(script: str, *, storage: StorageLocationSchema | None) -> None:
     """Check a rendered deployment boot script against the storage the provider declares.
 
     The Object Service of a full deployment is bound to URL schemes (``TLC_SERVICE_ALLOWED_URLS``), and a
     host decides from the declared ``schemes`` whether a deployment reaches a location. The two must be
     the same set: a scheme served and not declared is a location the host wrongly sets aside, one
-    declared and not served a location the deployment is given and refuses. Call it from a test with the
+    declared and not served a location the deployment is given and refuses.
+
+    :func:`check_provider` runs the same check on every script the provider renders while its deployment
+    lifecycle is checked (``create_deployments=True``). Call this from a test of the script alone, with the
     script your provider renders for a full deployment and your capabilities' ``permissions.storage``.
 
     Args:
@@ -1356,13 +1385,12 @@ def assert_deployment_script(script: str, *, storage: StorageLocationSchema | No
     """
     from tlc_plugin_sdk.infrastructure.deployment_boot import ALLOWED_URLS_ENV
 
-    found = re.search(rf"^{ALLOWED_URLS_ENV}=\"?([^\"\n]*)\"?$", script, flags=re.MULTILINE)
-    if found is None:
+    served = _script_schemes(script)
+    if served is None:
         msg = (
             f"The deployment script sets no {ALLOWED_URLS_ENV}: render a full deployment with the Object Service bound"
         )
         raise AssertionError(msg)
-    served = sorted(entry[: -len("://")] for entry in found.group(1).split(",") if entry.endswith("://"))
     declared = sorted(storage.schemes) if storage is not None else []
     if served != declared:
         msg = (

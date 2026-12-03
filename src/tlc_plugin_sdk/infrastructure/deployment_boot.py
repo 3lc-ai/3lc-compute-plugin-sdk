@@ -24,6 +24,7 @@ Standard library only, and no import of the rest of the SDK at run time.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import re
@@ -57,7 +58,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from tlc_plugin_sdk.infrastructure.types import DeploymentRequest, StorageLocationSchema
 
@@ -99,6 +100,7 @@ __all__ = [
     "pinned_wheel",
     "read_deployment_console",
     "render_deployment_script",
+    "rendered_scripts",
     "tls_hostnames_for_ip",
 ]
 
@@ -612,7 +614,7 @@ def render_deployment_script(
         public_address_command=public_address_command,
         wait_for_dns=wait_for_dns,
     )
-    return f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}report "$stage"
+    script = f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}report "$stage"
 {snippet(before_install)}{apt_block(SYSTEM_PACKAGES)}{uv_install_block(UV_DIR)}stage="installing the services"
 report "$stage"
 uv venv /opt/3lc --python 3.12
@@ -634,6 +636,28 @@ echo "services=started" >> {BOOT_STATUS_FILE}
 {_supervision_block()}{snippet(after_services)}{caddy}{_health_block(wait_for_health)}echo "3lc workspace ready"
 report "boot finished"
 """
+    for seen in _recorders:
+        seen.append(script)
+    return script
+
+
+#: The lists that are told every script :func:`render_deployment_script` returns (:func:`rendered_scripts`).
+_recorders: list[list[str]] = []
+
+
+@contextlib.contextmanager
+def rendered_scripts() -> Iterator[list[str]]:
+    """Collect every script :func:`render_deployment_script` returns while the block runs, in any thread.
+
+    For checks of a provider that never hands its script out, such as the conformance suite: what its
+    ``create_deployment`` rendered can be read without a route of its own.
+    """
+    scripts: list[str] = []
+    _recorders.append(scripts)
+    try:
+        yield scripts
+    finally:
+        _recorders.remove(scripts)
 
 
 def _health_block(enabled: bool) -> str:
