@@ -53,6 +53,7 @@ from tlc_plugin_sdk.infrastructure.plugin import (
     InfrastructurePlugin,
     capabilities_problems,
     provided_operations,
+    settle_permissions,
     settle_readiness,
 )
 from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet
@@ -301,6 +302,7 @@ def _capabilities_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         def run() -> dict[str, Any]:
             caps = plugin.capabilities()
             settle_readiness(caps)
+            settle_permissions(plugin, caps)
             caps.operations = provided_operations(plugin)
             caps.storage = plugin.storage_capabilities() if isinstance(plugin, StorageFacet) else None
             problems = capabilities_problems(plugin, caps)

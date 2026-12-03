@@ -73,7 +73,9 @@
       }
     ],
     "permissions": {
-      "options": []
+      "options": [],
+      "node_storage": "never",
+      "node_storage_option": ""
     },
     "nodes": {
       "kinds": [

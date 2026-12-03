@@ -257,7 +257,21 @@
       "deployment_of": {}
     },
     "permissions": {
-      "options": [],
+      "options": [
+        {
+          "key": "deployments_start_nodes",
+          "label": "Deployments start their own nodes",
+          "purpose": "deployments",
+          "help": "A deployment created through this Connection starts, checks and stops its nodes through it. Off, no node is started through this Connection at all, by a deployment or a host.",
+          "default": true,
+          "operations": [
+            "node.create",
+            "node.describe",
+            "node.terminate"
+          ],
+          "enforcement": "operations"
+        }
+      ],
       "storage": {
         "scheme": "abfss",
         "example": "abfss://projects@myaccount.dfs.core.windows.net/3lc",
@@ -268,7 +282,9 @@
         ],
         "help": "A container, or a folder in one.",
         "max_rules": 20
-      }
+      },
+      "node_storage": "always",
+      "node_storage_option": ""
     },
     "nodes": {
       "kinds": [

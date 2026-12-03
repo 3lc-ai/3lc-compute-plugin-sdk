@@ -20,9 +20,10 @@ abstract methods always, an optional method when the class overrides it. Set ``s
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 from tlc_plugin_sdk.contract import HubPlugin
 from tlc_plugin_sdk.infrastructure.errors import NotSupported, scrub
@@ -34,8 +35,11 @@ from tlc_plugin_sdk.infrastructure.transitional import (
     WorkspaceFacet,
 )
 from tlc_plugin_sdk.infrastructure.types import (
+    CONNECTION_OPERATIONS,
     CONTRACT_GENERATION,
+    DEPLOYMENT_NODES_OPTION,
     FIELD_KEY_PATTERN,
+    NODE_OPERATIONS,
     OPERATIONS,
     PROVIDER_PATTERN,
     CapabilitiesResponse,
@@ -47,6 +51,10 @@ from tlc_plugin_sdk.infrastructure.types import (
     GrantUpdate,
     GrantUpdateRequest,
     NodeAccessRequest,
+    NodeStorageInheritance,
+    PermissionEnforcement,
+    PermissionOption,
+    PermissionSchema,
     StorageCandidates,
     VerifyRequest,
 )
@@ -91,8 +99,10 @@ class InfrastructurePlugin(HubPlugin):
 
         Never sent a Connection: anything it says about this host (``host``, whether a method is
         ``available``) is read from the machine's own credential chain. The SDK fills ``storage``
-        and ``operations`` before answering, overwriting an author-set value of either, and
-        answers 502 for a declaration :func:`capabilities_problems` finds fault with.
+        and ``operations`` before answering, overwriting an author-set value of either, adds the
+        option that lets a deployment start its own nodes when a provider of nodes and
+        deployments declares none (:func:`settle_permissions`), and answers 502 for a
+        declaration :func:`capabilities_problems` finds fault with.
         """
 
     def readiness(self) -> dict[str, Any]:
@@ -360,6 +370,77 @@ def _field_problems(where: str, fields: list[FormField]) -> list[str]:
     return problems
 
 
+def _option_problems(permissions: PermissionSchema) -> list[str]:
+    problems: list[str] = []
+    enforcements = get_args(PermissionEnforcement)
+    known = set(CONNECTION_OPERATIONS)
+    for option in permissions.options:
+        where = f"permissions.options: option {option.key!r}"
+        if option.enforcement not in enforcements:
+            problems.append(f"{where} has enforcement {option.enforcement!r}, not one of {', '.join(enforcements)}")
+        elif option.enforcement == "operations":
+            unknown = [op for op in dict.fromkeys(option.operations) if op not in known]
+            if not option.operations:
+                problems.append(f"{where} is enforced by operations and lists none")
+            elif unknown:
+                problems.append(
+                    f"{where} is enforced by operations and lists operations the Config Service does not allow on "
+                    f"a Connection: {unknown!r}"
+                )
+    listed_by: dict[str, list[str]] = {}
+    for option in permissions.options:
+        for op in dict.fromkeys(option.operations):
+            listed_by.setdefault(op, []).append(option.key)
+    by_operations = {option.key for option in permissions.options if option.enforcement == "operations"}
+    shared: dict[tuple[str, ...], list[str]] = {}
+    for op, keys in listed_by.items():
+        if len(keys) > 1 and (op == "node.create" or by_operations & set(keys)):
+            shared.setdefault(tuple(keys), []).append(op)
+    problems += [
+        f"permissions.options: {', '.join(ops)} may be listed by one option only, and more than one lists "
+        f"{'it' if len(ops) == 1 else 'them'}: {list(keys)!r}"
+        for keys, ops in shared.items()
+    ]
+    enabling = listed_by.get("node.create", [])
+    complete = {DEPLOYMENT_NODES_OPTION, *(enabling if len(enabling) == 1 else [])}
+    required = ", ".join(NODE_OPERATIONS)
+    problems += [
+        f"permissions.options: option {option.key!r} lets nodes be started and must list {required}"
+        for option in permissions.options
+        if option.key in complete and not set(NODE_OPERATIONS) <= set(option.operations)
+    ]
+    return problems
+
+
+def _node_storage_problems(plugin: InfrastructurePlugin, permissions: PermissionSchema) -> list[str]:
+    problems: list[str] = []
+    inheritances = get_args(NodeStorageInheritance)
+    if permissions.node_storage not in inheritances:
+        problems.append(
+            f"permissions.node_storage: {permissions.node_storage!r} is not one of {', '.join(inheritances)}"
+        )
+        return problems
+    key = permissions.node_storage_option
+    if permissions.node_storage == "option":
+        named = next((option for option in permissions.options if option.key == key), None)
+        if not key:
+            problems.append("permissions.node_storage_option: must name an option when node_storage is 'option'")
+        elif named is None or named.enforcement != "grant":
+            problems.append(f"permissions.node_storage_option: {key!r} is not a declared grant option")
+        elif named.purpose != "nodes" or "node.create" in named.operations:
+            problems.append(
+                f"permissions.node_storage_option: {key!r} must be an option of purpose 'nodes' that does not "
+                "enable node.create"
+            )
+    elif key:
+        problems.append("permissions.node_storage_option: must be empty unless node_storage is 'option'")
+    if permissions.node_storage != "never" and permissions.storage is None:
+        problems.append(f"permissions.node_storage: {permissions.node_storage!r} needs a storage schema")
+    if permissions.node_storage != "never" and not isinstance(plugin, NodeProvider):
+        problems.append(f"permissions.node_storage: {permissions.node_storage!r} needs the class to be a NodeProvider")
+    return problems
+
+
 def settle_readiness(caps: CapabilitiesResponse) -> None:
     """Count the account's settings as satisfied when the Connection carries the account.
 
@@ -386,6 +467,46 @@ def settle_readiness(caps: CapabilitiesResponse) -> None:
         caps.ready = not any(f.required for f in caps.missing_fields)
 
 
+def settle_permissions(plugin: InfrastructurePlugin, caps: CapabilitiesResponse) -> None:
+    """Supply the option that lets a deployment start its own nodes, when the provider declares none.
+
+    A provider that is both a ``NodeProvider`` and a ``DeploymentProvider`` and declares no option
+    whose ``operations`` include ``node.create`` gets
+    :data:`~tlc_plugin_sdk.infrastructure.types.DEPLOYMENT_NODES_OPTION`, on by default and
+    enforced by the Config Service (``enforcement="operations"``): it enables
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS` and is never part of the grant.
+    It is on whenever those operations are allowed on the Connection, whatever allowed them, and
+    off stops every node start through the Connection, a host's as well as a deployment's;
+    ``ConnectionPermissions.nodes`` does not change that.
+    A provider that declares such an option, or one with that key, keeps its own; the
+    declaration's ``PermissionSchema`` is replaced, never changed.
+
+    Args:
+        plugin: The plugin whose class says which groups it provides.
+        caps: The declaration, changed in place.
+    """
+    if not (isinstance(plugin, NodeProvider) and isinstance(plugin, DeploymentProvider)):
+        return
+    if any(
+        "node.create" in option.operations or option.key == DEPLOYMENT_NODES_OPTION
+        for option in caps.permissions.options
+    ):
+        return
+    supplied = PermissionOption(
+        key=DEPLOYMENT_NODES_OPTION,
+        label="Deployments start their own nodes",
+        purpose="deployments",
+        help=(
+            "A deployment created through this Connection starts, checks and stops its nodes through it. "
+            "Off, no node is started through this Connection at all, by a deployment or a host."
+        ),
+        default=True,
+        operations=list(NODE_OPERATIONS),
+        enforcement="operations",
+    )
+    caps.permissions = dataclasses.replace(caps.permissions, options=[*caps.permissions.options, supplied])
+
+
 def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesResponse) -> list[str]:
     """What is wrong with a capabilities declaration, one sentence each; ``[]`` when it is valid.
 
@@ -393,9 +514,17 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     ``contract`` is this generation; field keys are well formed and unique per list, and across
     the account's fields, its defaults and each method's fields; a field is ``secret`` exactly when
     its kind is; there is at most one access method per kind and at most one ``preferred``; every
-    permission option's key is unique; a storage schema allows 1 to 20 rules; ``nodes`` is set
-    exactly when the class is a ``NodeProvider`` and ``deployments`` exactly when it is a
-    ``DeploymentProvider``.
+    permission option's key is unique and its ``enforcement`` is ``grant`` or ``operations``; an
+    option enforced by ``operations`` lists some operations, all of
+    :data:`~tlc_plugin_sdk.infrastructure.types.CONNECTION_OPERATIONS`, and none another option
+    lists; at most one option enables ``node.create``, and that option, like any keyed
+    :data:`~tlc_plugin_sdk.infrastructure.types.DEPLOYMENT_NODES_OPTION`, lists every one of
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS`; ``node_storage`` is ``never``,
+    ``always`` or ``option``; ``node_storage_option`` is set exactly when ``node_storage`` is
+    ``option`` and names a declared ``grant`` option of purpose ``nodes`` that does not enable
+    ``node.create``; a ``node_storage`` other than ``never`` needs a storage schema and a
+    ``NodeProvider``; a storage schema allows 1 to 20 rules; ``nodes`` is set exactly when the
+    class is a ``NodeProvider`` and ``deployments`` exactly when it is a ``DeploymentProvider``.
 
     Args:
         plugin: The plugin whose class the declaration must agree with.
@@ -434,6 +563,8 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
         for key in sorted(set(option_keys))
         if option_keys.count(key) > 1
     ]
+    problems += _option_problems(caps.permissions)
+    problems += _node_storage_problems(plugin, caps.permissions)
     storage = caps.permissions.storage
     if storage is not None and not 1 <= storage.max_rules <= _MAX_RULES:
         problems.append(f"permissions.storage: max_rules is outside 1..{_MAX_RULES}")
