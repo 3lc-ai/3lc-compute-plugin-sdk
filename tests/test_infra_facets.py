@@ -430,17 +430,31 @@ def _rules(*locations: str) -> dict[str, str]:
 def test_the_listing_includes_the_storage_the_connection_names(fake: Any) -> None:
     _, h = fake
     # A bucket the account does not list (another account's), named twice, beside a pattern that names none.
-    headers = _rules("fake://elsewhere/projects", "fake://elsewhere/data/", "fake://fake-data", "fake://team-*/x")
+    headers = _rules(
+        "fake://zebra", "fake://elsewhere/projects", "fake://elsewhere/data/", "fake://fake-data", "fake://team-*/x"
+    )
     listing = StorageListing.from_dict(h.get("/infra/storage", headers=headers).json())
+    # The provider's listing is in name order, and stays so with what the route adds.
     assert [(i.id, i.url, i.kind) for i in listing.storage] == [
-        ("fake-data", "fake://fake-data", "bucket"),
         ("elsewhere", "fake://elsewhere", "bucket"),
+        ("fake-data", "fake://fake-data", "bucket"),
+        ("zebra", "fake://zebra", "bucket"),
     ]
-    named = listing.storage[1]
+    named = listing.storage[0]
     assert named.access is not None and [g.url for g in named.access.grants] == [
         "fake://elsewhere/projects",
         "fake://elsewhere/data/",
     ]
+
+
+def test_named_storage_follows_a_listing_the_provider_ordered_its_own_way(fake: Any) -> None:
+    plugin, h = fake
+    own_order = [StorageItem(id=name, name=name, url=f"fake://{name}") for name in ("north", "alpha")]
+    plugin.list_storage = lambda **_: StorageListing(
+        storage=list(own_order), capabilities=plugin.storage_capabilities()
+    )
+    listing = StorageListing.from_dict(h.get("/infra/storage", headers=_rules("fake://zebra", "fake://beta")).json())
+    assert [i.name for i in listing.storage] == ["north", "alpha", "beta", "zebra"]
 
 
 def test_a_refused_listing_answers_the_storage_the_connection_names(fake: Any) -> None:

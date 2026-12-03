@@ -335,6 +335,10 @@ def _named_storage(facet: StorageFacet) -> list[StorageItem]:
     return list(named.values())
 
 
+def _by_name(item: StorageItem) -> tuple[str, str]:
+    return item.name, item.url
+
+
 def _nothing_named(refusal: PermissionDenied) -> PermissionDenied:
     """A refused listing of a Connection that names no storage, saying why nothing is offered in its place.
 
@@ -362,8 +366,9 @@ def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageLi
     """What ``GET /infra/storage`` answers: the provider's listing and the storage the Connection names.
 
     The Connection's installed storage rules name locations it may reach whatever the credential may
-    enumerate. Each exact one's storage (:meth:`StorageFacet.named_storage`) is in the answer once,
-    after what the provider listed. A listing the account refuses is not an error when the
+    enumerate. Each exact one's storage (:meth:`StorageFacet.named_storage`) is in the answer once.
+    What the route adds is in name order: within a listing the provider gave in name order, and
+    after one it ordered another way. A listing the account refuses is not an error when the
     Connection names storage: the named storage is then the whole answer. Every item leaves with a
     kind the contract defines, the listing's own when the provider set none.
 
@@ -380,7 +385,10 @@ def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageLi
             raise _nothing_named(exc) from exc
         listing = StorageListing(capabilities=facet.storage_capabilities())
     listed = {item.url.rstrip("/") for item in listing.storage}
-    listing.storage.extend(item for item in named if item.url.rstrip("/") not in listed)
+    in_name_order = listing.storage == sorted(listing.storage, key=_by_name)
+    listing.storage.extend(sorted((item for item in named if item.url.rstrip("/") not in listed), key=_by_name))
+    if in_name_order:
+        listing.storage.sort(key=_by_name)
     kind = _defined_kind(listing.capabilities.kind)
     for item in listing.storage:
         _with_kind(item, kind)
