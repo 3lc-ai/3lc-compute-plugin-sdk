@@ -35,7 +35,9 @@ from tlc_plugin_sdk.infrastructure.transitional import (
 )
 from tlc_plugin_sdk.infrastructure.types import (
     CONTRACT_GENERATION,
+    DEPLOYMENT_NODES_OPTION,
     FIELD_KEY_PATTERN,
+    NODE_OPERATIONS,
     OPERATIONS,
     PROVIDER_PATTERN,
     CapabilitiesResponse,
@@ -47,6 +49,8 @@ from tlc_plugin_sdk.infrastructure.types import (
     GrantUpdate,
     GrantUpdateRequest,
     NodeAccessRequest,
+    PermissionOption,
+    PermissionSchema,
     StorageCandidates,
     VerifyRequest,
 )
@@ -360,6 +364,22 @@ def _field_problems(where: str, fields: list[FormField]) -> list[str]:
     return problems
 
 
+def _node_storage_problems(permissions: PermissionSchema) -> list[str]:
+    problems: list[str] = []
+    key = permissions.node_storage_option
+    if permissions.node_storage == "option":
+        grant_keys = {option.key for option in permissions.options if option.enforcement == "grant"}
+        if not key:
+            problems.append("permissions.node_storage_option: must name an option when node_storage is 'option'")
+        elif key not in grant_keys:
+            problems.append(f"permissions.node_storage_option: {key!r} is not a declared grant option")
+    elif key:
+        problems.append("permissions.node_storage_option: must be empty unless node_storage is 'option'")
+    if permissions.node_storage != "never" and permissions.storage is None:
+        problems.append(f"permissions.node_storage: {permissions.node_storage!r} needs a storage schema")
+    return problems
+
+
 def settle_readiness(caps: CapabilitiesResponse) -> None:
     """Count the account's settings as satisfied when the Connection carries the account.
 
@@ -386,6 +406,36 @@ def settle_readiness(caps: CapabilitiesResponse) -> None:
         caps.ready = not any(f.required for f in caps.missing_fields)
 
 
+def settle_permissions(plugin: InfrastructurePlugin, caps: CapabilitiesResponse) -> None:
+    """Supply the option that lets a deployment start its own nodes, when the provider declares none.
+
+    A provider that is both a ``NodeProvider`` and a ``DeploymentProvider`` and declares no option
+    whose ``operations`` include ``node.create`` gets
+    :data:`~tlc_plugin_sdk.infrastructure.types.DEPLOYMENT_NODES_OPTION`, on by default and
+    enforced by the Config Service (``enforcement="operations"``): it enables
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS` and is never part of the grant.
+    A provider that declares such an option keeps its own.
+
+    Args:
+        plugin: The plugin whose class says which groups it provides.
+        caps: The declaration, changed in place.
+    """
+    if not (isinstance(plugin, NodeProvider) and isinstance(plugin, DeploymentProvider)):
+        return
+    if any("node.create" in option.operations for option in caps.permissions.options):
+        return
+    supplied = PermissionOption(
+        key=DEPLOYMENT_NODES_OPTION,
+        label="Deployments start their own nodes",
+        purpose="deployments",
+        help="A deployment created through this Connection starts, checks and stops its nodes through it.",
+        default=True,
+        operations=list(NODE_OPERATIONS),
+        enforcement="operations",
+    )
+    caps.permissions.options = [*caps.permissions.options, supplied]
+
+
 def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesResponse) -> list[str]:
     """What is wrong with a capabilities declaration, one sentence each; ``[]`` when it is valid.
 
@@ -393,9 +443,11 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     ``contract`` is this generation; field keys are well formed and unique per list, and across
     the account's fields, its defaults and each method's fields; a field is ``secret`` exactly when
     its kind is; there is at most one access method per kind and at most one ``preferred``; every
-    permission option's key is unique; a storage schema allows 1 to 20 rules; ``nodes`` is set
-    exactly when the class is a ``NodeProvider`` and ``deployments`` exactly when it is a
-    ``DeploymentProvider``.
+    permission option's key is unique and an option enforced by ``operations`` lists some;
+    ``node_storage_option`` is set exactly when ``node_storage`` is ``option`` and names a declared
+    ``grant`` option; a ``node_storage`` other than ``never`` needs a storage schema; a storage
+    schema allows 1 to 20 rules; ``nodes`` is set exactly when the class is a ``NodeProvider`` and
+    ``deployments`` exactly when it is a ``DeploymentProvider``.
 
     Args:
         plugin: The plugin whose class the declaration must agree with.
@@ -434,6 +486,12 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
         for key in sorted(set(option_keys))
         if option_keys.count(key) > 1
     ]
+    problems += [
+        f"permissions.options: option {option.key!r} is enforced by operations and lists none"
+        for option in caps.permissions.options
+        if option.enforcement == "operations" and not option.operations
+    ]
+    problems += _node_storage_problems(caps.permissions)
     storage = caps.permissions.storage
     if storage is not None and not 1 <= storage.max_rules <= _MAX_RULES:
         problems.append(f"permissions.storage: max_rules is outside 1..{_MAX_RULES}")

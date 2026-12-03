@@ -227,7 +227,7 @@ copy a caller sent.
 | `deployments` | `bool` | 3LC may start managed deployments. |
 | `nodes` | `bool` | 3LC may start nodes. |
 | `storage` | list of `StorageRule` | The locations 3LC may reach, at most 20. The upper bound on what a project root or a data location may be. |
-| `options` | `dict[str, bool]` | Provider-declared switches, keyed as `PermissionSchema.options`. |
+| `options` | `dict[str, bool]` | Provider-declared switches enforced by the grant, keyed as `PermissionSchema.options`. An option enforced by operations is never a key here. |
 
 A `StorageRule` is `{location, access}`: `location` is a URL or URL pattern in the provider's own
 grammar (`s3://bucket/prefix`, `abfss://container@account.dfs.core.windows.net/path`), at most 256
@@ -427,7 +427,8 @@ whether a method is `available`) is read from the machine's own credential chain
 | `storage` | `StorageCapabilities` or `null` | Filled by the SDK from `StorageFacet.storage_capabilities()`. |
 | `operations` | list of `str` | Filled by the SDK (section 3.2). |
 
-The SDK overwrites `storage` and `operations` with its own values before answering.
+The SDK overwrites `storage` and `operations` with its own values before answering, and may add the
+standard permission option of section 9.4.
 
 `FormField`, one value a person is asked for. The Hub renders it; nothing above the plugin reads
 it.
@@ -473,11 +474,21 @@ or every key of `deployment_of`; any other Connection is counted as acting elsew
 with no host principal to name answers `matches = {}`: which hosts may use a Connection is then
 decided by the Config Service alone.
 
-`PermissionSchema`: `options`, a list of `PermissionOption`, and `storage`, a
-`StorageLocationSchema` or `null` when storage rules do not apply to this provider.
+`PermissionSchema`: `options`, a list of `PermissionOption`; `storage`, a
+`StorageLocationSchema` or `null` when storage rules do not apply to this provider; and
+`node_storage` with `node_storage_option`, whether a node started through a Connection gets the
+Connection's storage access: `never` (the default), `always`, or `option`, as the `grant` option
+whose key `node_storage_option` holds says. `node_storage_option` is set exactly when
+`node_storage` is `option`.
 
-- `PermissionOption`: `key` (unique; a key of `ConnectionPermissions.options`), `label`,
-  `purpose`, `help`, `default` and `operations` (the Config Service operations the option enables).
+- `PermissionOption`: `key` (unique), `label`, `purpose`, `help`, `default`, `operations` (the
+  Config Service operations the option enables) and `enforcement`, who enforces it:
+  - `grant` (the default; an unreadable value reads as `grant`): the option is part of what the
+    customer grants in the account. Its value is `ConnectionPermissions.options[key]`, changing it
+    is a grant update, and its `operations` are allowed while it is on.
+  - `operations`: the Config Service alone enforces it, through the Connection's allowed
+    operations. The option is on exactly when its `operations` are allowed, a change applies at
+    once and nothing changes in the account. Its key is never in `ConnectionPermissions.options`.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
   location must match, wildcards included), `access_modes` (default `read` and `read_write`; a
   cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help` and
@@ -498,8 +509,10 @@ is 2; field keys match their pattern and are unique in their list, a key is not 
 field and an account default, and no access method's field shares a key with the account's (two
 methods may share keys, since a Connection has one method); `secret` is true exactly when `kind` is
 `secret`; `max_length` is 1 to 2048; `choices` only on a select; at most one access method per kind
-and at most one preferred; permission option keys are unique; `max_rules` is 1 to 20; `nodes` and
-`deployments` are set exactly as the class's mixins say. The conformance kit also checks that
+and at most one preferred; permission option keys are unique and an option enforced by `operations`
+lists some; `node_storage_option` is set exactly when `node_storage` is `option` and names a declared
+`grant` option; a `node_storage` other than `never` needs a `storage` schema; `max_rules` is 1 to
+20; `nodes` and `deployments` are set exactly as the class's mixins say. The conformance kit also checks that
 `provider` equals the plugin id.
 
 **Readiness.** `InfrastructurePlugin.readiness()` answers `{ready, missing_fields}` from the
@@ -912,10 +925,19 @@ a missing parameter the chosen variant needs) raises `InvalidBootInput`, which a
 
 A deployment's own Compute Service calls its provider on the Connection it was launched through,
 with that Connection's `KEYLESS` binding, for the node operations the permission option lists in
-`PermissionOption.operations`. The plugin's resolver recognises that the machine's own identity is
-that Connection's deployment identity and returns `Ambient`, so the node is created with the
+`PermissionOption.operations`: `node.create`, `node.describe` and `node.terminate`
+(`NODE_OPERATIONS`). The plugin's resolver recognises that the machine's own identity is that
+Connection's deployment identity and returns `Ambient`, so the node is created with the
 deployment's attached identity and nothing is assumed. How a plugin recognises it is its own; it
 says so in `host.deployment_of`.
+
+The standard option is `deployments_start_nodes` (`DEPLOYMENT_NODES_OPTION`), "Deployments start
+their own nodes", on by default. The SDK supplies it, enforced by `operations`, to a provider that
+is both a `NodeProvider` and a `DeploymentProvider` and declares no option whose `operations`
+include `node.create` (`settle_permissions`). A provider whose grant has to install something for
+its deployments to start nodes declares the option itself, enforced by `grant`, and the SDK leaves
+it alone. Either way, a provider of nodes and deployments serves exactly one option enabling
+`node.create`; the conformance kit checks it.
 
 ## 10. Names and DNS
 

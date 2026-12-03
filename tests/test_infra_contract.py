@@ -17,6 +17,8 @@ from tlc_plugin_sdk.contract import HubPlugin
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
     CONTRACT_GENERATION,
+    DEPLOYMENT_NODES_OPTION,
+    NODE_OPERATIONS,
     OPERATIONS,
     TRANSITIONAL_OPERATIONS,
     AccessMethod,
@@ -35,6 +37,7 @@ from tlc_plugin_sdk.infrastructure import (
     DeploymentPrepared,
     DeploymentProvider,
     DeploymentRequest,
+    DeploymentResponse,
     DnsFacet,
     DnsRecord,
     ErrorAnswer,
@@ -58,6 +61,7 @@ from tlc_plugin_sdk.infrastructure import (
     RateLimited,
     SettingsField,
     StorageFacet,
+    StorageLocationSchema,
     VerifyRequest,
     capabilities_problems,
     provided_operations,
@@ -117,7 +121,7 @@ def test_a_provider_that_says_no_contract_reads_as_generation_zero() -> None:
 def test_a_key_whose_presence_carries_meaning_is_omitted_when_unset() -> None:
     caps = CapabilitiesResponse(provider="p", display_name="P").to_dict()
     assert {"account", "host", "nodes", "deployments", "storage"}.isdisjoint(caps)
-    assert caps["permissions"] == {"options": []}, "no storage schema: storage rules are not a thing here"
+    assert "storage" not in caps["permissions"], "no storage schema: storage rules are not a thing here"
     offer = Offer(id="a").to_dict()
     assert "hourly" not in offer and "available" not in offer and offer["gpu_count"] == 0
     assert CreateNodeResponse(provider_id="p").to_dict() == {"provider_id": "p", "storage_access": "none"}
@@ -389,6 +393,9 @@ def test_node_diagnostics_is_listed_only_when_written_and_the_plain_state_answer
 # ── Capabilities are validated before they are answered ──────────────────────
 
 
+_STORAGE = StorageLocationSchema(scheme="s3", example="s3://b/p", pattern=r"^s3://.+$")
+
+
 def _valid() -> CapabilitiesResponse:
     return CapabilitiesResponse(
         provider="nodes",
@@ -442,6 +449,59 @@ def test_a_valid_declaration_has_no_problems() -> None:
             ),
             "listed twice",
         ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[PermissionOption(key="o", label="O", purpose="nodes", enforcement="operations")]
+                ),
+            ),
+            "enforced by operations and lists none",
+        ),
+        (
+            lambda c: setattr(c, "permissions", PermissionSchema(storage=_STORAGE, node_storage="option")),
+            "must name an option",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(storage=_STORAGE, node_storage="option", node_storage_option="missing"),
+            ),
+            "not a declared grant option",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[
+                        PermissionOption(
+                            key="o", label="O", purpose="nodes", operations=["node.create"], enforcement="operations"
+                        )
+                    ],
+                    storage=_STORAGE,
+                    node_storage="option",
+                    node_storage_option="o",
+                ),
+            ),
+            "not a declared grant option",
+        ),
+        (
+            lambda c: setattr(
+                c,
+                "permissions",
+                PermissionSchema(
+                    options=[PermissionOption(key="o", label="O", purpose="nodes")],
+                    storage=_STORAGE,
+                    node_storage="always",
+                    node_storage_option="o",
+                ),
+            ),
+            "must be empty unless",
+        ),
+        (lambda c: setattr(c, "permissions", PermissionSchema(node_storage="always")), "needs a storage schema"),
         (lambda c: setattr(c, "nodes", None), "nodes must be set exactly"),
         (
             lambda c: setattr(c, "deployments", DeploymentCapabilities(certificate="machine")),
@@ -463,6 +523,113 @@ def test_a_declaration_that_breaks_a_rule_is_named_and_never_answered(spoil: Any
         r = h.get("/infra/capabilities")
     assert r.status_code == 502 and r.json()["code"] == "provider_error"
     assert says in r.json()["detail"] and r.json()["remedy"]
+
+
+def test_node_storage_declared_by_an_option_or_always_is_valid() -> None:
+    caps = _valid()
+    caps.permissions = PermissionSchema(
+        options=[PermissionOption(key="node_storage", label="Nodes reach storage", purpose="nodes", default=True)],
+        storage=_STORAGE,
+        node_storage="option",
+        node_storage_option="node_storage",
+    )
+    assert capabilities_problems(_Nodes(), caps) == []
+    caps.permissions = PermissionSchema(storage=_STORAGE, node_storage="always")
+    assert capabilities_problems(_Nodes(), caps) == []
+
+
+def test_permission_enforcement_and_node_storage_round_trip_and_an_unreadable_value_reads_as_the_default() -> None:
+    option = PermissionOption(key="o", label="O", purpose="nodes", operations=["node.create"], enforcement="operations")
+    assert PermissionOption.from_dict(option.to_dict()) == option
+    assert PermissionOption.from_dict({"key": "o", "label": "O", "purpose": "nodes"}).enforcement == "grant"
+    assert PermissionOption.from_dict({"key": "o", "enforcement": "someone"}).enforcement == "grant"
+    schema = PermissionSchema(storage=_STORAGE, node_storage="option", node_storage_option="o")
+    assert PermissionSchema.from_dict(schema.to_dict()) == schema
+    assert PermissionSchema.from_dict({"node_storage": "sometimes"}).node_storage == "never"
+
+
+# ── The SDK supplies the option that lets a deployment start its own nodes ──
+
+
+class _NodesAndDeployments(_Nodes, DeploymentProvider):
+    options: tuple[PermissionOption, ...] = ()
+
+    def capabilities(self) -> CapabilitiesResponse:
+        return CapabilitiesResponse(
+            provider="nodes",
+            display_name="Nodes",
+            ready=True,
+            permissions=PermissionSchema(options=list(self.options)),
+            nodes=NodeCapabilities(types=["t"]),
+            deployments=DeploymentCapabilities(certificate="machine"),
+        )
+
+    def create_deployment(self, request: DeploymentRequest) -> DeploymentResponse:
+        raise NotImplementedError
+
+    def deployment_state(self, provider_id: str, *, diagnostics: str = "") -> NodeStateResponse:
+        raise NotImplementedError
+
+    def delete_deployment(self, provider_id: str) -> NodeStateResponse:
+        raise NotImplementedError
+
+
+def _served_options(plugin: InfrastructurePlugin, tmp_path: Path) -> list[PermissionOption]:
+    with PluginHarness(plugin, plugin_id="nodes", config_root=tmp_path) as h:
+        r = h.get("/infra/capabilities")
+    assert r.status_code == 200, r.text
+    return CapabilitiesResponse.from_dict(r.json()).permissions.options
+
+
+def test_a_provider_of_nodes_and_deployments_gets_the_deployment_nodes_option_enforced_by_operations(
+    tmp_path: Path,
+) -> None:
+    plugin = _NodesAndDeployments()
+    plugin.options = (PermissionOption(key="allow_diagnostics", label="Diagnostics", purpose="deployments"),)
+    options = _served_options(plugin, tmp_path)
+    assert [o.key for o in options] == ["allow_diagnostics", DEPLOYMENT_NODES_OPTION]
+    supplied = options[-1]
+    assert supplied == PermissionOption(
+        key="deployments_start_nodes",
+        label="Deployments start their own nodes",
+        purpose="deployments",
+        help="A deployment created through this Connection starts, checks and stops its nodes through it.",
+        default=True,
+        operations=["node.create", "node.describe", "node.terminate"],
+        enforcement="operations",
+    )
+    assert tuple(supplied.operations) == NODE_OPERATIONS
+
+
+def test_a_provider_that_declares_its_own_node_option_keeps_it_and_gets_none(tmp_path: Path) -> None:
+    own = PermissionOption(
+        key="deployments_start_nodes",
+        label="Deployments start their own GPU nodes",
+        purpose="deployments",
+        default=True,
+        operations=list(NODE_OPERATIONS),
+    )
+    plugin = _NodesAndDeployments()
+    plugin.options = (own,)
+    assert _served_options(plugin, tmp_path) == [own]
+
+
+def test_a_provider_of_nodes_alone_gets_no_deployment_nodes_option(tmp_path: Path) -> None:
+    assert _served_options(_Nodes(), tmp_path) == []
+
+
+def test_the_supplied_option_is_served_once_when_the_plugin_answers_the_same_declaration(tmp_path: Path) -> None:
+    caps = _NodesAndDeployments().capabilities()
+
+    class Cached(_NodesAndDeployments):
+        def capabilities(self) -> CapabilitiesResponse:
+            return caps
+
+    with PluginHarness(Cached(), plugin_id="nodes", config_root=tmp_path) as h:
+        first = h.get("/infra/capabilities").json()
+        second = h.get("/infra/capabilities").json()
+    assert first == second
+    assert [o["key"] for o in second["permissions"]["options"]] == [DEPLOYMENT_NODES_OPTION]
 
 
 def test_readiness_comes_from_the_settings_layer_as_form_fields(tmp_path: Path) -> None:
