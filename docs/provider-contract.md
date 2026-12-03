@@ -479,7 +479,9 @@ decided by the Config Service alone.
 `node_storage` with `node_storage_option`, whether a node started through a Connection gets the
 Connection's storage access: `never` (the default), `always`, or `option`, as the `grant` option
 of purpose `nodes` whose key `node_storage_option` holds says. `node_storage_option` is set
-exactly when `node_storage` is `option`.
+exactly when `node_storage` is `option`. What a node inherits is the node identity the grant
+installed, which is never wider than the Connection's storage rules; `always` is a promise about
+the grant template, not a widening.
 
 - `PermissionOption`: `key` (unique), `label`, `purpose`, `help`, `default`, `operations` (the
   Config Service operations the option enables) and `enforcement`, who enforces it:
@@ -525,7 +527,8 @@ and at most one preferred; permission option keys are unique and `enforcement` i
 `operations`; an option enforced by `operations` lists some operations, all of
 `CONNECTION_OPERATIONS`, and none another option lists; at most one option enables `node.create`,
 and that option, like any option keyed `deployments_start_nodes`, lists all of `node.create`,
-`node.describe` and `node.terminate`; `node_storage` is `never`, `always` or `option`;
+`node.describe` and `node.terminate`; a provider of nodes and deployments whose options list any of
+those three declares an option that enables `node.create`; `node_storage` is `never`, `always` or `option`;
 `node_storage_option` is set exactly when `node_storage` is `option` and names a declared `grant`
 option of purpose `nodes` that does not enable `node.create`; a `node_storage` other than `never`
 needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; `nodes` and `deployments`
@@ -955,10 +958,12 @@ says so in `host.deployment_of`.
 The standard option is `deployments_start_nodes` (`DEPLOYMENT_NODES_OPTION`), "Deployments start
 their own nodes", on by default. The SDK supplies it, enforced by `operations`, to a provider that
 is both a `NodeProvider` and a `DeploymentProvider` and declares no option whose `operations`
-include `node.create` (`settle_permissions`). A provider whose grant has to install something for
-its deployments to start nodes declares the option itself, enforced by `grant`, and the SDK leaves
-it alone. Either way, a provider of nodes and deployments serves exactly one option enabling
-`node.create`.
+include any of `node.create`, `node.describe` and `node.terminate` (`settle_permissions`), since an
+option enforced by `operations` shares no operation with another option. A provider whose grant
+has to install something for its deployments to start nodes declares the option itself, enforced
+by `grant`, and the SDK leaves it alone; so does a provider whose options list any node operation,
+which then declares the option that enables `node.create` itself or is refused. Either way, a
+provider of nodes and deployments serves exactly one option enabling `node.create`.
 
 The label names the use the option is for, not the extent of its effect. Enforced by
 `operations`, the option is on whenever `node.create`, `node.describe` and `node.terminate` are
