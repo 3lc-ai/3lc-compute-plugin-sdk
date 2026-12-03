@@ -50,6 +50,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
     pinned_wheel,
     preamble,
     read_boot_lines,
+    requirement_spec,
     snippet,
     uv_install_block,
     wheels_block,
@@ -488,8 +489,8 @@ def render_deployment_script(
         The script, starting with ``#!/bin/bash``.
 
     Raises:
-        InvalidBootInput: An environment key or value, a hostname or an install directive cannot go into
-            the script, a parameter a chosen variant needs is missing, or central storage comes without a
+        InvalidBootInput: An environment key or value, a hostname, a requirement or an install directive
+            cannot go into the script, a parameter a chosen variant needs is missing, or central storage comes without a
             Config Service bootstrap.
     """
     env = {**request.env, **(identity_env or {})}
@@ -585,7 +586,8 @@ def render_deployment_script(
         after="3lc-object-service.service",
         env_file=COMPUTE_SERVICE_ENV_FILE,
     )
-    compute = request.compute_spec.strip() or default_compute_spec
+    compute = requirement_spec(request.compute_spec.strip() or default_compute_spec)
+    extra_specs = [requirement_spec(extra) for extra in extra_specs]
     index_flags, index_exports = index_install_flags(env, inline_credentials=True)
     core = core_spec(env, default=TLC_DIST_SPEC)
     specs = " ".join(shlex.quote(spec) for spec in (core, compute, *extra_specs) if spec)

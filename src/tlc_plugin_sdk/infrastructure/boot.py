@@ -187,6 +187,37 @@ else
 """
 
 
+# ── requirements ─────────────────────────────────────────────────────────────
+
+_VERSION_OP = r"(?:===|==|!=|~=|<=|>=|<|>)"
+_VERSION = r"[A-Za-z0-9.*+!_-]+"
+_REQUIREMENT_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"  # distribution name
+    r"(?:\[[A-Za-z0-9._,\s-]*\])?"  # extras
+    rf"(?:\s*{_VERSION_OP}\s*{_VERSION}(?:\s*,\s*{_VERSION_OP}\s*{_VERSION})*)?"  # version specifiers
+)
+_HTTPS_URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
+
+
+def requirement_spec(spec: str) -> str:
+    """``spec`` stripped, when it is a package requirement (name, extras, version specifiers) or an https URL.
+
+    Anything else is refused before it reaches ``uv pip install``, where a value starting with ``-`` would be
+    read as an option.
+
+    Raises:
+        InvalidBootInput: When ``spec`` is empty, or neither a requirement nor an https URL.
+    """
+    text = str(spec or "").strip()
+    if _REQUIREMENT_RE.fullmatch(text) or _HTTPS_URL_RE.fullmatch(text):
+        return text
+    msg = (
+        f"The install spec {text[:80]!r} is not a package requirement or an https:// URL. Enter a package name "
+        "with an optional version (for example 3lc-compute==1.2) or an https:// link to a wheel"
+    )
+    raise InvalidBootInput(msg)
+
+
 # ── package indexes ──────────────────────────────────────────────────────────
 
 # The uv release a boot script installs. Pinned: the installer is fetched over the network and runs as root.
@@ -283,8 +314,8 @@ _Q = "'\"'\"'"
 
 #: Shell function ``redact``: a filter that masks secrets in log lines before they reach the console.
 #: Every boot script pipes what it prints of a log through it. In order: a service key of any length
-#: (``tlc_svc_…``), a 3LC token of any other kind (``tlc_<kind>_…``, twenty characters or more: a
-#: bootstrap token, a personal key), the password in a URL's ``user:password@``, a ``Bearer`` value,
+#: (``tlc_svc_…``), a 3LC token of any other kind (``tlc_<kind>_…`` with twelve characters or more after the
+#: kind: a bootstrap token, a personal key), the password in a URL's ``user:password@``, a ``Bearer`` value,
 #: a quoted ``"…key…": "value"`` pair (JSON, or a Python repr), a ``NAME_WITH_KEY=value`` assignment,
 #: a ``Name-With-Key: value`` header, a ``--name-with-key value`` option,
 #: and a run of 24 or more base64, hex or URL-safe characters within two words after a name that says secret. The
@@ -332,8 +363,8 @@ def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str
     standard output the script started with. Everything else the script prints goes to ``log_file``
     (appended to; ``""`` keeps it on standard output). The script runs under ``set -e -o pipefail``: any
     command that fails outside a condition, in a pipeline too, ends it, and on its way out it reports
-    ``failed: $stage (exit <code>)`` and the redacted last lines of its log as ``3LC_BOOT_LOG`` lines.
-    A script that sets ``stage`` before each step therefore says where it stopped; one that has already
+    ``failed: $stage (exit <code>)`` and the redacted last lines of its log as ``3LC_BOOT_LOG`` lines;
+    a script ended by ``SIGTERM`` reports the same, with exit 143. A script that sets ``stage`` before each step therefore says where it stopped; one that has already
     quoted a more telling log (the agent's) sets ``boot_log_quoted=1`` to leave its own out. ``home`` is exported
     as ``HOME`` when given (a cloud's first boot runs without one).
     """
@@ -360,6 +391,7 @@ def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str
     lines += [
         "stage=initializing",
         "boot_log_quoted=",
+        "trap 'exit 143' TERM",
         f"report() {{ printf '3LC_BOOT %s\\n' \"$1\" {out}; }}",
     ]
     return (
@@ -381,14 +413,18 @@ def uv_install_block(uv_dir: str) -> str:
 
     A uv of that version already there is kept. The installer comes over HTTPS only, with bounded waits
     and retries, and a download that fails fails the boot in the stage ``installing uv`` rather than
-    leaving the script without uv; so does an installer that ends without ``<uv_dir>/uv``. Whatever uv
-    the machine has elsewhere is never used.
+    leaving the script without uv; so does an installer that ends without ``<uv_dir>/uv``, and a machine
+    without ``curl``, which the installer needs. Whatever uv the machine has elsewhere is never used.
     """
     directory = shell_path(uv_dir)
     uv = shell_path(f"{uv_dir}/uv")
     return f"""stage="installing uv"
 report "$stage"
 if [ "$({uv} --version 2>/dev/null | cut -d' ' -f2)" != {UV_VERSION} ]; then
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is not on this machine, and uv's installer needs it"
+    false
+  fi
   curl --proto '=https' --tlsv1.2 -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-connrefused \\
     https://astral.sh/uv/{UV_VERSION}/install.sh | env UV_UNMANAGED_INSTALL={directory} sh
 fi
@@ -421,7 +457,8 @@ def apt_block(packages: Sequence[str], *, update_s: int = 120, install_s: int = 
     Best effort: it never fails the boot. A package is there when ``dpkg-query`` says it is installed under
     any of its names (``a|b``); one that is missing is installed under its first name. A machine whose
     image has every package skips apt altogether; otherwise one index update of at most ``update_s``
-    seconds, tried twice, then one install of at most ``install_s``. ``$APT`` stays defined for later lines.
+    seconds, tried twice, then one install of at most ``install_s``. What apt prints goes to the script's own
+    output (its log). ``$APT`` stays defined for later lines.
 
     Raises:
         InvalidBootInput: When a package name is not one.
@@ -443,11 +480,11 @@ for package in {names}; do
 done
 if [ -n "$missing" ]; then
   echo "apt: installing$missing"
-  if ! timeout {int(update_s)} $APT update -y >/dev/null 2>&1; then
+  if ! timeout {int(update_s)} $APT update -y; then
     echo "apt: update did not finish in {int(update_s)}s; trying once more"
-    timeout {int(update_s)} $APT update -y >/dev/null 2>&1 || true
+    timeout {int(update_s)} $APT update -y || true
   fi
-  timeout {int(install_s)} $APT install -y $missing >/dev/null 2>&1 || echo "apt: install did not complete"
+  timeout {int(install_s)} $APT install -y $missing || echo "apt: install did not complete"
 fi
 """
 

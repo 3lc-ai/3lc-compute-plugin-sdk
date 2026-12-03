@@ -6,6 +6,7 @@ touch "/var/log/3lc-node-agent-boot.log" && chmod 600 "/var/log/3lc-node-agent-b
 exec >> "/var/log/3lc-node-agent-boot.log" 2>&1
 stage=initializing
 boot_log_quoted=
+trap 'exit 143' TERM
 report() { printf '3LC_BOOT %s\n' "$1" > /dev/console; }
 redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
@@ -39,6 +40,10 @@ export TLC_RUNTIME_CONFIG=prod
 stage="installing uv"
 report "$stage"
 if [ "$("/opt/3lc-node/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is not on this machine, and uv's installer needs it"
+    false
+  fi
   curl --proto '=https' --tlsv1.2 -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-connrefused \
     https://astral.sh/uv/0.13.10/install.sh | env UV_UNMANAGED_INSTALL="/opt/3lc-node/bin" sh
 fi
@@ -53,7 +58,7 @@ report "$stage"
 export DEBIAN_FRONTEND=noninteractive
 APT="apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 -o Acquire::Languages=none -o DPkg::Lock::Timeout=120"
 missing=""
-for package in curl ca-certificates build-essential python3-dev libgl1 'libglib2.0-0|libglib2.0-0t64'; do
+for package in build-essential python3-dev libgl1 'libglib2.0-0|libglib2.0-0t64'; do
   present=0
   for name in ${package//|/ }; do
     dpkg-query -W -f='${Status}' "$name" 2>/dev/null | grep -q 'ok installed' && present=1
@@ -62,11 +67,11 @@ for package in curl ca-certificates build-essential python3-dev libgl1 'libglib2
 done
 if [ -n "$missing" ]; then
   echo "apt: installing$missing"
-  if ! timeout 60 $APT update -y >/dev/null 2>&1; then
+  if ! timeout 60 $APT update -y; then
     echo "apt: update did not finish in 60s; trying once more"
-    timeout 60 $APT update -y >/dev/null 2>&1 || true
+    timeout 60 $APT update -y || true
   fi
-  timeout 300 $APT install -y $missing >/dev/null 2>&1 || echo "apt: install did not complete"
+  timeout 300 $APT install -y $missing || echo "apt: install did not complete"
 fi
 stage="creating Python environment"
 report "$stage"

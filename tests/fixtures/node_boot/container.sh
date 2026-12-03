@@ -3,6 +3,7 @@ set -e -o pipefail
 exec 3>&1
 stage=initializing
 boot_log_quoted=
+trap 'exit 143' TERM
 report() { printf '3LC_BOOT %s\n' "$1" >&3; }
 redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
@@ -26,6 +27,10 @@ report "$stage"
 stage="installing uv"
 report "$stage"
 if [ "$("/opt/3lc-node/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is not on this machine, and uv's installer needs it"
+    false
+  fi
   curl --proto '=https' --tlsv1.2 -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-connrefused \
     https://astral.sh/uv/0.13.10/install.sh | env UV_UNMANAGED_INSTALL="/opt/3lc-node/bin" sh
 fi
@@ -54,4 +59,4 @@ fi
 stage="starting node agent"
 report "$stage"
 "/opt/3lc-agent/bin/python" -c 'import tlc_compute.node_agent'
-exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800
+exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 3>&-

@@ -39,6 +39,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
     index_install_flags,
     preamble,
     read_boot_lines,
+    requirement_spec,
     shell_path,
     snippet,
     uv_install_block,
@@ -87,6 +88,10 @@ NODE_STAGES = (
     "node agent started",
 )
 
+# The node installs uv before apt runs, and uv's installer needs curl and CA certificates: an image without them
+# fails in ``installing uv``, so apt never installs them here.
+_NODE_PACKAGES = tuple(package for package in SYSTEM_PACKAGES if package not in {"curl", "ca-certificates"})
+
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FILE_EOF = "__3LC_FILE__"
 _WHEEL_NAME_RE = re.compile(r"^([A-Za-z0-9_.]+)-[^/]*\.whl$")
@@ -113,7 +118,8 @@ class NodeLayout:
             carries only the index credentials, for its install. Not with ``start="none"``.
         keep_venv: Keep an existing virtualenv and upgrade ``3lc-compute`` and ``3lc`` in it, instead of
             building it afresh.
-        apt: Install :data:`~tlc_plugin_sdk.infrastructure.boot.SYSTEM_PACKAGES` that are missing.
+        apt: Install the :data:`~tlc_plugin_sdk.infrastructure.boot.SYSTEM_PACKAGES` that are missing, but for
+            ``curl`` and ``ca-certificates``: uv's installer runs first and needs them in the image.
     """
 
     root: str
@@ -285,7 +291,7 @@ def _start_block(layout: NodeLayout, host: str, port: int) -> str:
         return (
             'stage="starting node agent"\nreport "$stage"\n'
             f"{shell_path(layout.python)} -c 'import tlc_compute.node_agent'\n"
-            f"exec {command}\n"
+            f"exec {command} 3>&-\n"
         )
     log = shell_path(layout.agent_log)
     out = "> /dev/console" if layout.progress == "console" else ">&3"
@@ -316,6 +322,7 @@ def render_node_script(
     *,
     layout: NodeLayout,
     default_compute_spec: str,
+    extra_specs: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
     drop_env: Sequence[str] = (),
     wheel_urls: Sequence[str] = (),
@@ -340,6 +347,8 @@ def render_node_script(
         request: The node asked for.
         layout: Where things go and how the script runs (:data:`MACHINE`, :data:`CONTAINER`, :data:`USER`).
         default_compute_spec: The requirement for ``3lc-compute`` when the request names none.
+        extra_specs: Further requirements installed into the agent's virtualenv by the same install, from the
+            same indexes (a cloud SDK the terminate command uses, say).
         env: The provider's additions to the agent's environment (its identity's client id, a TTL of its own).
         drop_env: Names never copied onto the node, whoever put them in the environment (credential variables).
         wheel_urls: Wheels to download with ``download_command`` and install as files, each
@@ -359,9 +368,12 @@ def render_node_script(
     Returns:
         The script, starting with ``#!/bin/bash``.
 
+    The script exports ``TLC_COMPUTE_UV`` (the layout's uv, ``$HOME`` expanded) for every layout once uv is
+    installed, so the agent it starts, and shell lines of ``before_agent``, have it.
+
     Raises:
-        InvalidBootInput: An environment name or value, a directive, a wheel address or a file cannot go
-            into the script, or a parameter a chosen option needs is missing.
+        InvalidBootInput: An environment name or value, a directive, a requirement, a wheel address or a file
+            cannot go into the script, or a parameter a chosen option needs is missing.
     """
     agent_env = node_environment(request, env=env, drop_env=drop_env)
     install_env = {**request.env, **(env or {})}
@@ -382,7 +394,8 @@ def render_node_script(
             f"printf '#!/bin/bash\\n%s\\n' {shlex.quote(terminate_command.strip())} > {shell_path(path)}\n"
             f"export TLC_NODE_TERMINATE_CMD={shell_path('/bin/bash ' + path)}\n"
         )
-    spec = request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION
+    spec = requirement_spec(request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION)
+    extras = [requirement_spec(extra) for extra in extra_specs]
     core = core_spec(install_env, default="")
     venv = shell_path(layout.venv)
     targets: list[str] = []
@@ -398,16 +411,17 @@ def render_node_script(
         targets.append(shlex.quote(spec))
     if core:
         targets.append(shlex.quote(core))
+    targets += [shlex.quote(extra) for extra in extras]
     upgrade = " --upgrade-package 3lc-compute --upgrade-package 3lc" if layout.keep_venv else ""
     flags = f" {index_flags}" if index_flags else ""
     create = (
-        f"[ -x {shell_path(layout.python)} ] || uv venv {venv} --python {_NODE_PYTHON}"
+        f"[ -x {shell_path(layout.python)} ] || uv venv --clear {venv} --python {_NODE_PYTHON}"
         if layout.keep_venv
         else f"uv venv --clear {venv} --python {_NODE_PYTHON}"
     )
     authenticate = index_exports + "\n" if index_exports else ""
     # Bounded so the whole boot stays well inside the host's wait for a new node's agent.
-    apt = apt_block(SYSTEM_PACKAGES, update_s=60, install_s=300)
+    apt = apt_block(_NODE_PACKAGES, update_s=60, install_s=300)
     system = f'stage="installing system packages"\nreport "$stage"\n{apt}' if layout.apt else ""
     gpu = _gpu_block() if request.kind == "gpu" else ""
     return (

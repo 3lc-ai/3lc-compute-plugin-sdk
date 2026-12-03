@@ -124,13 +124,19 @@ def test_a_machine_exports_the_environment_and_authenticates_indexes_by_name() -
     assert 'export TLC_COMPUTE_UV="/opt/3lc-node/bin/uv"\n' in script
     assert script.index('stage="installing uv"') < script.index('stage="installing system packages"')
     assert "timeout 300 $APT install" in script and "libglib2.0-0|libglib2.0-0t64" in script
+    # uv's installer needs curl before apt runs, so apt is never asked for it here.
+    packages = script.split("for package in ", 1)[1].split("; do", 1)[0]
+    assert "curl" not in packages and "ca-certificates" not in packages
+    assert script.index("command -v curl") < script.index("https://astral.sh/uv/")
 
 
 def test_a_container_carries_no_value_of_its_environment() -> None:
     script = _render(layout=CONTAINER)
     assert_node_script(script, secrets=[_TOKEN, _PASSWORD, "reader"])
     assert 'export UV_INDEX_STAGING_USERNAME="$TLC_NODE_PIP_INDEX_STAGING_USERNAME"\n' in script
-    assert script.endswith('exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800\n')
+    assert script.endswith(
+        'exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 3>&-\n'
+    )
     assert "apt-get" not in script and "/dev/console" not in script
 
 
@@ -138,7 +144,8 @@ def test_a_user_install_keeps_its_venv_carries_index_credentials_inline_and_star
     script = _render(layout=USER, before_agent='echo "agent installed"')
     assert _TOKEN not in script and "export TLC_RUNTIME_CONFIG" not in script
     assert "export UV_INDEX_STAGING_PASSWORD='it'\"'\"'s $ecret'\n" in script
-    assert '[ -x "$HOME/.3lc-node-agent/venv/bin/python" ] || uv venv' in script
+    assert '[ -x "$HOME/.3lc-node-agent/venv/bin/python" ] || uv venv --clear' in script
+    assert 'export TLC_COMPUTE_UV="$HOME/.3lc-node-agent/bin/uv"\n' in script
     assert "--upgrade-package 3lc-compute --upgrade-package 3lc " in script
     assert "tlc_compute.node_agent" not in script
     assert script.endswith('echo "agent installed"\n')
@@ -170,6 +177,32 @@ def test_an_agent_wheel_replaces_the_requirement_and_another_wheel_does_not() ->
         _render(wheel_urls=[agent])
     with pytest.raises(InvalidBootInput, match="no digest"):
         _render(wheel_urls=["s3://b/3lc_compute-1.3-py3-none-any.whl"], download_command="true")
+
+
+def test_extra_specs_go_into_the_agents_install_from_the_same_indexes() -> None:
+    script = _render(extra_specs=["azure-identity>=1.15", "azure-mgmt-compute"])
+    assert (
+        "--index staging=https://staging.example.test/simple 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4 "
+        "'azure-identity>=1.15' azure-mgmt-compute\n"
+    ) in script
+    agent = pin_wheel("s3://b/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
+    with_wheel = _render(wheel_urls=[agent], download_command="true", extra_specs=["azure-mgmt-compute"])
+    assert '"${INSTALL[@]}" 3lc==3.6.0.dev4 azure-mgmt-compute\n' in with_wheel
+
+
+@pytest.mark.parametrize(
+    "spec", ["--index-url=https://evil.example.test/simple", "-e .", "pkg; rm -rf /", "http://x/a.whl"]
+)
+def test_a_spec_that_is_not_a_requirement_is_refused(spec: str) -> None:
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(_request(compute_spec=spec))
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(_request(compute_spec=""), default_compute_spec=spec)
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(extra_specs=[spec])
+    assert "https://x.example.test/3lc_compute-1.3-py3-none-any.whl" in _render(
+        _request(compute_spec="https://x.example.test/3lc_compute-1.3-py3-none-any.whl")
+    )
 
 
 def test_the_terminate_command_is_a_file_the_agent_runs_without_a_shell() -> None:
@@ -225,6 +258,11 @@ case "$1" in
   venv)
     echo "venv $*" >> "$STUB_CALLS"
     for arg in "$@"; do case "$arg" in -*|venv|3.*) ;; *) dir=$arg ;; esac; done
+    if [ -e "$dir" ] && [[ " $* " != *" --clear "* ]]; then
+      echo "error: A virtual environment already exists at $dir"
+      exit 2
+    fi
+    rm -rf "$dir"
     mkdir -p "$dir/bin"
     cp "$STUB_DIR/fake-python" "$dir/bin/python" ;;
   pip)
@@ -334,6 +372,14 @@ def test_a_boot_reports_its_stages_in_order_and_becomes_the_agent(tmp_path: Path
     assert (tmp_path / "calls").read_text().count("install.sh") == 1
 
 
+def test_a_terminated_boot_reports_the_stage_it_was_in(tmp_path: Path) -> None:
+    script = _render(layout=_local(tmp_path), before_install="kill -TERM $$\necho after")
+    code, out, calls = _run(tmp_path, script)
+    assert code == 143
+    assert _stages(out)[-1] == "failed: initializing (exit 143)"
+    assert "after" not in (tmp_path / "boot.log").read_text() and "install.sh" not in calls
+
+
 def test_a_wheel_with_another_digest_ends_the_boot_before_any_install(tmp_path: Path) -> None:
     wheel = tmp_path / "3lc_compute-1.3-py3-none-any.whl"
     wheel.write_bytes(b"the wheel the host built")
@@ -430,6 +476,13 @@ def test_a_user_install_runs_again_on_the_kept_venv_and_its_directory_stays_priv
     assert [line for line in calls.splitlines() if line.startswith("venv ")] == [calls.splitlines()[1]]
     assert calls.count("--upgrade-package 3lc-compute --upgrade-package 3lc ") == 2
     assert "export UV_INDEX" not in out and _PASSWORD not in out
+    # An interpreter that is gone (a Python removed under the venv) leaves a venv uv must replace.
+    python = tmp_path / "state" / "venv" / "bin" / "python"
+    python.unlink()
+    python.symlink_to(tmp_path / "gone" / "python3.12")
+    code, out, calls = _run(tmp_path, script)
+    assert code == 0, out
+    assert "venv --clear" in calls.splitlines()[-2] and python.exists()
 
 
 def _run_apt(tmp_path: Path, *, installed: bool) -> str:

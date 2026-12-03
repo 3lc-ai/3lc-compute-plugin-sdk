@@ -103,6 +103,16 @@ def test_the_request_spec_wins_over_the_default_and_extra_specs_are_quoted() -> 
     _assert_bash(script)
 
 
+@pytest.mark.parametrize("spec", ["--index-url=https://evil.example.test/simple", "-e .", "pkg; rm -rf /"])
+def test_a_spec_that_is_not_a_requirement_is_refused(spec: str) -> None:
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(_request(compute_spec=spec))
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(default_compute_spec=spec)
+    with pytest.raises(InvalidBootInput, match="not a package requirement"):
+        _render(extra_specs=[spec])
+
+
 def test_index_settings_in_the_request_reach_the_install_and_not_the_services() -> None:
     env = {
         "TLC_NODE_PIP_INDEX_URLS": "https://staging.example.test/simple",

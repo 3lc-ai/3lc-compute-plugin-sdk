@@ -6,6 +6,7 @@ touch "$HOME/.3lc-node-agent/bootstrap.log" && chmod 600 "$HOME/.3lc-node-agent/
 exec >> "$HOME/.3lc-node-agent/bootstrap.log" 2>&1
 stage=initializing
 boot_log_quoted=
+trap 'exit 143' TERM
 report() { printf '3LC_BOOT %s\n' "$1" >&3; }
 redact() {
   sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
@@ -32,6 +33,10 @@ report "$stage"
 stage="installing uv"
 report "$stage"
 if [ "$("$HOME/.3lc-node-agent/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is not on this machine, and uv's installer needs it"
+    false
+  fi
   curl --proto '=https' --tlsv1.2 -LsSf --connect-timeout 15 --max-time 120 --retry 3 --retry-connrefused \
     https://astral.sh/uv/0.13.10/install.sh | env UV_UNMANAGED_INSTALL="$HOME/.3lc-node-agent/bin" sh
 fi
@@ -43,7 +48,7 @@ export PATH="$HOME/.3lc-node-agent/bin:$PATH"
 export TLC_COMPUTE_UV="$HOME/.3lc-node-agent/bin/uv"
 stage="creating Python environment"
 report "$stage"
-[ -x "$HOME/.3lc-node-agent/venv/bin/python" ] || uv venv "$HOME/.3lc-node-agent/venv" --python 3.12
+[ -x "$HOME/.3lc-node-agent/venv/bin/python" ] || uv venv --clear "$HOME/.3lc-node-agent/venv" --python 3.12
 stage="installing Compute Service"
 report "$stage"
 echo 'installing 3lc-compute==1.3.0.dev5'
