@@ -674,6 +674,12 @@ class _Run:
             r.status_code == 200 and is_node_state(self.body(r).get("state")),
             self.status_detail(r),
         )
+        said = self.body(r).get("restartable")
+        self.check(
+            "lifecycle: a node's state says restartable only as true or false, and only when it reads exited",
+            said is None or (isinstance(said, bool) and self.body(r).get("state") == "exited"),
+            f"state {self.body(r).get('state')!r}, restartable {said!r}",
+        )
         r = self.call("GET", f"/infra/nodes/{pid}?diagnostics=true")
         self.check(
             "lifecycle: GET /infra/nodes/{id}?diagnostics=true answers 200", r.status_code == 200, self.status_detail(r)
@@ -718,10 +724,12 @@ class _Run:
         ended = ("exited", "terminated", "gone")
         deadline = time.monotonic() + self.unattended_s
         state: Any = ""
+        restartable: Any = None
         try:
             while True:
                 r = self.call("GET", f"/infra/nodes/{pid}")
                 state = "gone" if r.status_code == 404 else self.body(r).get("state")
+                restartable = None if r.status_code == 404 else self.body(r).get("restartable")
                 if state in ended or time.monotonic() >= deadline:
                     break
                 time.sleep(min(15.0, max(0.05, self.unattended_s / 20)))
@@ -733,6 +741,12 @@ class _Run:
             state in ended,
             f"last state {state!r}",
         )
+        if state == "exited":
+            self.check(
+                "lifecycle: a node that ended itself as exited says whether it can come back (restartable)",
+                isinstance(restartable, bool),
+                f"restartable {restartable!r}",
+            )
 
     def node_check(self) -> None:
         if not self.listed("node.check"):
@@ -1403,7 +1417,7 @@ def assert_node_script(
 
         needed = {
             "a terminate command for the agent": "\nexport TLC_NODE_TERMINATE_CMD=",
-            "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; (exec 9<>/dev/tcp/",
+            "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; for look in 1 2 3 4 5 6; do ",
             "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; for attempt in 1 2 3; do /bin/bash ",
         }
         if not re.search(r"^exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):

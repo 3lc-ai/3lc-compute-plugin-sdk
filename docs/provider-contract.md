@@ -674,7 +674,7 @@ A provider that starts nodes adds `NodeProvider` and declares `nodes`.
 identity attached, for display) and `storage_access` (`identity`, `ambient` or `none`).
 
 `NodeStateResponse`: `state` (`pending`, `running`, `exited`, `terminated`, `gone` or `unknown`),
-`detail`, and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
+`detail`, `restartable` (for an `exited` node, whether it can come back as a node), and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
 `bootstrap_stage` and `diagnostics`.
 
 `NodeCheckRequest`: `node_type`, `pricing`, `location` and `storage_roots`.
@@ -705,8 +705,17 @@ What a provider guarantees:
   machine: a provider whose platform keeps a container once its process has ended gives the node a way to
   remove itself. The removal runs with the agent's environment, and the agent's terminate command is the
   boot script's own, whatever the request's `env` names. `idle_ttl_s` of zero or less is a node its host
-  keeps (a machine of the user's own): it is never ended. A host deletes the nodes it knows, and one it
-  finds stopped, but nothing sweeps the nodes of a host that is gone, so this is what bounds their cost.
+  keeps (a machine of the user's own): it is never ended. A host deletes the nodes it knows, but nothing
+  sweeps the nodes of a host that is gone, so this is what bounds their cost.
+  The guarantee has a limit. The boot script starts the agent once and looks for it once, at 30 minutes.
+  An agent that dies after that, and a machine that is rebooted or started again after a stop, runs no
+  agent and has nothing on it that ends it: it stays until a host or a person deletes it.
+- **Whether an exited node can come back.** A node that reads `exited` says so in `restartable`: `true`
+  where starting what is left of it starts the agent again (a stopped container whose start command runs
+  again, with its disk kept for that), `false` where it does not (a machine whose boot script ran once).
+  A host that can no longer reach a node deletes it at once when it reads `exited` with `restartable`
+  `false`, since what is left only costs. With `true`, or from a provider that does not say, it keeps the
+  node as unreachable and deletes it after six hours without contact.
 - **State.** `running` when the agent is alive, `pending` while it starts, `exited`,
   `terminated` or `gone` when it is not, `unknown` when the provider cannot tell.
 - **Diagnostics.** `node_diagnostics` fills the `bootstrap_*` fields from the provider's console or

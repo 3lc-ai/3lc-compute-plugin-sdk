@@ -53,7 +53,7 @@ shutdown -P now || poweroff -f
 __3LC_FILE__
 export TLC_NODE_TERMINATE_CMD="/bin/bash /opt/3lc-node/terminate-self.sh"
 out=/dev/console; { : > "$out"; } 2>/dev/null || out=/dev/null
-setsid nohup /bin/bash -c 'sleep 1800; (exec 9<>/dev/tcp/127.0.0.1/8800) 2>/dev/null && exit 0; echo "3LC_NODE no node agent after 1800 s"; for attempt in 1 2 3; do /bin/bash "/opt/3lc-node/terminate-self.sh" && break; sleep 10; done' > "$out" 2>&1 < /dev/null 3>&- &
+setsid nohup /bin/bash -c 'sleep 1800; for look in 1 2 3 4 5 6; do (exec 9<>/dev/tcp/127.0.0.1/8800) 2>/dev/null && exit 0; sleep 10; done; echo "3LC_NODE no node agent after 1800 s"; for attempt in 1 2 3; do /bin/bash "/opt/3lc-node/terminate-self.sh" && break; sleep 10; done' > "$out" 2>&1 < /dev/null 3>&- &
 stage="installing uv"
 report "$stage"
 if [ "$("/opt/3lc-node/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then

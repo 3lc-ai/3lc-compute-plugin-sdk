@@ -102,6 +102,44 @@ def test_a_node_nobody_attends_to_must_end_itself(tmp_path: Path, monkeypatch: p
     assert not any("that nothing talks to" in check.name for check in quiet.checks)
 
 
+@pytest.mark.parametrize(("restartable", "ok"), [(None, False), (False, True), (True, True)])
+def test_a_node_that_ends_itself_as_exited_must_say_whether_it_can_come_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restartable: bool | None, ok: bool
+) -> None:
+    from tlc_plugin_sdk.infrastructure import testing
+
+    monkeypatch.setattr(testing, "UNATTENDED_IDLE_TTL_S", 0.2)
+
+    class Stops(FakeProvider):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            state = super().node_state(provider_id)
+            if provider_id.endswith("unattended") and state.state == "terminated":
+                return NodeStateResponse(state="exited", restartable=restartable)
+            return state
+
+    report = check_provider(Stops(), plugin_id="fake", config_root=tmp_path, create_nodes=True, unattended_s=5)
+    assert report.ok is ok, report.text()
+    if not ok:
+        (failed,) = [check for check in report.checks if not check.ok]
+        assert "says whether it can come back" in failed.name
+
+
+def test_restartable_is_said_only_of_an_exited_node(tmp_path: Path) -> None:
+    class SaysTooMuch(FakeProvider):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            state = super().node_state(provider_id)
+            state.restartable = False
+            return state
+
+    report = check_provider(SaysTooMuch(), plugin_id="fake", config_root=tmp_path, create_nodes=True)
+    assert "only when it reads exited" in "".join(check.name for check in report.checks if not check.ok)
+    assert NodeStateResponse.from_dict({"state": "exited"}).restartable is None
+    said = NodeStateResponse(state="exited", restartable=False)
+    assert said.to_dict() == {"state": "exited", "restartable": False}
+    assert NodeStateResponse.from_dict(said.to_dict()) == said
+    assert "restartable" not in NodeStateResponse(state="exited").to_dict()
+
+
 def test_the_default_run_creates_nothing(tmp_path: Path) -> None:
     plugin = FakeProvider()
     report = check_provider(plugin, plugin_id="fake", config_root=tmp_path)

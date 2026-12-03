@@ -22,7 +22,9 @@ so a provider whose removal is refused, or that has none, still leaves a stopped
 one. A container cannot power anything off: its terminate script is the provider's removal alone, and a
 provider gives one unless its platform removes a container whose process has ended. Whatever the script is,
 it also runs when the boot fails, and when the boot has not brought the agent up by :data:`BOOT_DEADLINE_S`,
-where there is no agent to watch the idle TTL. The script owns the name ``TLC_NODE_TERMINATE_CMD`` whenever it
+where there is no agent to watch the idle TTL. That is all that watches: the script starts the agent once
+and looks for it once, so a machine whose agent dies after the deadline, or that is started again after a
+stop or a reboot, has nothing on it that ends it. The script owns the name ``TLC_NODE_TERMINATE_CMD`` whenever it
 writes one: an entry of that name in the environment it is given is left out. A machine of the user's own is
 never ended.
 
@@ -402,12 +404,15 @@ def _end_command(layout: NodeLayout) -> str:
 def _deadline_block(layout: NodeLayout, address: str, port: int) -> str:
     """Shell that ends the node if the agent does not answer by :data:`BOOT_DEADLINE_S`.
 
-    A watcher in a session of its own, so it outlives the boot script; it looks once, at the deadline, so
-    nothing needs to disarm it. It starts after the script has set the agent's environment, so the terminate
-    script it runs has what the agent's own run of it has.
+    A watcher in a session of its own, so it outlives the boot script; it looks at the deadline only, so
+    nothing needs to disarm it, and it leaves for good once the agent answers. An agent that does not answer
+    is asked six times over a minute before the node is ended, so one refused connection ends nothing. It
+    starts after the script has set the agent's environment, so the terminate script it runs has what the
+    agent's own run of it has.
     """
     watch = (
-        f"sleep {BOOT_DEADLINE_S}; (exec 9<>/dev/tcp/{address}/{port}) 2>/dev/null && exit 0; "
+        f"sleep {BOOT_DEADLINE_S}; for look in 1 2 3 4 5 6; do "
+        f"(exec 9<>/dev/tcp/{address}/{port}) 2>/dev/null && exit 0; sleep 10; done; "
         f'echo "3LC_NODE no node agent after {BOOT_DEADLINE_S} s"; '
         f"{_end_command(layout)}"
     )

@@ -1376,7 +1376,10 @@ Catalog rows are drawn with `TlcCatalog` (see *Listing what a provider offers* b
 8. `assert_conformant(...)` green in CI, with `create_nodes=True` (and `create_deployments=True`)
    against your patched seam.
 9. A node nobody attends to ends itself: `assert_node_script(script, ends_itself=True)` in CI, and
-   one run with `unattended_s` against a real account.
+   one run with `unattended_s` against a real account. The script covers the idle TTL, a failed boot
+   and a boot that brings no agent up within 30 minutes. It does not cover an agent that dies later or
+   a machine that is rebooted: nothing on such a machine ends it. A node your provider reports as
+   `exited` says in `restartable` whether starting it again brings its agent back.
 
 ## Long-Running Jobs (`run_job(ctx)`)
 

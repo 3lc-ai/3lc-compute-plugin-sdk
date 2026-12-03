@@ -217,7 +217,8 @@ def test_a_machine_ends_itself_with_or_without_a_removal_of_the_providers() -> N
     assert "remove-me" not in _render()
     # The watcher and the failure's end come before anything that can fail, the install above all.
     script = _render()
-    assert script.index("sleep 1800; (exec 9<>/dev/tcp/127.0.0.1/8800)") < script.index('stage="installing uv"')
+    watch = "sleep 1800; for look in 1 2 3 4 5 6; do (exec 9<>/dev/tcp/127.0.0.1/8800) 2>/dev/null && exit 0; sleep 10"
+    assert script.index(watch) < script.index('stage="installing uv"')
     assert script.index("sleep 300; for attempt in 1 2 3; do /bin/bash") < script.index("trap boot_exit EXIT")
     # The watcher starts with the agent's environment, which the provider's removal may read.
     assert script.index("export TLC_NODE_TOKEN=") < script.index("sleep 1800;")
@@ -473,7 +474,7 @@ def test_the_boot_deadline_ends_a_machine_without_an_agent_and_leaves_one_with(t
         script = _render(_request(kind="cpu", agent_port=port), layout=layout)
         # Up to the watcher and no further: nothing is installed and no agent is started.
         head = script[: script.index('stage="installing uv"')]
-        assert f"sleep 1800; (exec 9<>/dev/tcp/127.0.0.1/{port})" in head
+        assert f"(exec 9<>/dev/tcp/127.0.0.1/{port})" in head
         _run(tmp_path, head + "/bin/sleep 1\n")
         assert "shutdown" not in _calls_when(tmp_path, "shutdown", wait_s=1), "an agent that answers is left alone"
     _run(tmp_path, head)
