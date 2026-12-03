@@ -1,0 +1,413 @@
+# Copyright 2026 3LC Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""The shared node boot script: each layout and option, run with stub tools, and read back."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import itertools
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tlc_plugin_sdk.infrastructure.boot import UV_VERSION, apt_block, pin_wheel
+from tlc_plugin_sdk.infrastructure.node_boot import (
+    CONTAINER,
+    MACHINE,
+    NODE_STAGES,
+    USER,
+    InvalidBootInput,
+    NodeLayout,
+    node_environment,
+    read_boot_console,
+    render_node_script,
+)
+from tlc_plugin_sdk.infrastructure.testing import assert_node_script
+from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest
+
+_TOKEN = "tlc_node_" + "t" * 32
+_PASSWORD = "it's $ecret"
+_GOLDEN = Path(__file__).parent / "fixtures" / "node_boot"
+_LAYOUTS = {"machine": MACHINE, "container": CONTAINER, "user": USER}
+_STAGING_ENV = {
+    "TLC_NODE_PIP_INDEX_URLS": "https://staging.example.test/simple",
+    "TLC_NODE_PIP_INDEX_STAGING_URL": "https://staging.example.test/simple",
+    "TLC_NODE_PIP_INDEX_STAGING_USERNAME": "reader",
+    "TLC_NODE_PIP_INDEX_STAGING_PASSWORD": _PASSWORD,
+    "TLC_NODE_CORE_SPEC": "3lc==3.6.0.dev4",
+}
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash, as the machine has")
+
+
+def _request(**overrides: Any) -> CreateNodeRequest:
+    fields: dict[str, Any] = {
+        "node_id": "node_1",
+        "node_type": "g5.xlarge",
+        "token": _TOKEN,
+        "env": {"TLC_RUNTIME_CONFIG": "prod", **_STAGING_ENV},
+        "compute_spec": "3lc-compute==1.3.0.dev5",
+    }
+    fields.update(overrides)
+    return CreateNodeRequest(**fields)
+
+
+def _render(request: CreateNodeRequest | None = None, **kwargs: Any) -> str:
+    kwargs.setdefault("layout", MACHINE)
+    kwargs.setdefault("default_compute_spec", "3lc-compute")
+    return render_node_script(request or _request(), **kwargs)
+
+
+def test_the_module_imports_only_the_standard_library() -> None:
+    code = (
+        "import sys, tlc_plugin_sdk.infrastructure.node_boot as m; "
+        "bad = [n for n in ('litestar', 'uvicorn', 'tlc', 'socketio') if n in sys.modules]; "
+        "assert not bad, bad"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# ── rendering ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", sorted(_LAYOUTS))
+def test_each_layout_renders_its_golden_script(name: str) -> None:
+    """The whole script per layout; ``TLC_UPDATE_GOLDEN=1`` rewrites the files after a deliberate change."""
+    script = _render(layout=_LAYOUTS[name])
+    golden = _GOLDEN / f"{name}.sh"
+    if os.environ.get("TLC_UPDATE_GOLDEN") == "1":
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        golden.write_text(script)
+    assert script == golden.read_text()
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "wheels", "extras"),
+    list(itertools.product(sorted(_LAYOUTS), ("gpu", "cpu"), (False, True), (False, True))),
+)
+def test_every_layout_and_option_is_valid_bash(name: str, kind: str, wheels: bool, extras: bool) -> None:
+    layout = _LAYOUTS[name]
+    options: dict[str, Any] = {}
+    if wheels:
+        options["wheel_urls"] = [pin_wheel("s3://b/3lc_compute-1.3-py3-none-any.whl", "a" * 64)]
+        options["download_command"] = 'aws s3 cp "$1" "$2"'
+    if extras:
+        options |= {
+            "files": {"/opt/3lc/self_delete.py": "#!/usr/bin/env python3\nprint('bye')\n"},
+            "before_install": "echo before install\n",
+            "before_agent": "echo before agent",
+            "drop_env": ["AZURE_CLIENT_SECRET"],
+        }
+        if layout.start != "none":
+            options["terminate_command"] = "/usr/bin/python3 /opt/3lc/self_delete.py"
+    assert_node_script(_render(_request(kind=kind), layout=layout, **options))
+
+
+def test_a_machine_exports_the_environment_and_authenticates_indexes_by_name() -> None:
+    script = _render(env={"AZURE_CLIENT_ID": "cid"}, drop_env=["AZURE_CLIENT_SECRET"])
+    assert f"export TLC_NODE_TOKEN={_TOKEN}\n" in script
+    assert "export AZURE_CLIENT_ID=cid\n" in script
+    assert "export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'\"'\"'s $ecret'\n" in script
+    assert "TLC_NODE_CORE_SPEC" not in script.split('stage="installing uv"')[0]
+    assert 'export UV_INDEX_STAGING_PASSWORD="$TLC_NODE_PIP_INDEX_STAGING_PASSWORD"\n' in script
+    assert (
+        'uv pip install --python "/opt/3lc-agent/bin/python" --index-strategy unsafe-first-match '
+        "--index staging=https://staging.example.test/simple 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4\n"
+    ) in script
+    assert 'export TLC_COMPUTE_UV="/opt/3lc-node/bin/uv"\n' in script
+    assert 'stage="installing system packages"' in script
+
+
+def test_a_container_carries_no_value_of_its_environment() -> None:
+    script = _render(layout=CONTAINER)
+    assert_node_script(script, secrets=[_TOKEN, _PASSWORD, "reader"])
+    assert 'export UV_INDEX_STAGING_USERNAME="$TLC_NODE_PIP_INDEX_STAGING_USERNAME"\n' in script
+    assert script.endswith('exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800\n')
+    assert "apt-get" not in script and "/dev/console" not in script
+
+
+def test_a_user_install_keeps_its_venv_carries_index_credentials_inline_and_starts_nothing() -> None:
+    script = _render(layout=USER, before_agent='echo "agent installed"')
+    assert _TOKEN not in script and "export TLC_RUNTIME_CONFIG" not in script
+    assert "export UV_INDEX_STAGING_PASSWORD='it'\"'\"'s $ecret'\n" in script
+    assert '[ -x "$HOME/.3lc-node-agent/venv/bin/python" ] || uv venv' in script
+    assert "--upgrade-package 3lc-compute --upgrade-package 3lc " in script
+    assert "tlc_compute.node_agent" not in script
+    assert script.endswith('echo "agent installed"\n')
+    with pytest.raises(InvalidBootInput, match="terminate"):
+        _render(layout=USER, terminate_command="true")
+
+
+def test_without_a_core_spec_nothing_is_installed_beside_the_agent() -> None:
+    env = {key: value for key, value in _STAGING_ENV.items() if key != "TLC_NODE_CORE_SPEC"}
+    script = _render(_request(env=env, compute_spec=""))
+    assert "3lc>=0.0.0.dev0" not in script
+    assert script.split("uv pip install", 1)[1].splitlines()[0].endswith(" 3lc-compute")
+    with pytest.raises(InvalidBootInput, match="TLC_NODE_CORE_SPEC"):
+        _render(_request(env={"TLC_NODE_CORE_SPEC": "numpy; rm -rf /"}))
+
+
+def test_an_agent_wheel_replaces_the_requirement_and_another_wheel_does_not() -> None:
+    agent = pin_wheel("s3://b/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
+    sdk = pin_wheel("s3://b/3lc_compute_plugin_sdk-0.8-py3-none-any.whl", "b" * 64)
+    with_agent = _render(wheel_urls=[agent, sdk], download_command="true")
+    assert '/simple "${INSTALL[@]}" 3lc==3.6.0.dev4\n' in with_agent
+    assert "INSTALL=(3lc-compute==1.3.0.dev5)" in with_agent
+    only_sdk = _render(wheel_urls=[sdk], download_command="true")
+    assert '"${INSTALL[@]}" 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4\n' in only_sdk
+    assert "INSTALL=()" in only_sdk
+    strict = _render(wheel_urls=[agent], download_command="true", wheel_fallback=False)
+    assert "installing from the index" not in strict
+    with pytest.raises(InvalidBootInput, match="download"):
+        _render(wheel_urls=[agent])
+    with pytest.raises(InvalidBootInput, match="no digest"):
+        _render(wheel_urls=["s3://b/3lc_compute-1.3-py3-none-any.whl"], download_command="true")
+
+
+def test_the_terminate_command_is_a_file_the_agent_runs_without_a_shell() -> None:
+    script = _render(terminate_command='aws ec2 terminate-instances --instance-ids "$I"')
+    assert "printf '#!/bin/bash\\n%s\\n' 'aws ec2 terminate-instances --instance-ids \"$I\"'" in script
+    assert 'export TLC_NODE_TERMINATE_CMD="/bin/bash /opt/3lc-node/terminate-self.sh"\n' in script
+
+
+def test_values_that_cannot_go_into_the_script_are_refused() -> None:
+    with pytest.raises(InvalidBootInput, match="environment variable name"):
+        _render(env={"BAD-NAME": "x"})
+    with pytest.raises(InvalidBootInput, match="NUL"):
+        _render(env={"X": "a\0b"})
+    with pytest.raises(InvalidBootInput, match="__3LC_FILE__"):
+        _render(files={"/opt/x": "a\n__3LC_FILE__\nrm -rf /"})
+    with pytest.raises(InvalidBootInput, match="absolute"):
+        _render(files={"relative/x": "a"})
+    with pytest.raises(InvalidBootInput, match="path"):
+        dataclasses.replace(MACHINE, venv='/opt/"$(reboot)"')
+    with pytest.raises(InvalidBootInput, match="agent log"):
+        dataclasses.replace(MACHINE, agent_log="")
+
+
+def test_the_agent_environment_drops_directives_and_named_variables() -> None:
+    env = node_environment(
+        _request(idle_ttl_s=float("inf"), env={"TLC_NODE_AGENT_WHEEL_URLS": "s3://x", "SECRET_X": "s", "A": "1"}),
+        env={"A": "2"},
+        drop_env=["SECRET_X"],
+    )
+    assert env == {"A": "2", "TLC_NODE_TOKEN": _TOKEN, "TLC_NODE_IDLE_TTL_S": "1800"}
+    assert node_environment(_request(idle_ttl_s=90.7))["TLC_NODE_IDLE_TTL_S"] == "90"
+
+
+def test_assert_node_script_names_what_is_wrong_and_never_the_secret() -> None:
+    with pytest.raises(AssertionError, match="#!/bin/bash"):
+        assert_node_script("echo hi\n")
+    with pytest.raises(AssertionError, match="not valid bash"):
+        assert_node_script("#!/bin/bash\nif then\n")
+    with pytest.raises(AssertionError, match="number") as leaked:
+        assert_node_script("#!/bin/bash\necho hunter2\n", secrets=["", "hunter2"])
+    assert "hunter2" not in str(leaked.value)
+    with pytest.raises(AssertionError, match="over the 10"):
+        assert_node_script("#!/bin/bash\necho long enough\n", max_bytes=10)
+
+
+# ── running it ───────────────────────────────────────────────────────────────
+
+_FAKE_UV = f"""#!/bin/bash
+case "$1" in
+  --version) echo "uv {UV_VERSION} (stub)" ;;
+  venv)
+    for arg in "$@"; do case "$arg" in -*|venv|3.*) ;; *) dir=$arg ;; esac; done
+    mkdir -p "$dir/bin"
+    printf '#!/bin/bash\\necho "agent $* uv=$TLC_COMPUTE_UV"\\nexit "${{STUB_AGENT_EXIT:-0}}"\\n' > "$dir/bin/python"
+    chmod +x "$dir/bin/python" ;;
+  pip)
+    echo "pip $*" >> "$STUB_CALLS"
+    if [ -n "$STUB_PIP_SAYS" ]; then echo "$STUB_PIP_SAYS"; fi
+    exit "${{STUB_PIP_EXIT:-0}}" ;;
+esac
+"""
+
+_FAKE_CURL = """#!/bin/bash
+echo "curl $*" >> "$STUB_CALLS"
+if [ -n "$STUB_CURL_EXIT" ]; then exit "$STUB_CURL_EXIT"; fi
+printf 'mkdir -p "$UV_UNMANAGED_INSTALL" && cp %s "$UV_UNMANAGED_INSTALL/uv"\\n' "$STUB_DIR/fake-uv"
+"""
+
+
+def _run(tmp_path: Path, script: str, **stub_env: str) -> tuple[int, str, str]:
+    """Run ``script`` with stub ``curl``/``sleep``/``nvidia-smi`` first on PATH; return (exit, stdout, calls)."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir(exist_ok=True)
+    for name, body in {
+        "fake-uv": _FAKE_UV,
+        "curl": _FAKE_CURL,
+        "sleep": "#!/bin/bash\n:\n",
+        "nvidia-smi": "#!/bin/bash\nexit 9\n",
+    }.items():
+        (stubs / name).write_text(body)
+        (stubs / name).chmod(0o755)
+    calls = tmp_path / "calls"
+    env = {
+        "PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": str(tmp_path / "home"),
+        "STUB_DIR": str(stubs),
+        "STUB_CALLS": str(calls),
+        **stub_env,
+    }
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+    return done.returncode, done.stdout, calls.read_text() if calls.exists() else ""
+
+
+def _local(tmp_path: Path, **overrides: Any) -> NodeLayout:
+    """A layout under ``tmp_path`` that reports on standard output."""
+    fields: dict[str, Any] = {
+        "root": str(tmp_path / "node"),
+        "venv": str(tmp_path / "venv"),
+        "log_file": str(tmp_path / "boot.log"),
+        "agent_log": str(tmp_path / "agent.log"),
+        "progress": "stdout",
+        "home": "",
+        "start": "exec",
+        "apt": False,
+    }
+    fields.update(overrides)
+    return dataclasses.replace(MACHINE, **fields)
+
+
+def _stages(out: str) -> list[str]:
+    return [line.split(" ", 1)[1] for line in out.splitlines() if line.startswith("3LC_BOOT ")]
+
+
+def test_a_failed_uv_download_fails_the_boot_in_installing_uv(tmp_path: Path) -> None:
+    """The installer piped from a failed download is an empty script that succeeds; pipefail catches it."""
+    code, out, calls = _run(tmp_path, _render(layout=_local(tmp_path)), STUB_CURL_EXIT="7")
+    assert code == 7
+    assert _stages(out)[-1] == "failed: installing uv (exit 7)"
+    assert "creating Python environment" not in out and "pip" not in calls
+    progress = read_boot_console(out)
+    assert progress.failed and progress.failed_stage == "installing uv" and progress.exit_code == 7
+
+
+def test_a_boot_reports_its_stages_in_order_and_becomes_the_agent(tmp_path: Path) -> None:
+    layout = _local(tmp_path)
+    code, out, calls = _run(tmp_path, _render(layout=layout, before_agent='echo "before agent"'))
+    assert code == 0, out
+    assert _stages(out) == [
+        "initializing",
+        "installing uv",
+        "creating Python environment",
+        "installing Compute Service",
+        "checking the GPU",
+        "gpu: nvidia-smi sees no GPU",
+        "starting node agent",
+    ]
+    agent = f"agent -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 uv={layout.uv}"
+    assert agent in (tmp_path / "boot.log").read_text()
+    assert "--index staging=https://staging.example.test/simple 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4" in calls
+    assert "before agent" in (tmp_path / "boot.log").read_text()
+    assert [stage for stage in _stages(out) if stage in NODE_STAGES] == [
+        stage for stage in NODE_STAGES if stage in _stages(out)
+    ]
+    # Run again: the pinned uv already there is kept.
+    _run(tmp_path, _render(layout=layout))
+    assert (tmp_path / "calls").read_text().count("install.sh") == 1
+
+
+def test_a_wheel_with_another_digest_ends_the_boot_before_any_install(tmp_path: Path) -> None:
+    wheel = tmp_path / "3lc_compute-1.3-py3-none-any.whl"
+    wheel.write_bytes(b"the wheel the host built")
+    good = hashlib.sha256(b"the wheel the host built").hexdigest()
+    options: dict[str, Any] = {"layout": _local(tmp_path), "download_command": 'cp "$1" "$2"'}
+    code, out, calls = _run(tmp_path, _render(wheel_urls=[pin_wheel(str(wheel), good)], **options))
+    assert code == 0, out
+    assert f"{wheel.name} 3lc==3.6.0.dev4" in calls and "3lc-compute==1.3.0.dev5" not in calls
+    (tmp_path / "calls").unlink()
+    code, out, calls = _run(tmp_path, _render(wheel_urls=[pin_wheel(str(wheel), "0" * 64)], **options))
+    assert code == 1
+    assert f"failed: wheel {wheel.name} is not the file the host built" in out
+    assert _stages(out)[-1] == "failed: downloading agent wheels (exit 1)"
+    assert "pip" not in calls
+
+
+def test_a_download_that_fails_without_a_fallback_ends_the_boot(tmp_path: Path) -> None:
+    address = pin_wheel(str(tmp_path / "missing" / "3lc_compute-1.3-py3-none-any.whl"), "0" * 64)
+    options: dict[str, Any] = {"download_command": 'cp "$1" "$2"', "wheel_fallback": False}
+    script = _render(layout=_local(tmp_path), wheel_urls=[address], **options)
+    code, out, calls = _run(tmp_path, script)
+    assert code == 1 and _stages(out)[-1] == "failed: downloading agent wheels (exit 1)"
+    assert "pip" not in calls
+
+
+def test_a_failed_install_quotes_its_log_redacted(tmp_path: Path) -> None:
+    said = f"error: TLC_NODE_TOKEN={_TOKEN} rejected by https://reader:hunter2@pkgs.example.test/simple"
+    code, out, _ = _run(tmp_path, _render(layout=_local(tmp_path)), STUB_PIP_EXIT="3", STUB_PIP_SAYS=said)
+    assert code == 3
+    assert _TOKEN not in out and "hunter2" not in out
+    assert "3LC_BOOT_LOG error: TLC_NODE_TOKEN=REDACTED" in out
+    progress = read_boot_console(out)
+    assert (progress.failed_stage, progress.exit_code) == ("installing Compute Service", 3)
+    assert "TLC_NODE_TOKEN=REDACTED" in progress.detail
+
+
+def test_an_agent_that_exits_at_once_fails_the_boot_with_its_log(tmp_path: Path) -> None:
+    layout = _local(tmp_path, start="background")
+    code, out, _ = _run(tmp_path, _render(_request(kind="cpu"), layout=layout), STUB_AGENT_EXIT="5")
+    assert code == 5
+    assert "3LC_BOOT_LOG agent -m tlc_compute.node_agent" in out
+    assert _stages(out)[-1] == "failed: starting node agent (exit 5)"
+
+
+def _run_apt(tmp_path: Path, *, installed: bool) -> str:
+    stubs = tmp_path / "apt-stubs"
+    stubs.mkdir()
+    (stubs / "dpkg").write_text(f"#!/bin/bash\nexit {0 if installed else 1}\n")
+    (stubs / "apt-get").write_text(f'#!/bin/bash\necho "apt-get $*" >> {tmp_path}/apt\n')
+    (stubs / "timeout").write_text('#!/bin/bash\nshift\nexec "$@"\n')
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", "set -e\n" + apt_block(["libgl1", "curl"])], env=env, check=True)
+    return (tmp_path / "apt").read_text() if (tmp_path / "apt").exists() else ""
+
+
+def test_system_packages_already_there_skip_apt(tmp_path: Path) -> None:
+    assert _run_apt(tmp_path, installed=True) == ""
+
+
+def test_missing_system_packages_are_installed(tmp_path: Path) -> None:
+    calls = _run_apt(tmp_path, installed=False)
+    assert "update -y" in calls and "install -y libgl1 curl" in calls
+
+
+# ── reading it back ──────────────────────────────────────────────────────────
+
+
+def test_the_console_reads_back_stages_gpus_and_the_exit_code() -> None:
+    console = "\n".join([
+        "[   12.3] cloud-init: something else",
+        "3LC_BOOT initializing",
+        "3LC_BOOT installing uv",
+        "3LC_BOOT creating Python environment",
+        "3LC_BOOT installing Compute Service",
+        "3LC_BOOT checking the GPU",
+        "3LC_BOOT gpu: NVIDIA A10G, 23028 MiB",
+        "3LC_BOOT gpu: NVIDIA A10G, 23028 MiB",
+        "3LC_BOOT starting node agent",
+    ])
+    progress = read_boot_console(console)
+    assert progress.history[0] == "initializing" and progress.stage == "starting node agent"
+    assert progress.gpus == ("NVIDIA A10G, 23028 MiB",)
+    assert not progress.failed and progress.exit_code is None
+    assert progress.detail == "Starting node agent. GPU: NVIDIA A10G, 23028 MiB."
+    failed = read_boot_console(
+        console + "\n3LC_BOOT_LOG ModuleNotFoundError: tlc_compute\n3LC_BOOT failed: starting node agent (exit 1)"
+    )
+    assert failed.failed and failed.failed_stage == "starting node agent" and failed.exit_code == 1
+    assert failed.log == ("ModuleNotFoundError: tlc_compute",)
+    assert failed.detail == (
+        "The boot script failed while starting node agent (exit 1). Log: ModuleNotFoundError: tlc_compute"
+    )
+    assert read_boot_console("").detail == "Waiting for the node's boot script."

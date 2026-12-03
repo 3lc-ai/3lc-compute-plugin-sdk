@@ -30,7 +30,28 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Literal
 
-from tlc_plugin_sdk.infrastructure.errors import InvalidRequest
+from tlc_plugin_sdk.infrastructure.boot import (
+    _NODE_INDEX_PREFIX,
+    CORE_SPEC_ENV,
+    INDEX_STRATEGY,
+    REDACT_FUNCTION,
+    SYSTEM_PACKAGES,
+    UV_VERSION,
+    VERIFY_WHEEL_FUNCTION,
+    WHEEL_DIGEST_MARK,
+    InvalidBootInput,
+    apt_block,
+    core_spec,
+    env_key,
+    env_value,
+    index_install_flags,
+    pin_wheel,
+    pinned_wheel,
+    preamble,
+    snippet,
+    uv_install_block,
+    wheels_block,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -58,6 +79,7 @@ __all__ = [
     "STAGING_CATALOG_ENV",
     "TLC_DIST_SPEC",
     "TLS_HOSTNAMES_FROM_IP",
+    "UV_DIR",
     "UV_INSTALL",
     "UV_VERSION",
     "VERIFY_WHEEL_FUNCTION",
@@ -74,87 +96,9 @@ __all__ = [
     "tls_hostnames_for_ip",
 ]
 
-
-class InvalidBootInput(InvalidRequest, ValueError):
-    """A value that cannot go into the boot script; the message says what to change.
-
-    The values come from the deployment request, so it is an :class:`InvalidRequest`: a route answers 400
-    ``invalid_request`` with the sentence.
-    """
-
-
-#: What joins a wheel's storage URL to the SHA-256 of the file the host built: ``<url>#sha256=<hex>``.
-#: A wheel address always carries one. The wheel is installed as root on the machine, and whoever
-#: can write the storage it is downloaded from could otherwise replace it.
-WHEEL_DIGEST_MARK = "#sha256="
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-
-#: ``verify_wheel <file> <sha256>``: ends the boot, with a ``3LC_BOOT`` line, when the downloaded file
-#: is not the one the host built. Never a reason to install from the index instead: a file that
-#: differs was replaced or corrupted, and the index would hide it. Needs the script's ``report``.
-VERIFY_WHEEL_FUNCTION = """verify_wheel() {
-  local got
-  got=$(sha256sum "$1" | cut -d' ' -f1)
-  if [ "$got" != "$2" ]; then
-    report "failed: wheel ${1##*/} is not the file the host built (sha256 $got, expected $2)"
-    exit 1
-  fi
-}"""
-
-
-def pin_wheel(url: str, sha256: str) -> str:
-    """``url`` with the digest of the file it must hold: ``<url>#sha256=<hex>``.
-
-    Raises:
-        InvalidBootInput: When ``sha256`` is not 64 hex characters.
-    """
-    digest = sha256.strip().lower()
-    if not _SHA256_RE.match(digest):
-        msg = "A wheel's digest is the 64 hex characters of its SHA-256"
-        raise InvalidBootInput(msg)
-    return f"{url}{WHEEL_DIGEST_MARK}{digest}"
-
-
-def pinned_wheel(address: str) -> tuple[str, str]:
-    """The URL and the SHA-256 a wheel address names.
-
-    Raises:
-        InvalidBootInput: When the address carries no ``#sha256=<hex>`` or a malformed one.
-    """
-    url, mark, digest = address.strip().rpartition(WHEEL_DIGEST_MARK)
-    digest = digest.lower()
-    if not mark or not url or not _SHA256_RE.match(digest):
-        name = address.strip().split("#", 1)[0].rsplit("/", 1)[-1][:120]
-        msg = (
-            f"The wheel {name!r} has no digest: a wheel address ends in {WHEEL_DIGEST_MARK}<the SHA-256 of the "
-            "file>, so the machine can tell the file it downloads is the one that was built"
-        )
-        raise InvalidBootInput(msg)
-    return url, digest
-
-
-_ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", re.IGNORECASE
 )
-
-
-def _env_key(key: str) -> str:
-    """An environment variable name: uppercase letters, digits and underscores, not starting with a digit."""
-    text = str(key)
-    if not _ENV_KEY_RE.fullmatch(text):
-        msg = f"'{text}' is not a valid environment variable name: use uppercase letters, digits and underscores"
-        raise InvalidBootInput(msg)
-    return text
-
-
-def _env_value(key: str, value: str) -> str:
-    """An environment value that fits on one line of the machine's environment file."""
-    text = str(value)
-    if any(ch in text for ch in ("\n", "\r", "\0")):
-        msg = f"The value of {key} contains a line break or a NUL character, which cannot go into the instance's environment"
-        raise InvalidBootInput(msg)
-    return text
 
 
 def _hostname(value: str) -> str:
@@ -166,31 +110,17 @@ def _hostname(value: str) -> str:
     return text
 
 
-# The uv release the bootstrap installs. Pinned: the installer is fetched over the network and runs as root.
-# It must admit a pre-release that only a dependency's floor names (a staged ``3lc-compute`` requiring
-# ``3lc-compute-plugin-sdk>=X.Y.0.dev0``), which uv 0.8 refuses.
-UV_VERSION = "0.13.10"
+#: Where the deployment's uv lives; the Compute Service provisions plugin environments with it.
+UV_DIR = "/opt/3lc-uv"
+#: The uv installer as one command line, for a boot script of a provider's own.
 UV_INSTALL = f"curl -LsSf https://astral.sh/uv/{UV_VERSION}/install.sh | sh"
-
-
-_NODE_INDEX_PREFIX = "TLC_NODE_PIP_INDEX_"
-_NODE_INDEX_URL_RE = re.compile(rf"^{_NODE_INDEX_PREFIX}([A-Z0-9_]+)_URL$")
-INDEX_STRATEGY = "unsafe-first-match"  # the host's own: every index is searched, not just the first that answers
-#: Installed beside the pin when the host sent extra indexes: a staged ``3lc-compute`` may floor a core that has no
-#: release yet (``3lc>=X.Y.Z.devN``), and uv admits a pre-release only for a package whose *direct* requirement names
-#: one. This line admits them for ``3lc`` alone; ``UV_PRERELEASE=allow`` would admit every third-party pre-release
-#: too, a release candidate of a dependency included.
+#: A requirement admitting every ``3lc`` pre-release, for a boot script of a provider's own. The SDK's scripts
+#: install the host's :data:`CORE_SPEC_ENV` instead, which the host sends with every staging index.
 CORE_PRERELEASES = "3lc>=0.0.0.dev0"
-#: The create request's ``env`` entry naming the core to install instead: the launching host's own build or line.
-#: The newest core on a staging index may be another line's (a ``3.6`` dev wheel above the host's ``3.5`` beta), and
-#: only the host's build is sure to reach the host's Config Service. A directive for the boot script, like
-#: :data:`STAGING_CATALOG_ENV`: it never reaches the machine's environment.
-CORE_SPEC_ENV = "TLC_NODE_CORE_SPEC"
 
 #: The create request's ``env`` entry that asks a deployment to install plugins from the staging index (see
 #: :func:`_staging_index`). A directive for the boot script: it never reaches the machine's environment.
 STAGING_CATALOG_ENV = "TLC_NODE_STAGING_CATALOG"
-_CORE_SPEC_RE = re.compile(r"3lc\s*(?:==|>=|~=)\s*[0-9A-Za-z.]+(?:\s*,\s*(?:<|<=|!=)\s*[0-9A-Za-z.]+)*")
 _STAGING_INDEX_NAME = "STAGING"
 
 
@@ -227,21 +157,6 @@ def _staging_index(env: dict[str, str]) -> _StagingIndex | None:
     return _StagingIndex(index_url=url, username=username, password=password)
 
 
-def core_spec(env: dict[str, str], *, default: str) -> str:
-    """The ``3lc`` requirement to install beside ``3lc-compute``: the host's (:data:`CORE_SPEC_ENV`), else ``default``.
-
-    Raises:
-        InvalidBootInput: The host sent something that is not a requirement on ``3lc``.
-    """
-    spec = env.get(CORE_SPEC_ENV, "").strip()
-    if not spec:
-        return default
-    if not _CORE_SPEC_RE.fullmatch(spec):
-        msg = f"{CORE_SPEC_ENV} must be a version requirement on 3lc"
-        raise InvalidBootInput(msg)
-    return spec
-
-
 def _join_urls(*groups: str) -> str:
     """Comma-joined URL lists, each entry once, in order."""
     seen: list[str] = []
@@ -250,51 +165,6 @@ def _join_urls(*groups: str) -> str:
             if url and url not in seen:
                 seen.append(url)
     return ",".join(seen)
-
-
-def index_install_flags(env: dict[str, str], *, inline_credentials: bool = False) -> tuple[str, str]:
-    """The uv index flags for the node's extra indexes, and the exports that authenticate them.
-
-    Mirrors what the node agent does for its own installs: each URL in ``TLC_NODE_PIP_INDEX_URLS``
-    (comma-separated) is an extra index searched before PyPI under :data:`INDEX_STRATEGY`. A URL
-    the host sent credentials for (``TLC_NODE_PIP_INDEX_<NAME>_URL`` naming it, with ``_USERNAME``
-    and ``_PASSWORD``) becomes uv's named ``--index <name>=<url>``, which uv authenticates from
-    ``UV_INDEX_<NAME>_USERNAME`` / ``_PASSWORD``; the export lines set those from the
-    ``TLC_NODE_PIP_INDEX_<NAME>_*`` variables the script already exported, so no credential value
-    is written a second time and none ever rides a URL or a command line. A script that exports
-    nothing into its own shell (the workspace's: its env goes to a systemd file) asks for
-    ``inline_credentials`` and gets the values, shell-quoted, in the export lines instead.
-
-    Returns:
-        ``(flags, exports)``: the flags to splice into the ``uv pip install`` line (``""`` without
-        indexes) and the ``export UV_INDEX_…`` lines (``""`` without credentials).
-    """
-    urls = [url.strip() for url in env.get("TLC_NODE_PIP_INDEX_URLS", "").split(",") if url.strip()]
-    if not urls:
-        return "", ""
-    credentialed: dict[str, str] = {}  # url -> NAME
-    for key, value in env.items():
-        match = _NODE_INDEX_URL_RE.match(key)
-        if not match:
-            continue
-        name = match.group(1)
-        username = env.get(f"{_NODE_INDEX_PREFIX}{name}_USERNAME", "")
-        password = env.get(f"{_NODE_INDEX_PREFIX}{name}_PASSWORD", "")
-        if value.strip() and username and password:
-            credentialed[value.strip()] = name
-    flags = [f"--index-strategy {INDEX_STRATEGY}"]
-    exports: list[str] = []
-    for url in urls:
-        name = credentialed.get(url)
-        if name is None:
-            flags.append(f"--extra-index-url {shlex.quote(url)}")
-            continue
-        flags.append(f"--index {shlex.quote(f'{name.lower()}={url}')}")
-        for field in ("USERNAME", "PASSWORD"):
-            source = f"{_NODE_INDEX_PREFIX}{name}_{field}"
-            value = shlex.quote(env[source]) if inline_credentials else f'"${source}"'
-            exports.append(f"export UV_INDEX_{name}_{field}={value}")
-    return " ".join(flags), "\n".join(exports)
 
 
 # ── the deployment's services ────────────────────────────────────────────────
@@ -318,8 +188,8 @@ def _env_file_lines(env: dict[str, str]) -> str:
     """
     lines = []
     for key, value in sorted(env.items()):
-        _env_key(key)
-        text = _env_value(key, value)
+        env_key(key)
+        text = env_value(key, value)
         escaped = text.replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'{key}="{escaped}"')
     return "\n".join(lines)
@@ -388,7 +258,7 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=/etc/3lc/env
 {extra}Environment=HOME=/root
-Environment=PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH={UV_DIR}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WorkingDirectory=/srv/3lc
 ExecStart={exec_start}
 Restart=always
@@ -414,41 +284,6 @@ JOURNAL_WATCH_UNIT = "3lc-journal-watch"
 _WATCH_EOF = "__3LC_WATCH__"
 
 
-def _any_case(word: str) -> str:
-    return "".join(f"[{c.upper()}{c.lower()}]" for c in word)
-
-
-# A name that says its value is a secret, in any case. Spelled out per letter: the script runs
-# wherever ``sed -E`` does, with no case-insensitive flag.
-_SECRET_NAME = "(" + "|".join(_any_case(w) for w in ("key", "token", "secret", "password", "credential")) + ")"
-# A single quote inside the single-quoted sed programs below.
-_Q = "'\"'\"'"
-
-#: Shell function ``redact``: a filter that masks secrets in log lines before they reach the console.
-#: Every boot script pipes what it prints of a log through it. In order: a service key of any length
-#: (``tlc_svc_…``), a 3LC token of any other kind (``tlc_<kind>_…``, twenty characters or more: a
-#: bootstrap token, a personal key), the password in a URL's ``user:password@``, a ``Bearer`` value,
-#: a quoted ``"…key…": "value"`` pair (JSON, or a Python repr), a ``NAME_WITH_KEY=value`` assignment,
-#: a ``Name-With-Key: value`` header, a ``--name-with-key value`` option,
-#: and a run of 24 or more base64, hex or URL-safe characters within two words after a name that says secret. The
-#: names are ``key``, ``token``, ``secret``, ``password`` and ``credential``, anywhere in a name.
-REDACT_FUNCTION = (
-    r"""redact() {
-  sed -E -e 's/tlc_svc_[A-Za-z0-9_-]+/tlc_svc_REDACTED/g' \
-    -e 's/(tlc_[A-Za-z0-9]+_)[A-Za-z0-9_-]{12,}/\1REDACTED/g' \
-    -e 's/(:\/\/[^\/[:space:]:@]*:)[^\/[:space:]@]+@/\1REDACTED@/g' \
-    -e 's/(@BEARER@ +)[A-Za-z0-9._~+\/=-]+/\1REDACTED/g' \
-    -e 's/(["@Q@][A-Za-z0-9_.-]*@NAME@[A-Za-z0-9_.-]*["@Q@] *: *["@Q@])[^"@Q@]*/\1REDACTED/g' \
-    -e 's/([A-Za-z0-9_]*@NAME@[A-Za-z0-9_]*=)[^[:space:]]*/\1REDACTED/g' \
-    -e 's/([A-Za-z0-9_-]*@NAME@[A-Za-z0-9_-]*: +)[^[:space:]]+/\1REDACTED/g' \
-    -e 's/(--[A-Za-z0-9_-]*@NAME@[A-Za-z0-9_-]* +)[^[:space:]-][^[:space:]]*/\1REDACTED/g' \
-    -e 's/(@NAME@[^[:space:]]*( +[A-Za-z]+){0,2}[ :=]+["@Q@]?)[A-Za-z0-9+\/=_-]{24,}/\1REDACTED/g'
-}
-"""
-    .replace("@BEARER@", _any_case("bearer"))
-    .replace("@NAME@", _SECRET_NAME)
-    .replace("@Q@", _Q)
-)
 # Plain text (not an f-string): the shell's ``$`` and braces stay as written. Bounds, so a restart
 # loop cannot flood the console (which keeps only its last 64 KB anyway): at most MAX_DUMPS
 # dumps per unit of TAIL_LINES lines each, a unit's next dump only after RESTARTS_BETWEEN further
@@ -658,7 +493,7 @@ def render_deployment_script(
         "TLC_COMPUTE_PORT": str(COMPUTE_SERVICE_PORT),
         "TLC_COMPUTE_MODE": mode,
         "TLC_COMPUTE_PLUGIN_INSTALL_POLICY": "any",
-        "TLC_COMPUTE_UV": "/root/.local/bin/uv",
+        "TLC_COMPUTE_UV": f"{UV_DIR}/uv",
         "TLC_COMPUTE_BOOTSTRAP_PLUGINS": ";".join(request.plugins),
     }
     # The root is named here or nowhere: a root the launching host happens to carry in its own
@@ -725,18 +560,16 @@ def render_deployment_script(
     )
     compute = request.compute_spec.strip() or default_compute_spec
     index_flags, index_exports = index_install_flags(env, inline_credentials=True)
-    core = core_spec(env, default=CORE_PRERELEASES if index_flags else TLC_DIST_SPEC)
+    core = core_spec(env, default=TLC_DIST_SPEC)
     specs = " ".join(shlex.quote(spec) for spec in (core, compute, *extra_specs) if spec)
     authenticate = index_exports + "\n" if index_exports else ""
     install_flags = " " + index_flags if index_flags else ""
     install = f"{authenticate}uv pip install --python /opt/3lc/bin/python{install_flags} {specs}\n"
     if wheel_urls:
-        if not download_command.strip():
-            msg = "Wheel URLs need the command that downloads them with the machine's identity"
-            raise InvalidBootInput(msg)
         others = " ".join(shlex.quote(spec) for spec in (core, *extra_specs) if spec)
         install = (
-            _wheels_block(wheel_urls, download_command, fallback=compute)
+            wheels_block(wheel_urls, download_command, label="service wheels", fallback=[compute])
+            + 'stage="installing the services"\n'
             + f'{authenticate}uv pip install --python /opt/3lc/bin/python{install_flags} {others} "${{INSTALL[@]}}"\n'
         )
     caddy = caddy_block(
@@ -746,28 +579,8 @@ def render_deployment_script(
         public_address_command=public_address_command,
         wait_for_dns=wait_for_dns,
     )
-    return f"""#!/bin/bash
-set -e
-export HOME=/root
-exec > {BOOT_LOG_FILE} 2>&1
-stage=initializing
-report() {{ printf '3LC_BOOT %s\\n' "$1" > /dev/console; }}
-trap 'report "failed: $stage (exit $?)"' ERR
-export DEBIAN_FRONTEND=noninteractive
-# apt with bounded waits and one retry.
-APT="apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=1 -o Acquire::Languages=none"
-{_snippet(before_install)}if ! timeout 120 $APT update -y >/dev/null 2>&1; then
-  echo "apt: update did not finish in 120s; trying once more"
-  timeout 120 $APT update -y >/dev/null 2>&1 || true
-fi
-# Compilers and Python headers: a dependency that ships no Linux wheel builds from source.
-# libgl1 + libglib2.0-0: OpenCV's wheel dlopens libGL even headless; without them a plugin
-# that imports OpenCV fails to load.
-timeout 900 $APT install -y curl ca-certificates build-essential python3-dev libgl1 libglib2.0-0 >/dev/null 2>&1 || true
-stage="installing the services"
+    return f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}{snippet(before_install)}{apt_block(SYSTEM_PACKAGES)}{uv_install_block(UV_DIR)}stage="installing the services"
 report "$stage"
-command -v uv >/dev/null 2>&1 || ({UV_INSTALL})
-export PATH="$HOME/.local/bin:$PATH"
 uv venv /opt/3lc --python 3.12
 {install}mkdir -p /etc/3lc /srv/3lc/projects
 install -m 600 /dev/null /etc/3lc/env
@@ -784,51 +597,8 @@ report "$stage"
 systemctl daemon-reload
 systemctl enable --now 3lc-object-service 3lc-compute
 echo "services=started" >> {BOOT_STATUS_FILE}
-{_supervision_block()}{_snippet(after_services)}{caddy}{_health_block(wait_for_health)}echo "3lc workspace ready"
+{_supervision_block()}{snippet(after_services)}{caddy}{_health_block(wait_for_health)}echo "3lc workspace ready"
 report "boot finished"
-"""
-
-
-def _snippet(text: str) -> str:
-    """A provider's shell lines, ending in exactly one newline; ``""`` stays empty."""
-    return text.rstrip("\n") + "\n" if text.strip() else ""
-
-
-def _wheels_block(urls: Sequence[str], download_command: str, *, fallback: str) -> str:
-    """Shell that downloads ``urls`` into a temp directory and sets ``INSTALL`` to the wheels, else to ``fallback``.
-
-    Each URL gets three tries; one that still fails sends the install back to the index requirement, with
-    a ``3LC_BOOT`` line saying so. A file that arrives with another digest than its address names ends
-    the boot (:data:`VERIFY_WHEEL_FUNCTION`).
-
-    Raises:
-        InvalidBootInput: When an address carries no digest.
-    """
-    pins = [pinned_wheel(address) for address in urls]
-    quoted = " ".join(shlex.quote(f"{digest} {url}") for url, digest in pins)
-    return f"""fetch_wheel() {{ {download_command.strip()}; }}
-{VERIFY_WHEEL_FUNCTION}
-stage="downloading service wheels"
-report "$stage"
-wheel_dir=$(mktemp -d)
-wheels_ok=1
-for pin in {quoted}; do
-  url=${{pin#* }}
-  fetched=0
-  for attempt in 1 2 3; do
-    if fetch_wheel "$url" "$wheel_dir/"; then fetched=1; break; fi
-    sleep $((attempt * 2))
-  done
-  if [ "$fetched" != 1 ]; then wheels_ok=0; break; fi
-  verify_wheel "$wheel_dir/${{url##*/}}" "${{pin%% *}}"
-done
-if [ "$wheels_ok" = 1 ] && compgen -G "$wheel_dir/*.whl" >/dev/null; then
-  INSTALL=("$wheel_dir"/*.whl)
-else
-  report "service wheels unavailable: installing from the index"
-  INSTALL=({shlex.quote(fallback)})
-fi
-stage="installing the services"
 """
 
 
@@ -856,14 +626,13 @@ for port in {OBJECT_SERVICE_PORT} {COMPUTE_SERVICE_PORT}; do
 done
 if [ -n "$unanswered" ]; then
   echo "health=failed: nothing answered on port(s)$unanswered in 300s" >> {BOOT_STATUS_FILE}
-{REDACT_FUNCTION}  for u in {units}; do
+  for u in {units}; do
     {{
       printf '3LC_JOURNAL_BEGIN %s unanswered\\n' "$u"
       journalctl -u "$u" -n 40 --no-pager -o short-iso 2>&1 | redact | cut -c1-200 | sed "s/^/3LC_JOURNAL $u /"
       printf '3LC_JOURNAL_END %s\\n' "$u"
     }} > /dev/console 2>/dev/null || true
   done
-  report "failed: $stage (exit 1)"
   exit 1
 fi
 """
