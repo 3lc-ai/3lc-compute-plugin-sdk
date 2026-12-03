@@ -281,7 +281,11 @@
           "read_write"
         ],
         "help": "A container, or a folder in one.",
-        "max_rules": 20
+        "max_rules": 20,
+        "schemes": [
+          "abfss",
+          "abfs"
+        ]
       },
       "node_storage": "always",
       "node_storage_option": ""

@@ -169,6 +169,7 @@ __all__ = [
     "FakeSettings",
     "acting_as",
     "assert_conformant",
+    "assert_deployment_script",
     "assert_node_script",
     "check_provider",
     "connection_headers",
@@ -1333,6 +1334,41 @@ def assert_node_script(script: str, *, secrets: Iterable[str] = (), max_bytes: i
     size = len(script.encode("utf-8"))
     if max_bytes is not None and size > max_bytes:
         msg = f"The node script is {size} bytes, over the {max_bytes} its channel takes"
+        raise AssertionError(msg)
+
+
+def assert_deployment_script(script: str, *, storage: StorageLocationSchema | None) -> None:
+    """Check a rendered deployment boot script against the storage the provider declares.
+
+    The Object Service of a full deployment is bound to URL schemes (``TLC_SERVICE_ALLOWED_URLS``), and a
+    host decides from the declared ``schemes`` whether a deployment reaches a location. The two must be
+    the same set: a scheme served and not declared is a location the host wrongly sets aside, one
+    declared and not served a location the deployment is given and refuses. Call it from a test with the
+    script your provider renders for a full deployment and your capabilities' ``permissions.storage``.
+
+    Args:
+        script: The script, as :func:`~tlc_plugin_sdk.infrastructure.deployment_boot.render_deployment_script`
+            returned it for a deployment whose Object Service is bound.
+        storage: The declared storage schema; ``None`` for a provider without an object store.
+
+    Raises:
+        AssertionError: The script binds no Object Service, or the bound and the declared schemes differ.
+    """
+    from tlc_plugin_sdk.infrastructure.deployment_boot import ALLOWED_URLS_ENV
+
+    found = re.search(rf"^{ALLOWED_URLS_ENV}=\"?([^\"\n]*)\"?$", script, flags=re.MULTILINE)
+    if found is None:
+        msg = (
+            f"The deployment script sets no {ALLOWED_URLS_ENV}: render a full deployment with the Object Service bound"
+        )
+        raise AssertionError(msg)
+    served = sorted(entry[: -len("://")] for entry in found.group(1).split(",") if entry.endswith("://"))
+    declared = sorted(storage.schemes) if storage is not None else []
+    if served != declared:
+        msg = (
+            f"The deployment's Object Service serves the schemes {served} and permissions.storage declares "
+            f"{declared}: pass the declared schema to render_deployment_script(storage=...)"
+        )
         raise AssertionError(msg)
 
 

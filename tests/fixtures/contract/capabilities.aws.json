@@ -172,7 +172,10 @@
           "read_write"
         ],
         "help": "A bucket, or a folder in one. * matches any run of characters.",
-        "max_rules": 20
+        "max_rules": 20,
+        "schemes": [
+          "s3"
+        ]
       },
       "node_storage": "option",
       "node_storage_option": "node_storage"

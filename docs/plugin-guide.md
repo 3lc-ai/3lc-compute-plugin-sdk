@@ -927,7 +927,7 @@ What differs per cloud is a parameter:
 | Parameter | What you supply |
 |---|---|
 | `identity_env` | Environment that tells the services which identity and location the machine has (`AWS_DEFAULT_REGION`, `AZURE_CLIENT_ID`) |
-| `storage_schemes`, `confine_object_service` | Your object store's URL schemes (`"s3://"`, `"abfs://"`): a full deployment's Object Service is bound to them and to the deployment's local project roots |
+| `storage`, `confine_object_service` | The storage schema your capabilities declare (`permissions.storage`): a full deployment's Object Service is bound to its `schemes` and to the deployment's local project roots. Check it with `testing.assert_deployment_script(script, storage=...)` in your tests |
 | `public_address_command` | Shell that prints the machine's public IPv4 address, from your metadata service |
 | `download_command`, `wheel_urls` | Shell that downloads the storage URL `$1` into the directory `$2` with the machine's identity, and the wheels to install that way in place of the `3lc-compute` requirement |
 | `before_install`, `after_services` | Shell lines of your own, before the first package install and once the services are started |
