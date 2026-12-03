@@ -28,7 +28,6 @@ from tlc_plugin_sdk.infrastructure import (
     NodeCapabilities,
     NodeProvider,
     NodeStateResponse,
-    PermissionOption,
     PlacementChoice,
     PlacementField,
     StorageCapabilities,
@@ -105,20 +104,6 @@ def test_skip_leaves_a_group_out(tmp_path: Path) -> None:
     report = check_provider(FakeProvider(), plugin_id="fake", config_root=tmp_path, skip=("storage", "routes", "dns"))
     assert report.ok, report.text()
     assert not any(c.name.startswith(("storage:", "routes:", "dns:")) for c in report.checks)
-
-
-def test_a_provider_of_nodes_and_deployments_with_two_options_enabling_node_create_fails(tmp_path: Path) -> None:
-    class TwoNodeOptions(FakeProvider):
-        def capabilities(self) -> CapabilitiesResponse:
-            caps = super().capabilities()
-            caps.permissions.options.append(
-                PermissionOption(key="more_nodes", label="More nodes", purpose="nodes", operations=["node.create"])
-            )
-            return caps
-
-    report = check_provider(TwoNodeOptions(), plugin_id="fake", config_root=tmp_path, skip=("storage", "routes", "dns"))
-    failed = [c.name for c in report.checks if not c.ok]
-    assert failed == ["shape: a provider of nodes and deployments serves exactly one option enabling node.create"]
 
 
 class _Nodes(InfrastructurePlugin, NodeProvider):

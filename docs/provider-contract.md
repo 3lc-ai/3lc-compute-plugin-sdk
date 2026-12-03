@@ -487,8 +487,10 @@ whose key `node_storage_option` holds says. `node_storage_option` is set exactly
     customer grants in the account. Its value is `ConnectionPermissions.options[key]`, changing it
     is a grant update, and its `operations` are allowed while it is on.
   - `operations`: the Config Service alone enforces it, through the Connection's allowed
-    operations. The option is on exactly when its `operations` are allowed, a change applies at
-    once and nothing changes in the account. Its key is never in `ConnectionPermissions.options`.
+    operations. The option is on exactly when every one of its `operations` is allowed, whatever
+    purpose allowed them, and turning it off removes those operations for every use of the
+    Connection, deployments and hosts alike. A change applies at once and nothing changes in the
+    account. Its key is never in `ConnectionPermissions.options`.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
   location must match, wildcards included), `access_modes` (default `read` and `read_write`; a
   cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help` and
@@ -509,11 +511,13 @@ is 2; field keys match their pattern and are unique in their list, a key is not 
 field and an account default, and no access method's field shares a key with the account's (two
 methods may share keys, since a Connection has one method); `secret` is true exactly when `kind` is
 `secret`; `max_length` is 1 to 2048; `choices` only on a select; at most one access method per kind
-and at most one preferred; permission option keys are unique and an option enforced by `operations`
-lists some; `node_storage_option` is set exactly when `node_storage` is `option` and names a declared
-`grant` option; a `node_storage` other than `never` needs a `storage` schema; `max_rules` is 1 to
-20; `nodes` and `deployments` are set exactly as the class's mixins say. The conformance kit also checks that
-`provider` equals the plugin id.
+and at most one preferred; permission option keys are unique and an option enforced by
+`operations` lists some; at most one option enables `node.create`, and that option, like any option
+keyed `deployments_start_nodes`, lists all of `node.create`, `node.describe` and `node.terminate`;
+`node_storage_option` is set exactly when `node_storage` is `option` and names a declared `grant`
+option; a `node_storage` other than `never` needs a `storage` schema and a `NodeProvider`;
+`max_rules` is 1 to 20; `nodes` and `deployments` are set exactly as the class's mixins say. The
+conformance kit also checks that `provider` equals the plugin id.
 
 **Readiness.** `InfrastructurePlugin.readiness()` answers `{ready, missing_fields}` from the
 plugin's settings layer, each missing setting as a `FormField`, for
@@ -937,7 +941,7 @@ is both a `NodeProvider` and a `DeploymentProvider` and declares no option whose
 include `node.create` (`settle_permissions`). A provider whose grant has to install something for
 its deployments to start nodes declares the option itself, enforced by `grant`, and the SDK leaves
 it alone. Either way, a provider of nodes and deployments serves exactly one option enabling
-`node.create`; the conformance kit checks it.
+`node.create`.
 
 ## 10. Names and DNS
 

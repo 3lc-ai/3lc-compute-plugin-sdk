@@ -115,7 +115,7 @@ __all__ = [
     "NodeProviderState",
     "NodeStateResponse",
     "NodeStorageAccess",
-    "NodeStorageGrant",
+    "NodeStorageInheritance",
     "ObjectListing",
     "Offer",
     "PermissionEnforcement",
@@ -207,7 +207,7 @@ GrantUpdateStatus = Literal["pending", "ready", "applied", "no_changes", "permis
 PermissionEnforcement = Literal["grant", "operations"]
 #: Whether a node started through a Connection gets the Connection's storage access: ``never``,
 #: ``always``, or as the grant option named by ``PermissionSchema.node_storage_option`` says.
-NodeStorageGrant = Literal["never", "always", "option"]
+NodeStorageInheritance = Literal["never", "always", "option"]
 
 #: The key of the option the SDK supplies for a provider that starts both nodes and deployments
 #: and declares no option enabling ``node.create`` itself.
@@ -449,7 +449,9 @@ class PermissionOption(Wire):
     ``ConnectionPermissions.options[key]``, changing it is a grant update, and its ``operations``
     are allowed while it is on. An ``operations`` option is enforced by the Config Service alone:
     it is on exactly when every one of its ``operations`` is among the Connection's allowed
-    operations, a change applies at once, and it is never a key of ``ConnectionPermissions.options``.
+    operations, whatever purpose allowed them; turning it off removes those operations for every
+    use of the Connection, deployments and hosts alike. A change applies at once, and the option
+    is never a key of ``ConnectionPermissions.options``.
 
     Attributes:
         key: The option's id, unique among the options; for a ``grant`` option, its key in
@@ -506,7 +508,7 @@ class PermissionSchema(Wire):
 
     options: list[PermissionOption] = field(default_factory=list)
     storage: StorageLocationSchema | None = None
-    node_storage: NodeStorageGrant = "never"
+    node_storage: NodeStorageInheritance = "never"
     node_storage_option: str = ""
 
 

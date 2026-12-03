@@ -439,19 +439,6 @@ class _Run:
             caps.operations == provided_operations(plugin),
             f"{caps.operations!r} != {provided_operations(plugin)!r}",
         )
-        if isinstance(plugin, NodeProvider) and isinstance(plugin, DeploymentProvider):
-            enabling = [option.key for option in caps.permissions.options if "node.create" in option.operations]
-            self.check(
-                "shape: a provider of nodes and deployments serves exactly one option enabling node.create",
-                len(enabling) == 1,
-                f"options enabling node.create: {enabling!r}",
-            )
-        empty = [o.key for o in caps.permissions.options if o.enforcement == "operations" and not o.operations]
-        self.check(
-            "shape: every option enforced by operations lists its operations",
-            not empty,
-            f"options without operations: {empty!r}",
-        )
         self.check(
             "shape: storage present exactly when the class has a StorageFacet",
             ("storage" in d) == isinstance(plugin, StorageFacet),

@@ -668,6 +668,19 @@ anything it says about this host is read from the machine's own identity.
 - **`permissions`.** A `PermissionSchema`: your own switches (`options`) and, when storage rules
   are a thing for you, how a location is written (`storage`: scheme, example, pattern, the access
   modes your cloud can express).
+  - Each option says who enforces it (`enforcement`). `grant`, the default, is for a switch your
+    grant installs something for: its value travels in `ConnectionPermissions.options` and changing
+    it is a grant update. `operations` is for a switch 3LC enforces alone, through the
+    Connection's allowed operations: it applies at once, to every use of the Connection, and never
+    appears in `ConnectionPermissions.options`.
+  - A provider of nodes and deployments needs one option that lets a deployment start its own
+    nodes (`node.create`, `node.describe`, `node.terminate`). Declare none and the SDK serves
+    `deployments_start_nodes` ("Deployments start their own nodes"), on by default and enforced by
+    `operations`. Declare your own, enforced by `grant`, only when your grant must install
+    something for it.
+  - `node_storage` says whether a node gets the Connection's storage access: `never` (the
+    default), `always` (your template always gives the node identity storage access, as on
+    Azure), or `option`, with `node_storage_option` naming the `grant` option that decides it.
 - **`nodes`**, set exactly when the class is a `NodeProvider`: kinds, configured types, pricing,
   how a node reaches storage, and `type_connections` for node types that each have a credential
   of their own.
