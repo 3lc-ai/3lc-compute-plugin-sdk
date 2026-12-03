@@ -79,6 +79,29 @@ def test_the_kit_runs_under_the_connection_it_is_given(tmp_path: Path, headers: 
     assert_conformant(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True, headers=headers)
 
 
+def test_a_node_nobody_attends_to_must_end_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlc_plugin_sdk.infrastructure import testing
+
+    monkeypatch.setattr(testing, "UNATTENDED_IDLE_TTL_S", 0.2)
+    report = check_provider(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True, unattended_s=5)
+    assert report.ok, report.text()
+    assert any("that nothing talks to" in check.name for check in report.checks)
+
+    class Lingers(FakeProvider):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            node = self.nodes.get(provider_id)
+            return NodeStateResponse(state=node["state"] if node else "gone")
+
+    lingering = Lingers()
+    report = check_provider(lingering, plugin_id="fake", config_root=tmp_path, create_nodes=True, unattended_s=0.5)
+    (failed,) = [check for check in report.checks if not check.ok]
+    assert "that nothing talks to" in failed.name and "running" in failed.detail
+    assert lingering.nodes["fake-conformance-unattended"]["state"] == "terminated", "the kit deletes what it made"
+
+    quiet = check_provider(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True)
+    assert not any("that nothing talks to" in check.name for check in quiet.checks)
+
+
 def test_the_default_run_creates_nothing(tmp_path: Path) -> None:
     plugin = FakeProvider()
     report = check_provider(plugin, plugin_id="fake", config_root=tmp_path)

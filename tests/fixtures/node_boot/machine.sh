@@ -26,10 +26,25 @@ boot_exit() {
   if [ -z "$boot_log_quoted" ]; then
     tail -n 30 "/var/log/3lc-node-agent-boot.log" | redact | cut -c1-200 | sed 's/^/3LC_BOOT_LOG /' > /dev/console || true
   fi
+  setsid nohup /bin/bash -c 'sleep 300; exec /bin/bash "/opt/3lc-node/terminate-self.sh"' > /dev/null 2>&1 < /dev/null 3>&- &
 }
 trap boot_exit EXIT
 report "$stage"
 (umask 077 && mkdir -p "/opt/3lc-node")
+mkdir -p "/opt/3lc-node"
+install -m 700 /dev/null "/opt/3lc-node/terminate-self.sh"
+cat > "/opt/3lc-node/terminate-self.sh" <<'__3LC_FILE__'
+#!/bin/bash
+# Ends this machine: the provider's removal, then a power-off whatever came of it.
+if [ -z "${TLC_NODE_ENDING:-}" ]; then
+  TLC_NODE_ENDING=1 setsid nohup /bin/bash "$0" > /dev/console 2>&1 < /dev/null &
+  exit 0
+fi
+echo "3LC_NODE powering this machine off"
+shutdown -P now || poweroff -f
+__3LC_FILE__
+export TLC_NODE_TERMINATE_CMD="/bin/bash /opt/3lc-node/terminate-self.sh"
+setsid nohup /bin/bash -c 'sleep 1800; (exec 9<>/dev/tcp/127.0.0.1/8800) 2>/dev/null && exit 0; echo "3LC_NODE no node agent after 1800 s"; exec /bin/bash "/opt/3lc-node/terminate-self.sh"' > /dev/console 2>&1 < /dev/null 3>&- &
 export TLC_NODE_IDLE_TTL_S=1800
 export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'"'"'s $ecret'
 export TLC_NODE_PIP_INDEX_STAGING_URL=https://staging.example.test/simple

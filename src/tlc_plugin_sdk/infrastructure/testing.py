@@ -13,6 +13,8 @@ raises ``AssertionError`` with the report when any check fails. In a provider re
 By default the kit runs the checks that create nothing: capabilities, the connect group, node
 checks, catalogs, deployment options and checks, errors, settings and routes. ``create_nodes=True``
 adds the node lifecycle (create twice for idempotency, state, diagnostics, delete twice);
+``unattended_s=N`` with it creates a node with a short idle TTL, never talks to it and waits up to ``N``
+seconds for it to end itself, which only a real account can show;
 ``create_deployments=True`` the deployment lifecycle (prepare, create twice, state, list, retain is
 not called, delete twice, sweep); ``dns_zone=DnsZone(...)`` the DNS checks, which write and remove
 records under ``_3lc-conformance.<zone>``; ``live_storage=True`` adds ``list_objects`` and a
@@ -25,7 +27,7 @@ Every call that acts on an account carries a Connection. Pass ``headers`` (built
 the plugin's provider, and none at all to a provider that takes no Connection.
 
 Also a CLI: ``python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir> [--config-root DIR]
-[--create-nodes] [--create-deployments] [--dns-zone ID=NAME] [--live-storage] [--node-type T]
+[--create-nodes] [--unattended-s N] [--create-deployments] [--dns-zone ID=NAME] [--live-storage] [--node-type T]
 [--skip GROUP]... [--header N=V]...``.
 
 :class:`FakeProvider` is the SDK's reference implementation of every operation, in memory: nodes,
@@ -42,6 +44,7 @@ import json
 import re
 import sys
 import tempfile
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -162,6 +165,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GROUPS",
+    "UNATTENDED_IDLE_TTL_S",
     "Check",
     "ConformanceReport",
     "FakeCredential",
@@ -176,6 +180,8 @@ __all__ = [
 ]
 
 #: The check groups, each skippable by name.
+#: The idle TTL of the node the kit leaves unattended (``unattended_s``).
+UNATTENDED_IDLE_TTL_S = 60.0
 GROUPS: tuple[str, ...] = (
     "shape",
     "connect",
@@ -335,6 +341,7 @@ class _Run:
         create_deployments: bool,
         dns_zone: DnsZone | None,
         live_storage: bool,
+        unattended_s: float = 0.0,
     ) -> None:
         self.plugin = plugin
         self.h = harness
@@ -344,6 +351,7 @@ class _Run:
         self.config_root = config_root
         self.node_type = node_type
         self.create_nodes = create_nodes
+        self.unattended_s = unattended_s
         self.create_deployments = create_deployments
         self.dns_zone = dns_zone
         self.live_storage = live_storage
@@ -683,6 +691,47 @@ class _Run:
             "lifecycle: a deleted node reads terminated or gone (or 404)",
             r.status_code == 404 or (r.status_code == 200 and after in ("terminated", "gone")),
             self.status_detail(r),
+        )
+        if self.unattended_s > 0:
+            self.unattended()
+
+    def unattended(self) -> None:
+        """A node with an idle TTL that nothing talks to ends itself. Deleted afterwards, whatever it did."""
+        if not self.listed("node.create"):
+            return
+        body = CreateNodeRequest(
+            node_id="conformance-unattended",
+            node_type=self.default_node_type(),
+            token="conformance-token",
+            owner="conformance",
+            host_id="conformance",
+            idle_ttl_s=UNATTENDED_IDLE_TTL_S,
+        ).to_dict()
+        r = self.call("POST", "/infra/nodes", json_body=body)
+        if not self.check(
+            "lifecycle: POST /infra/nodes for an unattended node answers 201",
+            r.status_code == 201,
+            self.status_detail(r),
+        ):
+            return
+        pid = CreateNodeResponse.from_dict(self.body(r)).provider_id
+        ended = ("exited", "terminated", "gone")
+        deadline = time.monotonic() + self.unattended_s
+        state: Any = ""
+        try:
+            while True:
+                r = self.call("GET", f"/infra/nodes/{pid}")
+                state = "gone" if r.status_code == 404 else self.body(r).get("state")
+                if state in ended or time.monotonic() >= deadline:
+                    break
+                time.sleep(min(15.0, max(0.05, self.unattended_s / 20)))
+        finally:
+            self.call("DELETE", f"/infra/nodes/{pid}")
+        self.check(
+            f"lifecycle: a node with an idle TTL of {UNATTENDED_IDLE_TTL_S:g} s that nothing talks to reads "
+            f"exited, terminated or gone within {self.unattended_s:g} s",
+            state in ended,
+            f"last state {state!r}",
         )
 
     def node_check(self) -> None:
@@ -1220,6 +1269,7 @@ def check_provider(
     live_storage: bool = False,
     skip: Iterable[str] = (),
     headers: dict[str, str] | None = None,
+    unattended_s: float = 0.0,
 ) -> ConformanceReport:
     """Drive ``plugin`` through its routes and report every check.
 
@@ -1239,6 +1289,10 @@ def check_provider(
         headers: The Connection headers to send on every call that acts on an account
             (:func:`connection_headers`). Default: an ``AMBIENT`` binding for the provider, and
             none for a provider whose capabilities declare no account.
+        unattended_s: With ``create_nodes``, above zero: create a node with an idle TTL of
+            :data:`UNATTENDED_IDLE_TTL_S`, never talk to its agent, and wait this long for it to read
+            ``exited``, ``terminated`` or ``gone``. Leave room for the boot before the TTL starts to count.
+            For a real account: a faked cloud has no machine to end itself.
 
     Returns:
         The report.
@@ -1264,6 +1318,7 @@ def check_provider(
                 create_deployments=create_deployments,
                 dns_zone=dns_zone,
                 live_storage=live_storage,
+                unattended_s=unattended_s,
             )
             loaded = run.load_capabilities()
             if "shape" not in skipped:
@@ -1303,13 +1358,20 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
         raise AssertionError(report.text())
 
 
-def assert_node_script(script: str, *, secrets: Iterable[str] = (), max_bytes: int | None = None) -> None:
+def assert_node_script(
+    script: str, *, secrets: Iterable[str] = (), max_bytes: int | None = None, ends_itself: bool = False
+) -> None:
     """Check a rendered node boot script the way a provider's tests should: valid bash, no secret, fits.
 
     The script must start with ``#!/bin/bash``, pass ``bash -n`` (skipped where there is no bash), hold
     none of ``secrets`` (the values a provider's channel must not carry, such as a token the container's
     environment carries instead), and be at most ``max_bytes`` long in UTF-8 (the channel's cap: EC2's
     16 KB of user data, Azure's 64 KB of custom data).
+
+    ``ends_itself`` is for the script of a machine that exists only to be the node (a cloud VM), with an idle
+    TTL: the script must give the agent a terminate command, end in a power-off whatever the provider's
+    removal did, and end the machine when the boot fails or never brings the agent up, as
+    :func:`~tlc_plugin_sdk.infrastructure.node_boot.render_node_script` does for a layout with ``power_off``.
 
     Raises:
         AssertionError: Naming what is wrong, never a secret's value.
@@ -1334,6 +1396,19 @@ def assert_node_script(script: str, *, secrets: Iterable[str] = (), max_bytes: i
     if max_bytes is not None and size > max_bytes:
         msg = f"The node script is {size} bytes, over the {max_bytes} its channel takes"
         raise AssertionError(msg)
+    if ends_itself:
+        from tlc_plugin_sdk.infrastructure.node_boot import BOOT_DEADLINE_S, BOOT_FAILURE_GRACE_S
+
+        needed = {
+            "a terminate command for the agent": "export TLC_NODE_TERMINATE_CMD=",
+            "a power-off after the provider's removal": "\nshutdown -P now || poweroff -f\n",
+            "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; (exec 9<>/dev/tcp/",
+            "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; exec /bin/bash ",
+        }
+        missing = [what for what, text in needed.items() if text not in script]
+        if missing:
+            msg = f"The node script does not end an unattended machine. It lacks {', '.join(missing)}"
+            raise AssertionError(msg)
 
 
 # ── The reference provider ─────────────────────────────────────────────────────
@@ -1760,6 +1835,8 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             "pricing": request.pricing or "on_demand",
             "storage_roots": [root.to_dict() for root in request.storage_roots],
             "tags": {"3lc": "node", "3lc-id": request.node_id, "3lc-owner": request.owner, "3lc-host": request.host_id},
+            # Nothing talks to a fake node's agent, so its idle TTL counts from its creation.
+            "ends_at": time.monotonic() + request.idle_ttl_s if request.idle_ttl_s > 0 else None,
             **acting,
         }
         # ── transitional ──
@@ -1797,6 +1874,9 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         node = self.nodes.get(provider_id)
         if node is None:
             return NodeStateResponse(state="gone", detail="no such node")
+        ends_at = node.get("ends_at")
+        if node["state"] == "running" and ends_at is not None and time.monotonic() >= ends_at:
+            node["state"] = "terminated"
         return NodeStateResponse(state=node["state"])
 
     def node_diagnostics(self, provider_id: str) -> NodeStateResponse:
@@ -2360,6 +2440,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("plugin_dir", help="Directory holding plugin.toml or pyproject.toml")
     parser.add_argument("--config-root", default=None, help="Settings root (default: a temporary directory)")
     parser.add_argument("--create-nodes", action="store_true", help="Run the node lifecycle checks")
+    parser.add_argument(
+        "--unattended-s",
+        type=float,
+        default=0.0,
+        metavar="N",
+        help="With --create-nodes: wait N seconds for a node nothing talks to to end itself (a real account)",
+    )
     parser.add_argument("--create-deployments", action="store_true", help="Run the deployment lifecycle checks")
     parser.add_argument("--dns-zone", default="", metavar="ID=NAME", help="A zone the DNS checks may write under")
     parser.add_argument(
@@ -2392,6 +2479,7 @@ def main(argv: list[str] | None = None) -> int:
         config_root=args.config_root,
         node_type=args.node_type,
         create_nodes=args.create_nodes,
+        unattended_s=args.unattended_s,
         create_deployments=args.create_deployments,
         dns_zone=DnsZone(id=zone_id, name=zone_name) if zone_id and zone_name else None,
         live_storage=args.live_storage,

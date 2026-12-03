@@ -356,7 +356,7 @@ def shell_path(path: str) -> str:
     return f'"{path}"'
 
 
-def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str = "") -> str:
+def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str = "", on_failure: str = "") -> str:
     """The script's first lines: strict mode, its log, ``report``, ``redact``, and the failure report.
 
     ``report <text>`` writes ``3LC_BOOT <text>`` to the progress channel: the machine's console, or the
@@ -366,7 +366,8 @@ def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str
     ``failed: $stage (exit <code>)`` and the redacted last lines of its log as ``3LC_BOOT_LOG`` lines;
     a script ended by ``SIGTERM`` reports the same, with exit 143. A script that sets ``stage`` before each step therefore says where it stopped; one that has already
     quoted a more telling log (the agent's) sets ``boot_log_quoted=1`` to leave its own out. ``home`` is exported
-    as ``HOME`` when given (a cloud's first boot runs without one).
+    as ``HOME`` when given (a cloud's first boot runs without one). ``on_failure`` is shell lines the script
+    runs last on its way out of a failure, once it has reported it.
     """
     out = "> /dev/console" if progress == "console" else ">&3"
     lines = ["#!/bin/bash", "set -e -o pipefail"]
@@ -402,7 +403,7 @@ def preamble(*, log_file: str, progress: Literal["console", "stdout"], home: str
   local code=$?
   if [ "$code" = 0 ]; then return 0; fi
   report "failed: $stage (exit $code)"
-{tail}}}
+{tail}{snippet(on_failure)}}}
 trap boot_exit EXIT
 """
     )
