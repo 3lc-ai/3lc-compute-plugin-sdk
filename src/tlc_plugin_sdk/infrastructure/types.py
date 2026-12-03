@@ -498,7 +498,9 @@ class StorageLocationSchema(Wire):
     Attributes:
         scheme: The URL scheme (``"s3"``, ``"abfss"``).
         example: An example location (``"s3://my-bucket/projects"``).
-        pattern: A regular expression one rule's location must match, wildcards included.
+        pattern: A regular expression one rule's location must match, wildcards included. The
+            wildcard character is ``*``: a location that holds one is a pattern, and one without
+            names exact storage.
         access_modes: The modes this cloud can express.
         help: A sentence shown with the editor.
         max_rules: How many rules a Connection may carry, 1 to 20.

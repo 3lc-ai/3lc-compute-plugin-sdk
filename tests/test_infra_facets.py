@@ -451,10 +451,18 @@ def test_a_refused_listing_answers_the_storage_the_connection_names(fake: Any) -
     listing = StorageListing.from_dict(r.json())
     assert [(i.url, i.kind) for i in listing.storage] == [("fake://fake-data", "bucket")]
     assert listing.capabilities.kind == "bucket" and listing.capabilities.browse
-    # A Connection that names no storage, or only patterns, has nothing to stand in: the refusal is the answer.
+    # A Connection that names no storage, or only patterns, has nothing to stand in: the refusal is the answer,
+    # and it says why nothing is offered in its place and what would be.
     for headers in (_rules(), _rules("fake://team-*")):
         r = h.get("/infra/storage", headers=headers)
         assert r.status_code == 403 and r.json()["code"] == "permission_denied", r.text
+        assert r.json()["detail"].startswith("The fake account does not let these credentials list its buckets. ")
+        assert "grants no storage by name" in r.json()["detail"]
+        assert "Give the Connection a storage location and verify it" in r.json()["remedy"]
+    unverified = connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT"))
+    r = h.get("/infra/storage", headers=unverified)
+    assert r.status_code == 403 and "has not been verified" in r.json()["detail"], r.text
+    assert r.json()["remedy"] == "Verify the Connection to list the storage it grants."
 
 
 class _Kinds(InfrastructurePlugin, StorageFacet):

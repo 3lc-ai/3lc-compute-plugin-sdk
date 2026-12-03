@@ -502,7 +502,8 @@ exactly when `node_storage` is `option`.
   host, whatever `nodes` says. With it on, a node still starts only where what the account grants
   lets it.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
-  location must match, wildcards included), `access_modes` (default `read` and `read_write`; a
+  location must match, wildcards included; the wildcard character is `*`, so a location without one
+  names exact storage), `access_modes` (default `read` and `read_write`; a
   cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help` and
   `max_rules` (1 to 20; default 20).
 

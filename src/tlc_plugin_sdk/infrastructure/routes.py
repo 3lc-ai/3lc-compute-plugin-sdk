@@ -334,6 +334,25 @@ def _named_storage(facet: StorageFacet) -> list[StorageItem]:
     return list(named.values())
 
 
+def _nothing_named(refusal: PermissionDenied) -> PermissionDenied:
+    """A refused listing of a Connection that names no storage, saying why nothing is offered in its place.
+
+    The provider's own sentence and remedy are kept. What is added depends on what the binding records:
+    no installed permissions at all (the Connection was never verified), or permissions without an
+    exact storage location.
+    """
+    binding = current_connection()
+    if binding is not None and binding.permissions is None:
+        why = "This Connection has not been verified, so the storage it grants is not known."
+        fix = "Verify the Connection to list the storage it grants."
+    else:
+        why = "This Connection grants no storage by name, so there is none to list in its place."
+        fix = "Give the Connection a storage location and verify it, or let its sign-in list storage."
+    said = str(refusal).strip()
+    detail = f"{said if said.endswith('.') else said + '.'} {why}" if said else why
+    return PermissionDenied(detail, remedy=f"{refusal.remedy} {fix}".strip(), retry_after_s=refusal.retry_after_s)
+
+
 def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageListing:
     """What ``GET /infra/storage`` answers: the provider's listing and the storage the Connection names.
 
@@ -344,15 +363,16 @@ def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageLi
     kind the contract defines, the listing's own when the provider set none.
 
     Raises:
-        PermissionDenied: When the listing is refused and the Connection names no storage.
+        PermissionDenied: When the listing is refused and the Connection names no storage; the
+            sentence says why nothing stands in for it and the remedy what gives the Connection storage.
         ProviderError: When the listing or an item is of a kind the contract does not define.
     """
     named = _named_storage(facet)
     try:
         listing = facet.list_storage(fallback_url=fallback_url)
-    except PermissionDenied:
+    except PermissionDenied as exc:
         if not named:
-            raise
+            raise _nothing_named(exc) from exc
         listing = StorageListing(capabilities=facet.storage_capabilities())
     listed = {item.url.rstrip("/") for item in listing.storage}
     listing.storage.extend(item for item in named if item.url.rstrip("/") not in listed)
