@@ -84,6 +84,10 @@ class NodeProvider(ABC):
         identity the request's Connection grants, read from the binding's ``access``, and says
         which in ``identity``; it never copies a credential onto the node.
 
+        A node with ``request.idle_ttl_s`` above zero ends itself once nothing has talked to its agent
+        for that long, with no host needed: removed where the provider can do that from the node,
+        stopped otherwise.
+
         Args:
             request: The node asked for.
 
