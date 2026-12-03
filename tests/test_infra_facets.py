@@ -8,7 +8,7 @@ import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -55,6 +55,7 @@ from tlc_plugin_sdk.infrastructure import (
     StorageCandidates,
     StorageCapabilities,
     StorageFacet,
+    StorageItem,
     StorageListing,
     StorageRoot,
     SweepItem,
@@ -419,6 +420,129 @@ def test_a_storage_method_left_at_its_default_answers_501(tmp_path: Path) -> Non
         assert h.get("/infra/capabilities").json()["operations"] == ["storage"]
         r = h.post("/infra/storage", json_body={"name": "x"}, headers=headers)
         assert r.status_code == 501 and r.json()["code"] == "not_supported"
+
+
+def _rules(*locations: str) -> dict[str, str]:
+    permissions = ConnectionPermissions(storage=[StorageRule(location, "read_write") for location in locations])
+    return connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT", permissions=permissions))
+
+
+def test_the_listing_includes_the_storage_the_connection_names(fake: Any) -> None:
+    _, h = fake
+    # A bucket the account does not list (another account's), named twice, beside a pattern that names none.
+    headers = _rules(
+        "fake://zebra", "fake://elsewhere/projects", "fake://elsewhere/data/", "fake://fake-data", "fake://team-*/x"
+    )
+    listing = StorageListing.from_dict(h.get("/infra/storage", headers=headers).json())
+    # The provider's listing is in name order, and stays so with what the route adds.
+    assert [(i.id, i.url, i.kind) for i in listing.storage] == [
+        ("elsewhere", "fake://elsewhere", "bucket"),
+        ("fake-data", "fake://fake-data", "bucket"),
+        ("zebra", "fake://zebra", "bucket"),
+    ]
+    named = listing.storage[0]
+    assert named.access is not None and [g.url for g in named.access.grants] == [
+        "fake://elsewhere/projects",
+        "fake://elsewhere/data/",
+    ]
+
+
+def test_the_provider_is_asked_only_for_named_storage_its_listing_lacks(fake: Any) -> None:
+    plugin, h = fake
+    asked: list[str] = []
+    answer = plugin.named_storage
+
+    def named_storage(location: str) -> StorageItem | None:
+        asked.append(location)
+        return cast("StorageItem | None", answer(location))
+
+    plugin.named_storage = named_storage
+    headers = _rules("fake://fake-data", "fake://fake-data/projects/", "fake://fake-data-2/x", "fake://elsewhere/a")
+    listing = StorageListing.from_dict(h.get("/infra/storage", headers=headers).json())
+    assert [i.name for i in listing.storage] == ["elsewhere", "fake-data", "fake-data-2"]
+    assert asked == ["fake://fake-data-2/x", "fake://elsewhere/a"], "a listed bucket never reaches the hook"
+    # A refused listing holds nothing, so every named location is asked for.
+    asked.clear()
+    plugin.refuse_storage_listing = True
+    assert h.get("/infra/storage", headers=headers).status_code == 200
+    assert asked == ["fake://fake-data", "fake://fake-data/projects/", "fake://fake-data-2/x", "fake://elsewhere/a"]
+
+
+def test_named_storage_follows_a_listing_the_provider_ordered_its_own_way(fake: Any) -> None:
+    plugin, h = fake
+    own_order = [StorageItem(id=name, name=name, url=f"fake://{name}") for name in ("north", "alpha")]
+    plugin.list_storage = lambda **_: StorageListing(
+        storage=list(own_order), capabilities=plugin.storage_capabilities()
+    )
+    listing = StorageListing.from_dict(h.get("/infra/storage", headers=_rules("fake://zebra", "fake://beta")).json())
+    assert [i.name for i in listing.storage] == ["north", "alpha", "beta", "zebra"]
+
+
+def test_a_refused_listing_answers_the_storage_the_connection_names(fake: Any) -> None:
+    plugin, h = fake
+    plugin.refuse_storage_listing = True
+    r = h.get("/infra/storage", headers=_KEYLESS)
+    assert r.status_code == 200, r.text
+    listing = StorageListing.from_dict(r.json())
+    assert [(i.url, i.kind) for i in listing.storage] == [("fake://fake-data", "bucket")]
+    assert listing.capabilities.kind == "bucket" and listing.capabilities.browse
+    # A Connection that names no storage, or only patterns, has nothing to stand in: the refusal is the answer,
+    # and it says why nothing is offered in its place and what would be.
+    for headers in (_rules(), _rules("fake://team-*")):
+        r = h.get("/infra/storage", headers=headers)
+        assert r.status_code == 403 and r.json()["code"] == "permission_denied", r.text
+        assert r.json()["detail"].startswith("The fake account does not let these credentials list its buckets. ")
+        assert "grants no storage by name" in r.json()["detail"]
+        assert "Give the Connection a storage location and verify it" in r.json()["remedy"]
+    unverified = connection_headers(ConnectionBinding("conn-1", "fake", "KEYLESS"))
+    r = h.get("/infra/storage", headers=unverified)
+    assert r.status_code == 403 and "has not been verified" in r.json()["detail"], r.text
+    assert r.json()["remedy"] == "Verify the Connection to list the storage it grants."
+    # The Compute Service's own sign-in has no grant to verify.
+    r = h.get("/infra/storage", headers=connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT")))
+    assert r.status_code == 403 and "has not been verified" not in r.json()["detail"], r.text
+    assert "The Compute Service's own sign-in names no storage" in r.json()["detail"]
+    assert r.json()["remedy"] == "Let that sign-in list storage, or use a Connection that grants storage by name."
+
+
+class _Kinds(InfrastructurePlugin, StorageFacet):
+    """A storage provider whose declared kind and item kinds a test chooses."""
+
+    def __init__(self, kind: str, *item_kinds: str) -> None:
+        self.kind, self.item_kinds = kind, item_kinds
+
+    def get_ui_fragment(self) -> str:
+        return ""
+
+    def capabilities(self) -> CapabilitiesResponse:
+        return CapabilitiesResponse(provider="kinds", display_name="Kinds", ready=True)
+
+    def storage_capabilities(self) -> StorageCapabilities:
+        return StorageCapabilities(kind=self.kind, label="K", creatable=False, transfer=False)  # type: ignore[arg-type]
+
+    def list_storage(self, *, fallback_url: str = "") -> StorageListing:
+        items = [StorageItem(id=f"s{n}", url=f"k://s{n}", kind=kind) for n, kind in enumerate(self.item_kinds)]  # type: ignore[arg-type]
+        return StorageListing(capabilities=self.storage_capabilities(), storage=items)
+
+
+def test_an_item_without_a_kind_takes_the_listing_s(tmp_path: Path) -> None:
+    headers = connection_headers(ConnectionBinding("c", "kinds", "AMBIENT"))
+    with PluginHarness(_Kinds("bucket", "", "volume"), plugin_id="kinds", config_root=tmp_path) as h:
+        items = h.get("/infra/storage", headers=headers).json()["storage"]
+    assert [i["kind"] for i in items] == ["bucket", "volume"]
+
+
+@pytest.mark.parametrize(("kind", "item_kinds"), [("container", ()), ("bucket", ("container",)), ("", ("",))])
+def test_storage_of_a_kind_the_contract_does_not_define_is_refused(
+    kind: str, item_kinds: tuple[str, ...], tmp_path: Path
+) -> None:
+    headers = connection_headers(ConnectionBinding("c", "kinds", "AMBIENT"))
+    with PluginHarness(_Kinds(kind, *item_kinds), plugin_id="kinds", config_root=tmp_path) as h:
+        r = h.get("/infra/storage", headers=headers)
+        assert r.status_code == 502 and "does not define" in r.json()["detail"], r.text
+        declared = h.get("/infra/capabilities")
+    if kind != "bucket":
+        assert declared.status_code == 502 and "storage.kind" in declared.json()["detail"], declared.text
 
 
 # ── Deployments and the launcher's zone ──────────────────────────────────────

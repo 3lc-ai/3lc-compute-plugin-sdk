@@ -752,6 +752,26 @@ def test_a_host_that_offers_no_folders_names_the_setting_that_offers_them(tmp_pa
 
 
 @needs_node
+def test_a_storage_listing_that_failed_is_said_where_nothing_is_offered(tmp_path: Path) -> None:
+    refused = "The sign-in may not list containers. This Connection has not been verified."
+    routes = {
+        "/api/infra/storage": {
+            "storage": [],
+            "providers": [
+                {"plugin_id": "cloud", "connection_id": "c-1", "connection_name": "Team <cloud>", "error": refused},
+                {"plugin_id": "other", "storage_surface": False, "detail": "no storage"},
+            ],
+        }
+    }
+    target = {"target": "local", "label": "shared-host", "browse_roots": []}
+    out = _run(tmp_path, _OPEN, routes=routes, target=target)
+    assert "No folders on shared-host are offered for browsing." in out["panel"]
+    assert "Storage of Team &lt;cloud&gt; could not be listed. " + refused in out["panel"]
+    assert "no storage" not in out["panel"], "a provider without storage is not a failure"
+    assert "could not be listed" not in _run(tmp_path, _OPEN, routes=_NO_STORAGE, target=target)["panel"]
+
+
+@needs_node
 @pytest.mark.parametrize(
     "target",
     [
