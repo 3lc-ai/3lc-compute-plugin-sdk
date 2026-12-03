@@ -8,7 +8,7 @@ import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -445,6 +445,27 @@ def test_the_listing_includes_the_storage_the_connection_names(fake: Any) -> Non
         "fake://elsewhere/projects",
         "fake://elsewhere/data/",
     ]
+
+
+def test_the_provider_is_asked_only_for_named_storage_its_listing_lacks(fake: Any) -> None:
+    plugin, h = fake
+    asked: list[str] = []
+    answer = plugin.named_storage
+
+    def named_storage(location: str) -> StorageItem | None:
+        asked.append(location)
+        return cast("StorageItem | None", answer(location))
+
+    plugin.named_storage = named_storage
+    headers = _rules("fake://fake-data", "fake://fake-data/projects/", "fake://fake-data-2/x", "fake://elsewhere/a")
+    listing = StorageListing.from_dict(h.get("/infra/storage", headers=headers).json())
+    assert [i.name for i in listing.storage] == ["elsewhere", "fake-data", "fake-data-2"]
+    assert asked == ["fake://fake-data-2/x", "fake://elsewhere/a"], "a listed bucket never reaches the hook"
+    # A refused listing holds nothing, so every named location is asked for.
+    asked.clear()
+    plugin.refuse_storage_listing = True
+    assert h.get("/infra/storage", headers=headers).status_code == 200
+    assert asked == ["fake://fake-data", "fake://fake-data/projects/", "fake://fake-data-2/x", "fake://elsewhere/a"]
 
 
 def test_named_storage_follows_a_listing_the_provider_ordered_its_own_way(fake: Any) -> None:

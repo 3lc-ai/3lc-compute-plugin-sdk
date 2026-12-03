@@ -1049,9 +1049,11 @@ kind are refused, and so is a listing with an item of another kind. An item may 
 empty: the route fills in the listing's.
 
 The listing includes the storage a Connection names. For every exact location (one without a `*`)
-in the Connection's installed `permissions.storage`, the route asks `named_storage(location)` for
-the storage that holds it and adds the items `list_storage` did not answer, each once. The
-provider builds that item from the location alone, without a call to the account. When
+in the Connection's installed `permissions.storage` that `list_storage` did not already answer,
+the route asks `named_storage(location)` for the storage that holds it and adds the items, each
+once. The provider builds that item from the location. It may make one best-effort read per item
+for a detail the location does not carry, such as the region, and never fails for it: a refused
+read leaves the detail empty. When
 `list_storage` raises `PermissionDenied` and the Connection names storage, the answer is the named
 storage alone and not an error: a credential scoped to its own storage usually may not enumerate
 the account. A provider that declares `PermissionSchema.storage` implements `named_storage`.

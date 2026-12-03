@@ -183,13 +183,17 @@ class StorageFacet(ABC):
         """
 
     def named_storage(self, location: str) -> StorageItem | None:
-        """The storage that holds ``location``, built from the location alone: no call to the account.
+        """The storage that holds ``location``, built from the location.
 
         The listing route calls this for every exact location (one without a ``*``) in the
-        Connection's installed storage rules and adds the items the listing lacks. A Connection's
-        own storage is therefore offered even when its credential may not enumerate storage, and
-        when the storage lives outside what the listing covers. A provider that declares
-        ``PermissionSchema.storage`` overrides it.
+        Connection's installed storage rules that the provider's own listing does not already
+        hold, and adds the items. A Connection's own storage is therefore offered even when its
+        credential may not enumerate storage, and when the storage lives outside what the listing
+        covers. A provider that declares ``PermissionSchema.storage`` overrides it.
+
+        The item's identity comes from the location and needs no call. An implementation may make
+        one best-effort read per item for a detail the location does not carry (its region, say).
+        It never fails for that: a read that is refused or cannot be made leaves the detail empty.
 
         Args:
             location: A rule's location in the provider's own grammar

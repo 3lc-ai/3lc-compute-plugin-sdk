@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any, TypeVar
 
 from litestar import MediaType, Request, Response
@@ -321,16 +321,21 @@ def _with_kind(item: StorageItem, default: str) -> StorageItem:
     return item
 
 
-def _named_storage(facet: StorageFacet) -> list[StorageItem]:
-    """The storage of every exact location in the Connection's installed storage rules, one item per URL."""
+def _named_storage(facet: StorageFacet, listed: Collection[str]) -> list[StorageItem]:
+    """The storage of each exact location in the Connection's installed storage rules that ``listed`` lacks.
+
+    ``listed`` holds the URLs of the provider's own listing, without a trailing slash. A location at or
+    under one of them is already in the answer, so the provider is not asked for it. One item per URL.
+    """
     binding = current_connection()
     rules = binding.permissions.storage if binding is not None and binding.permissions is not None else []
     named: dict[str, StorageItem] = {}
     for rule in rules:
-        if "*" in rule.location:
+        location = rule.location
+        if "*" in location or any(location.rstrip("/") == url or location.startswith(url + "/") for url in listed):
             continue
-        item = facet.named_storage(rule.location)
-        if item is not None and item.url:
+        item = facet.named_storage(location)
+        if item is not None and item.url and item.url.rstrip("/") not in listed:
             named.setdefault(item.url.rstrip("/"), item)
     return list(named.values())
 
@@ -366,7 +371,8 @@ def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageLi
     """What ``GET /infra/storage`` answers: the provider's listing and the storage the Connection names.
 
     The Connection's installed storage rules name locations it may reach whatever the credential may
-    enumerate. Each exact one's storage (:meth:`StorageFacet.named_storage`) is in the answer once.
+    enumerate. Each exact one's storage is in the answer once: the provider is asked for it
+    (:meth:`StorageFacet.named_storage`) only where its own listing does not already hold it.
     What the route adds is in name order: within a listing the provider gave in name order, and
     after one it ordered another way. A listing the account refuses is not an error when the
     Connection names storage: the named storage is then the whole answer. Every item leaves with a
@@ -377,16 +383,17 @@ def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageLi
             sentence says why nothing stands in for it and the remedy what gives the Connection storage.
         ProviderError: When the listing or an item is of a kind the contract does not define.
     """
-    named = _named_storage(facet)
+    refusal: PermissionDenied | None = None
     try:
         listing = facet.list_storage(fallback_url=fallback_url)
     except PermissionDenied as exc:
-        if not named:
-            raise _nothing_named(exc) from exc
+        refusal = exc
         listing = StorageListing(capabilities=facet.storage_capabilities())
-    listed = {item.url.rstrip("/") for item in listing.storage}
+    named = _named_storage(facet, {item.url.rstrip("/") for item in listing.storage if item.url})
+    if refusal is not None and not named:
+        raise _nothing_named(refusal) from refusal
     in_name_order = listing.storage == sorted(listing.storage, key=_by_name)
-    listing.storage.extend(sorted((item for item in named if item.url.rstrip("/") not in listed), key=_by_name))
+    listing.storage.extend(sorted(named, key=_by_name))
     if in_name_order:
         listing.storage.sort(key=_by_name)
     kind = _defined_kind(listing.capabilities.kind)
