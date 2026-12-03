@@ -987,6 +987,7 @@ class CreateNodeRequest:
             requirement (``3lc-compute==1.3.0``), or ``""``.
         storage_roots: What the node's identity should at least reach. A hint, never a boundary.
         storage_id: Provider storage to attach (a network volume), or ``""``.
+        agent_runtime: Install the sandboxed agent runtime on the selected hardware.
         flavor: Transitional. ``"workspace"`` asks for a deployment; ``""`` for a node.
         workspace: Transitional. The deployment asked for, when ``flavor == "workspace"``.
     """
@@ -1011,6 +1012,8 @@ class CreateNodeRequest:
     workspace: WorkspaceRequest = field(default_factory=WorkspaceRequest)
     # ── end transitional ──
 
+    agent_runtime: bool = False
+
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeRequest:
         """Parse from the JSON body the host sends; keys it does not know are ignored.
@@ -1020,6 +1023,7 @@ class CreateNodeRequest:
         """
         d = _mapping(data)
         return cls(
+            agent_runtime=d.get("agent_runtime") is True,
             node_id=_stripped(d.get("node_id")),
             node_type=_str(d.get("node_type")),
             token=_str(d.get("token")),
@@ -1060,6 +1064,8 @@ class CreateNodeRequest:
             "storage_roots": [root.to_dict() for root in self.storage_roots],
             "storage_id": self.storage_id,
         }
+        if self.agent_runtime:
+            d["agent_runtime"] = True
         # ── transitional ──
         if self.flavor == "workspace":
             d["flavor"] = self.flavor
@@ -1191,6 +1197,8 @@ class NodeStateResponse:
     bootstrap_stage: str = ""
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
+    agent_tls_certificate: str = ""  # Base64 DER, attested by the infrastructure provider.
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NodeStateResponse:
         """Parse a provider's answer; an unknown state reads as ``unknown``."""
@@ -1201,6 +1209,7 @@ class NodeStateResponse:
             bootstrap_detail=_str(data.get("bootstrap_detail")),
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
             bootstrap_stage=_str(data.get("bootstrap_stage")),
+            agent_tls_certificate=_str(data.get("agent_tls_certificate")),
             diagnostics=_dict_list(data.get("diagnostics")),
         )
 
@@ -1213,6 +1222,8 @@ class NodeStateResponse:
             d["bootstrap_history"] = list(self.bootstrap_history)
         if self.bootstrap_detail:
             d["bootstrap_detail"] = self.bootstrap_detail
+        if self.agent_tls_certificate:
+            d["agent_tls_certificate"] = self.agent_tls_certificate
         if self.bootstrap_stage:
             d["bootstrap_stage"] = self.bootstrap_stage
         if self.diagnostics:

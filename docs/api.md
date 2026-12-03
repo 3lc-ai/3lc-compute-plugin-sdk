@@ -190,3 +190,5 @@ retention. Recoverability therefore lasts only while the worker's state storage 
 
 The host serves this assembled asset; plugins never bundle their own copy.
 See [browser runtime](browser-runtime.md) for protocol and release requirements.
+
+A plugin that submits concurrent model calls can include `model_concurrency` (1–1000) in its prepared job parameters. Use the saved plugin setting for both UI and MCP submissions. In async job code, use `await ctx.request_host_async(operation, payload, timeout)` to keep each pending reply off the thread pool.

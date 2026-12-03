@@ -60,3 +60,5 @@ Describe changed behavior, affected runtime/dependency versions, compatibility
 aliases retained, test results and remaining rollout gates. Keep artifact publication,
 fleet migration and real overnight soak distinct from completed local validation.
 Do not claim the isolation track is closed while those gates remain.
+
+A plugin that submits concurrent model calls can include `model_concurrency` (1–1000) in its prepared job parameters. Use the saved plugin setting for both UI and MCP submissions. In async job code, use `await ctx.request_host_async(operation, payload, timeout)` to keep each pending reply off the thread pool.

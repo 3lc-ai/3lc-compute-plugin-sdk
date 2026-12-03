@@ -85,6 +85,15 @@ def _paths(plugin: InfrastructurePlugin) -> set[tuple[str, str]]:
 # ── Wire types ───────────────────────────────────────────────────────────────
 
 
+def test_agent_runtime_is_explicit_and_independent_of_hardware() -> None:
+    basic = CreateNodeRequest(node_id="n", node_type="large", token="test").to_dict()
+    assert "agent_runtime" not in basic
+    assert not CreateNodeRequest.from_dict({**basic, "agent_runtime": "false"}).agent_runtime
+    for kind in ("cpu", "gpu"):
+        wire = {**basic, "kind": kind, "agent_runtime": True}
+        assert CreateNodeRequest.from_dict(wire).to_dict() == wire
+
+
 def test_a_peers_shape_never_raises_and_unknown_keys_are_dropped() -> None:
     caps = CapabilitiesResponse.from_dict({
         "provider": 7,

@@ -76,7 +76,7 @@ def test_every_wire_type_has_a_fixture_that_carries_each_of_its_fields(name: str
 #: Fields a fixture may leave out because the key is omitted when unset and the fake has nothing to say.
 _MAY_BE_ABSENT: dict[str, set[str]] = {
     "CreateNodeResponse": {"token", "detail"},
-    "NodeStateResponse": {"detail", "bootstrap_stage", "diagnostics"},
+    "NodeStateResponse": {"detail", "bootstrap_stage", "diagnostics", "agent_tls_certificate"},
     "ObjectListing": {"next_token"},
     "PresignResponse": {"cors"},
     "Region": {"location"},
@@ -154,3 +154,10 @@ def test_the_declared_capabilities_are_valid_and_say_what_their_provider_is(stem
         assert caps.account is None and kinds == [] and not caps.requires_connection
         assert caps.nodes is not None and caps.nodes.type_connections
         assert caps.operations == ["node.create", "node.state", "node.delete", "node.check"]
+
+
+def test_node_diagnostics_optional_public_tls_certificate_roundtrip():
+    original = {"state": "running"}
+    assert infra.NodeStateResponse.from_dict(original).to_dict() == original
+    enrolled = {**original, "agent_tls_certificate": "YWJj"}
+    assert infra.NodeStateResponse.from_dict(enrolled).to_dict() == enrolled

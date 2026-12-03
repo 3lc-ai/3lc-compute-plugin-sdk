@@ -167,6 +167,7 @@ def build_plugin_app(
         *_generic_handlers(plugin, isolated_jobs=isolated_jobs),
         *(extra_handlers or []),
     ]
+    from tlc_plugin_sdk.caller import caller_middleware
     from tlc_plugin_sdk.connections import connection_middleware, credential_middleware
 
     # Outermost first: an unauthenticated request is refused before any Connection is resolved
@@ -175,6 +176,7 @@ def build_plugin_app(
         *([_bearer_guard(token)] if token else []),
         connection_middleware,
         credential_middleware,
+        caller_middleware,
     ]
     # No generated OpenAPI/Swagger routes: a worker is an internal endpoint, and on a node the
     # schema would describe the job channel to anyone who reached the port.

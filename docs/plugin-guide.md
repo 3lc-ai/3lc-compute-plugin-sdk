@@ -95,7 +95,9 @@ tlc_plugin_my_plugin/          # the default shape: a standalone venv-isolated p
 └── ...            # All plugin code lives here
 ```
 
-### 2. Write the manifest
+#For MCP access, [expose the same typed operations used by your UI](mcp.md). The manifest points to one generated tool document.
+
+## 2. Write the manifest
 
 All metadata lives in a manifest — a standalone `plugin.toml` next to `__init__.py`. The host
 reads this **without importing** the plugin, builds a "card" from it, and uses it as the single
