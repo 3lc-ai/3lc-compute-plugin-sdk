@@ -1228,9 +1228,10 @@ class NodeStateResponse:
     milestones seen so far, the current one in a sentence, and whether startup failed —
     ``None`` when the provider cannot tell (a console it could not read).
 
-    ``restartable`` says, for a node that reads ``exited``, whether it can come back as a node: ``True`` where
-    starting what is left of it starts its agent again (a stopped container whose start command runs again),
-    ``False`` where it does not (a machine whose boot script ran once). A host deletes an ``exited`` node it
+    ``restartable`` says, for a node that reads ``exited``, whether it will come back as a node: ``True`` where
+    something starts what is left of it again and that brings its agent back (a platform that restarts a
+    stopped container by itself), ``False`` where nothing will. No host starts an exited node, so one that
+    could be started but that nothing starts is ``False``. A host deletes an ``exited`` node it
     cannot reach at once only on ``False``; ``None``, a provider that does not say, is kept as a node that
     may come back.
     """

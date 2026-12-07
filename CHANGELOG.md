@@ -47,8 +47,9 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   (`node_boot.BOOT_DEADLINE_S`) after boot. The script sets `TLC_NODE_TERMINATE_CMD` itself and
   leaves out an `env` entry of that name. An agent that dies later, or a rebooted machine, has
   nothing that ends it.
-- `NodeStateResponse.restartable`: for a node that reads `exited`, whether starting it again brings
-  its agent back. A host deletes an unreachable `exited` node only on `False`, and keeps one on
+- `NodeStateResponse.restartable`: for a node that reads `exited`, whether something will start it
+  again and bring its agent back (no host starts an exited node, so a node only a person could start
+  is `False`). A host deletes an unreachable `exited` node only on `False`, and keeps one on
   `None`. Conformance refuses `restartable` on a node that is not `exited`.
 - `testing.assert_node_script(script, ends_itself=True)` checks a node script ends its node, and
   `check_provider(create_nodes=True, unattended_s=N)` waits up to `N` seconds for a node nothing

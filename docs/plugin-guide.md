@@ -1379,7 +1379,8 @@ Catalog rows are drawn with `TlcCatalog` (see *Listing what a provider offers* b
    one run with `unattended_s` against a real account. The script covers the idle TTL, a failed boot
    and a boot that brings no agent up within 30 minutes. It does not cover an agent that dies later or
    a machine that is rebooted: nothing on such a machine ends it. A node your provider reports as
-   `exited` says in `restartable` whether starting it again brings its agent back.
+   `exited` says in `restartable` whether something will start it again and bring its agent back; no host
+   starts an exited node, so a node only a person could start again is `false`.
 
 ## Long-Running Jobs (`run_job(ctx)`)
 
