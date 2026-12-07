@@ -15,6 +15,7 @@
         "required": true,
         "secret": true,
         "help": "Any value works; the provider is in memory.",
+        "href": "",
         "example": "fake-…",
         "pattern": "",
         "max_length": 256,
@@ -33,6 +34,7 @@
           "required": true,
           "secret": false,
           "help": "The twelve digits of the fake account.",
+          "href": "",
           "example": "000000000000",
           "pattern": "^\\d{12}$",
           "max_length": 12,
@@ -48,6 +50,7 @@
           "required": false,
           "secret": false,
           "help": "",
+          "href": "",
           "example": "",
           "pattern": "",
           "max_length": 256,
@@ -87,6 +90,7 @@
             "required": true,
             "secret": false,
             "help": "",
+            "href": "",
             "example": "3lc-fake",
             "pattern": "",
             "max_length": 64,
@@ -95,6 +99,7 @@
           }
         ],
         "grants": true,
+        "asks_locations": false,
         "identity_token": {
           "audience": "api://fake-token-exchange"
         },
@@ -106,6 +111,7 @@
             "required": true,
             "secret": false,
             "help": "",
+            "href": "",
             "example": "00000000-0000",
             "pattern": "",
             "max_length": 64,
@@ -127,6 +133,7 @@
         "preferred": false,
         "fields": [],
         "grants": false,
+        "asks_locations": false,
         "paste_back": []
       },
       {
@@ -148,6 +155,7 @@
             "required": true,
             "secret": true,
             "help": "",
+            "href": "",
             "example": "fake-…",
             "pattern": "",
             "max_length": 256,
@@ -156,11 +164,13 @@
           }
         ],
         "grants": false,
+        "asks_locations": false,
         "paste_back": []
       }
     ],
     "host": {
       "display": "Fake host",
+      "principal": "",
       "matches": {
         "setup_identity": "fake-host-principal"
       },
@@ -210,6 +220,7 @@
         "fake-cpu"
       ],
       "type_label": "Fake machine",
+      "location_label": "Location",
       "pricing": [
         "on_demand",
         "spot"
@@ -261,8 +272,7 @@
       "deployment.list",
       "deployment.sweep",
       "storage",
-      "dns",
-      "workspace.create"
+      "dns"
     ]
   }
 }

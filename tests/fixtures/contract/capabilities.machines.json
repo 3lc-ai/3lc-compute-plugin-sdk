@@ -25,6 +25,7 @@
         "lab-gpu-2"
       ],
       "type_label": "Machine",
+      "location_label": "Location",
       "pricing": [
         "on_demand"
       ],

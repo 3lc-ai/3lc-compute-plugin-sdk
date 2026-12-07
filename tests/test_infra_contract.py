@@ -21,7 +21,6 @@ from tlc_plugin_sdk.infrastructure import (
     DEPLOYMENT_NODES_OPTION,
     NODE_OPERATIONS,
     OPERATIONS,
-    TRANSITIONAL_OPERATIONS,
     AccessMethod,
     AccountSchema,
     Address,
@@ -169,7 +168,7 @@ def test_a_create_request_carries_kind_location_and_storage_roots() -> None:
         "spot",
         "svc-1",
     )
-    assert req.idle_ttl_s == 1800.0 and req.flavor == ""
+    assert req.idle_ttl_s == 1800.0
     assert [(r.url, r.access, r.role) for r in req.storage_roots] == [("s3://b/p", "read", "scan")]
     wire = req.to_dict()
     assert "flavor" not in wire and "workspace" not in wire and "gpu_type" not in wire
@@ -327,9 +326,8 @@ def test_a_node_provider_serves_its_three_routes_and_lists_only_what_it_wrote() 
 def test_every_operation_has_a_route_builder_and_the_fake_provides_them_all() -> None:
     assert set(OPERATION_HANDLERS) == set(OPERATIONS)
     fake = FakeProvider()
-    assert provided_operations(fake) == [*OPERATIONS, "workspace.create"]
+    assert provided_operations(fake) == list(OPERATIONS)
     assert fake.operations() == provided_operations(fake)
-    assert set(TRANSITIONAL_OPERATIONS).isdisjoint(OPERATIONS)
     for group in (NodeProvider, DeploymentProvider, StorageFacet, CatalogFacet, DnsFacet):
         assert isinstance(fake, group)
     paths = _paths(fake)
@@ -1163,3 +1161,35 @@ def test_a_storage_schema_declares_every_scheme_it_serves_as_scheme_names() -> N
     assert problems("s3", ["s3", "abfs://"]) == [
         "permissions.storage: scheme 'abfs://' is not a URL scheme name (lower case, without ://)"
     ]
+
+
+def test_provider_view_fields_preserve_explicit_declarations() -> None:
+    from tlc_plugin_sdk.infrastructure import AccessMethod, FormField, HostIdentity, NodeCapabilities, SettingsField
+
+    prompt = FormField.from_settings(
+        SettingsField(key="credential", label="Credential", href="https://example.test/help")
+    )
+    assert FormField.from_dict(prompt.to_dict()).href == "https://example.test/help"
+    method = AccessMethod(kind="KEYLESS", label="Grant", asks_locations=True)
+    assert AccessMethod.from_dict(method.to_dict()).asks_locations is True
+    assert AccessMethod.from_dict({"kind": "AMBIENT", "label": "Ambient"}).asks_locations is False
+    host = HostIdentity(display="Account", principal="host-principal", matches={"scope": "other"})
+    assert HostIdentity.from_dict(host.to_dict()).principal == "host-principal"
+    nodes = NodeCapabilities(type_label="Machine", location_label="Datacenter")
+    assert NodeCapabilities.from_dict(nodes.to_dict()).location_label == "Datacenter"
+
+
+def test_node_route_rejects_deployment_body_before_provider_call(tmp_path: Path) -> None:
+    with PluginHarness(FakeProvider(), plugin_id="fake", config_root=tmp_path) as fake:
+        response = fake.post(
+            "/infra/nodes",
+            json_body={
+                "node_id": "x",
+                "node_type": "cpu",
+                "token": "secret-node-token",
+                "workspace": {"bootstrap_token": "secret-bootstrap-token"},
+            },
+        )
+    assert response.status_code == 400
+    assert "secret-bootstrap-token" not in response.text
+    assert "secret-node-token" not in response.text

@@ -21,6 +21,7 @@
         "required": true,
         "secret": false,
         "help": "",
+        "href": "",
         "example": "3lc-fake",
         "pattern": "",
         "max_length": 64,
@@ -29,6 +30,7 @@
       }
     ],
     "grants": true,
+    "asks_locations": false,
     "identity_token": {
       "audience": "api://fake-token-exchange"
     },
@@ -40,6 +42,7 @@
         "required": true,
         "secret": false,
         "help": "",
+        "href": "",
         "example": "00000000-0000",
         "pattern": "",
         "max_length": 64,

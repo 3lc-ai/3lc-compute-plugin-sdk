@@ -144,10 +144,7 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
 - The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
   specification in `docs/provider-contract.md`. A provider reports no project root: the host
   carries it in the job.
-- Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
-  "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
-  operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
-  (`tlc_plugin_sdk.infrastructure.transitional`).
+
 
 ### Removed
 

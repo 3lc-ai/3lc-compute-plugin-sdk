@@ -115,7 +115,7 @@ def test_a_machine_exports_the_environment_and_authenticates_indexes_by_name() -
     assert f"export TLC_NODE_TOKEN={_TOKEN}\n" in script
     assert "export AZURE_CLIENT_ID=cid\n" in script
     assert "export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'\"'\"'s $ecret'\n" in script
-    assert "TLC_NODE_CORE_SPEC" not in script.split('stage="installing uv"')[0]
+    assert "export TLC_NODE_CORE_SPEC=" not in script.split('stage="installing uv"')[0]
     assert 'export UV_INDEX_STAGING_PASSWORD="$TLC_NODE_PIP_INDEX_STAGING_PASSWORD"\n' in script
     assert (
         'uv pip install --python "/opt/3lc-agent/bin/python" --index-strategy unsafe-first-match '
@@ -179,17 +179,6 @@ def test_an_agent_wheel_replaces_the_requirement_and_another_wheel_does_not() ->
         _render(wheel_urls=["s3://b/3lc_compute-1.3-py3-none-any.whl"], download_command="true")
 
 
-def test_extra_specs_go_into_the_agents_install_from_the_same_indexes() -> None:
-    script = _render(extra_specs=["azure-identity>=1.15", "azure-mgmt-compute"])
-    assert (
-        "--index staging=https://staging.example.test/simple 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4 "
-        "'azure-identity>=1.15' azure-mgmt-compute\n"
-    ) in script
-    agent = pin_wheel("s3://b/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
-    with_wheel = _render(wheel_urls=[agent], download_command="true", extra_specs=["azure-mgmt-compute"])
-    assert '"${INSTALL[@]}" 3lc==3.6.0.dev4 azure-mgmt-compute\n' in with_wheel
-
-
 @pytest.mark.parametrize(
     "spec", ["--index-url=https://evil.example.test/simple", "-e .", "pkg; rm -rf /", "http://x/a.whl"]
 )
@@ -198,8 +187,6 @@ def test_a_spec_that_is_not_a_requirement_is_refused(spec: str) -> None:
         _render(_request(compute_spec=spec))
     with pytest.raises(InvalidBootInput, match="not a package requirement"):
         _render(_request(compute_spec=""), default_compute_spec=spec)
-    with pytest.raises(InvalidBootInput, match="not a package requirement"):
-        _render(extra_specs=[spec])
     assert "https://x.example.test/3lc_compute-1.3-py3-none-any.whl" in _render(
         _request(compute_spec="https://x.example.test/3lc_compute-1.3-py3-none-any.whl")
     )
@@ -311,7 +298,13 @@ def test_the_agent_environment_drops_directives_and_named_variables() -> None:
         env={"A": "2"},
         drop_env=["SECRET_X"],
     )
-    assert env == {"A": "2", "TLC_NODE_TOKEN": _TOKEN, "TLC_NODE_IDLE_TTL_S": "1800"}
+    assert env == {
+        "A": "2",
+        "TLC_NODE_TOKEN": _TOKEN,
+        "TLC_NODE_IDLE_TTL_S": "1800",
+        "TLC_NODE_WORKER_ENV_NAMES": "[]",
+        "TLC_NODE_COPY_ENV_NAMES": "[]",
+    }
     assert node_environment(_request(idle_ttl_s=90.7))["TLC_NODE_IDLE_TTL_S"] == "90"
 
 

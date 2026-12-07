@@ -31,12 +31,15 @@ boot_exit() {
 trap boot_exit EXIT
 report "$stage"
 (umask 077 && mkdir -p "/opt/3lc-node")
+unset TLC_API_KEY TLC_BOOTSTRAP_TOKEN TLC_COMPUTE_TOKEN TLC_CONFIG_API_KEY TLC_NODE_AGENT_WHEEL_URLS TLC_NODE_COPY_ENV_NAMES TLC_NODE_CORE_SPEC TLC_NODE_TERMINATE_CMD TLC_NODE_WORKER_ENV_NAMES
+export TLC_NODE_COPY_ENV_NAMES='[]'
 export TLC_NODE_IDLE_TTL_S=1800
 export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'"'"'s $ecret'
 export TLC_NODE_PIP_INDEX_STAGING_URL=https://staging.example.test/simple
 export TLC_NODE_PIP_INDEX_STAGING_USERNAME=reader
 export TLC_NODE_PIP_INDEX_URLS=https://staging.example.test/simple
 export TLC_NODE_TOKEN=tlc_node_tttttttttttttttttttttttttttttttt
+export TLC_NODE_WORKER_ENV_NAMES='[]'
 export TLC_RUNTIME_CONFIG=prod
 mkdir -p "/opt/3lc-node"
 install -m 700 /dev/null "/opt/3lc-node/terminate-self.sh"

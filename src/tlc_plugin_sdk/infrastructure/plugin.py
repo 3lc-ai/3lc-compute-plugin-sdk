@@ -28,12 +28,6 @@ from typing import TYPE_CHECKING, Any, get_args
 from tlc_plugin_sdk.contract import HubPlugin
 from tlc_plugin_sdk.infrastructure.errors import NotSupported, scrub
 from tlc_plugin_sdk.infrastructure.facets import CatalogFacet, DeploymentProvider, DnsFacet, NodeProvider, StorageFacet
-from tlc_plugin_sdk.infrastructure.transitional import (
-    OPERATION_WORKSPACE_CREATE,
-    OPERATION_WORKSPACE_NAME_CHECK,
-    OPERATION_WORKSPACE_SWEEP,
-    WorkspaceFacet,
-)
 from tlc_plugin_sdk.infrastructure.types import (
     CONNECTION_OPERATIONS,
     CONTRACT_GENERATION,
@@ -336,7 +330,7 @@ def provided_operations(plugin: InfrastructurePlugin) -> list[str]:
         plugin: The plugin.
 
     Returns:
-        The operation ids, the transitional ones last.
+        The operation ids implemented by the provider.
     """
     provided = {
         operation
@@ -344,13 +338,6 @@ def provided_operations(plugin: InfrastructurePlugin) -> list[str]:
         if isinstance(plugin, group) and (not method or _overrides(plugin, group, method))
     }
     listed = [operation for operation in OPERATIONS if operation in provided]
-    # ── transitional ──
-    if isinstance(plugin, WorkspaceFacet):
-        if isinstance(plugin, NodeProvider):
-            listed.append(OPERATION_WORKSPACE_CREATE)
-        private = set(plugin.private_operations)
-        listed += [op for op in (OPERATION_WORKSPACE_NAME_CHECK, OPERATION_WORKSPACE_SWEEP) if op in private]
-    # ── end transitional ──
     return listed
 
 

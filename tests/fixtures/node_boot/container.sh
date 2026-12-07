@@ -24,6 +24,9 @@ boot_exit() {
 trap boot_exit EXIT
 report "$stage"
 (umask 077 && mkdir -p "/opt/3lc-node")
+unset TLC_API_KEY TLC_BOOTSTRAP_TOKEN TLC_COMPUTE_TOKEN TLC_CONFIG_API_KEY TLC_NODE_AGENT_WHEEL_URLS TLC_NODE_COPY_ENV_NAMES TLC_NODE_CORE_SPEC TLC_NODE_WORKER_ENV_NAMES
+export TLC_NODE_WORKER_ENV_NAMES='[]'
+export TLC_NODE_COPY_ENV_NAMES='[]'
 stage="installing uv"
 report "$stage"
 if [ "$("/opt/3lc-node/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then

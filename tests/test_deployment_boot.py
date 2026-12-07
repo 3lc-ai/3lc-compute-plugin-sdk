@@ -367,6 +367,7 @@ def test_provider_snippets_run_before_the_install_and_after_the_services() -> No
 def test_wheels_are_downloaded_with_the_providers_command_and_fall_back_to_the_spec() -> None:
     script = _render(
         _request(compute_spec="3lc-compute>=1.2"),
+        wheel_fallback=True,
         wheel_urls=[pin_wheel("s3://bucket/a b.whl", "a" * 64), pin_wheel("s3://bucket/c.whl", "B" * 64)],
         download_command='aws s3 cp "$1" "$2"',
     )
@@ -585,3 +586,13 @@ def test_the_object_service_is_bound_to_the_schemes_the_provider_declares() -> N
         assert_deployment_script(_render(storage=two), storage=_schema("abfss"))
     with pytest.raises(AssertionError, match="sets no TLC_SERVICE_ALLOWED_URLS"):
         assert_deployment_script(_render(confine_object_service=False), storage=one)
+
+
+def test_host_wheel_directive_is_private_and_never_falls_back() -> None:
+    wheel = pin_wheel("https://example.test/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    script = _render(_request(env={"TLC_NODE_AGENT_WHEEL_URLS": wheel}), download_command="false", wheel_fallback=True)
+    assert "a download failed after three tries" in script
+    assert "service wheels unavailable: installing from the index" not in script
+    assert "TLC_NODE_AGENT_WHEEL_URLS" not in _env_file(script)
+    with pytest.raises(InvalidBootInput, match="over the"):
+        _render(max_bytes=1)

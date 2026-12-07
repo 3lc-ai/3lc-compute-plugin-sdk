@@ -38,14 +38,13 @@ what emits the golden fixtures of the wire types.
 from __future__ import annotations
 
 import argparse
-import functools
 import io
 import json
 import re
 import sys
 import tempfile
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,7 +80,6 @@ from tlc_plugin_sdk.connections import (
 from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, Conflict, InvalidRequest, NotFound, PermissionDenied
 from tlc_plugin_sdk.infrastructure.facets import CatalogFacet, DeploymentProvider, DnsFacet, NodeProvider, StorageFacet
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin, capabilities_problems, provided_operations
-from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet, WorkspaceInstance, WorkspaceListing
 from tlc_plugin_sdk.infrastructure.types import (
     CONTRACT_GENERATION,
     STORAGE_KINDS,
@@ -195,7 +193,6 @@ GROUPS: tuple[str, ...] = (
     "catalog",
     "deployments",
     "dns",
-    "workspaces",
     "routes",
 )
 
@@ -295,6 +292,7 @@ class Check:
     name: str
     ok: bool
     detail: str = ""
+    skipped: bool = False
 
 
 @dataclass
@@ -317,10 +315,11 @@ class ConformanceReport:
         """One line per check, for the CLI and assertion messages."""
         lines = [f"operations: {', '.join(self.operations) or 'none'}"]
         for c in self.checks:
-            mark = "ok  " if c.ok else "FAIL"
+            mark = "skip" if c.skipped else "ok  " if c.ok else "FAIL"
             lines.append(f"{mark} {c.name}" + (f" — {c.detail}" if c.detail else ""))
         failed = len(self.failures())
-        lines.append(f"{len(self.checks) - failed} passed, {failed} failed")
+        skipped = sum(c.skipped for c in self.checks)
+        lines.append(f"{len(self.checks) - failed - skipped} passed, {failed} failed, {skipped} skipped")
         return "\n".join(lines)
 
 
@@ -344,6 +343,7 @@ class _Run:
         dns_zone: DnsZone | None,
         live_storage: bool,
         unattended_s: float = 0.0,
+        node_storage_probe: Callable[[CreateNodeResponse], bool] | None = None,
     ) -> None:
         self.plugin = plugin
         self.h = harness
@@ -354,6 +354,7 @@ class _Run:
         self.node_type = node_type
         self.create_nodes = create_nodes
         self.unattended_s = unattended_s
+        self.node_storage_probe = node_storage_probe
         self.create_deployments = create_deployments
         self.dns_zone = dns_zone
         self.live_storage = live_storage
@@ -650,7 +651,18 @@ class _Run:
             owner="conformance",
             host_id="conformance",
         ).to_dict()
-        r = self.call("POST", "/infra/nodes", json_body=body)
+        from tlc_plugin_sdk.infrastructure.node_boot import rendered_boots
+
+        with rendered_boots() as boots:
+            r = self.call("POST", "/infra/nodes", json_body=body)
+        self.check("lifecycle: node creation renders the shared boot script", bool(boots))
+        for boot in boots:
+            try:
+                assert_node_script(boot.script, ends_itself=boot.ends_itself)
+            except AssertionError as exc:
+                self.check("lifecycle: node boot script conforms", False, str(exc))
+            else:
+                self.check("lifecycle: node boot script conforms", True)
         created = CreateNodeResponse.from_dict(self.body(r))
         if not self.check("lifecycle: POST /infra/nodes answers 201", r.status_code == 201, self.status_detail(r)):
             return
@@ -663,6 +675,29 @@ class _Run:
             created.storage_access,
         )
         pid = created.provider_id
+        if self.node_storage_probe is None:
+            self.checks.append(
+                Check(
+                    name="lifecycle: node storage access behavior",
+                    ok=True,
+                    skipped=True,
+                    detail=(
+                        "Unverified: supply node_storage_probe under each Connection mode; "
+                        "declarations alone prove no access."
+                    ),
+                )
+            )
+        else:
+            try:
+                accessible = self.node_storage_probe(created)
+            except Exception:
+                # Probe errors must not bypass the node's deletion or disclose cloud credentials.
+                accessible = False
+            self.check(
+                "lifecycle: node storage access behavior matches its answer",
+                accessible is True,
+                "The provider's storage probe failed; validate allowed and denied locations under the node identity.",
+            )
         r = self.call("POST", "/infra/nodes", json_body=body)
         again = CreateNodeResponse.from_dict(self.body(r))
         self.check(
@@ -679,7 +714,7 @@ class _Run:
         said = self.body(r).get("restartable")
         self.check(
             "lifecycle: a node's state says restartable only as true or false, and only when it reads exited",
-            said is None or (isinstance(said, bool) and self.body(r).get("state") == "exited"),
+            (isinstance(said, bool) if self.body(r).get("state") == "exited" else said is None),
             f"state {self.body(r).get('state')!r}, restartable {said!r}",
         )
         r = self.call("GET", f"/infra/nodes/{pid}?diagnostics=true")
@@ -1246,20 +1281,6 @@ class _Run:
             f"first {self.status_detail(r1)}; second {self.status_detail(r2)}",
         )
 
-    # ── transitional ──
-
-    def workspaces(self) -> None:
-        if not isinstance(self.plugin, WorkspaceFacet):
-            return
-        r = self.call("GET", "/infra/workspaces?owner=conformance")
-        ok = r.status_code == 200 and isinstance(self.body(r).get("workspaces"), list)
-        if ok:
-            listing = WorkspaceListing.from_dict(self.body(r))
-            ok = WorkspaceListing.from_dict(listing.to_dict()) == listing
-        self.check("workspaces: GET /infra/workspaces round-trips WorkspaceListing", ok, self.status_detail(r))
-
-    # ── end transitional ──
-
 
 def _route_checks(plugin: InfrastructurePlugin) -> tuple[list[Check], bool]:
     """The routes group, from the handler list alone; also whether a duplicate would stop the app from building."""
@@ -1319,6 +1340,7 @@ def check_provider(
     skip: Iterable[str] = (),
     headers: dict[str, str] | None = None,
     unattended_s: float = 0.0,
+    node_storage_probe: Callable[[CreateNodeResponse], bool] | None = None,
 ) -> ConformanceReport:
     """Drive ``plugin`` through its routes and report every check.
 
@@ -1338,6 +1360,10 @@ def check_provider(
         headers: The Connection headers to send on every call that acts on an account
             (:func:`connection_headers`). Default: an ``AMBIENT`` binding for the provider, and
             none for a provider whose capabilities declare no account.
+        node_storage_probe: Provider test adapter that verifies a created node's declared storage access,
+            including denied locations. Run with each supported Connection mode via ``headers``. A fake
+            adapter proves configuration only; real authorization needs a probe executed as the node.
+            Omitted, the report marks storage behavior unverified. Exceptions fail the check and cleanup continues.
         unattended_s: With ``create_nodes``, above zero: create a node with an idle TTL of
             :data:`UNATTENDED_IDLE_TTL_S`, never talk to its agent, and wait this long for it to read
             ``exited``, ``terminated`` or ``gone``. Leave room for the boot before the TTL starts to count.
@@ -1368,6 +1394,7 @@ def check_provider(
                 dns_zone=dns_zone,
                 live_storage=live_storage,
                 unattended_s=unattended_s,
+                node_storage_probe=node_storage_probe,
             )
             loaded = run.load_capabilities()
             if "shape" not in skipped:
@@ -1382,7 +1409,6 @@ def check_provider(
                     ("catalog", run.catalog),
                     ("deployments", run.deployments),
                     ("dns", run.dns),
-                    ("workspaces", run.workspaces),
                     ("errors", run.errors),
                 )
                 from tlc_plugin_sdk.infrastructure.deployment_boot import rendered_scripts
@@ -1587,10 +1613,6 @@ def _canonical(permissions: ConnectionPermissions) -> ConnectionPermissions:
 class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, StorageFacet, CatalogFacet, DnsFacet):
     """Every operation of the contract, in memory: the SDK's reference provider.
 
-    ``FakeProvider()`` also serves the transitional deployment surface (it is a ``WorkspaceFacet``
-    and lists ``workspace.create``); ``FakeProvider(transitional=False)`` presents only the
-    generation 2 deployment operations, the shape a host's launcher drives through the typed path.
-
     Nodes and deployments live in dicts keyed by provider id and are idempotent on the host's id;
     storage is one ``{key: bytes}`` per bucket under ``fake://<bucket>/``; transfers and bundles
     run the SDK engines over that dict; the DNS zone is a dict per zone id with the atomic-change
@@ -1615,15 +1637,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
 
     settings = PluginSettings(FakeSettings, "fake")
 
-    def __new__(cls, *, transitional: bool = True) -> FakeProvider:
-        # ── transitional ──
-        if transitional and not issubclass(cls, WorkspaceFacet):
-            return super().__new__(_with_workspaces(cls))
-        # ── end transitional ──
-        return super().__new__(cls)
-
-    def __init__(self, *, transitional: bool = True) -> None:
-        del transitional  # chosen in __new__
+    def __init__(self) -> None:
         self.nodes: dict[str, dict[str, Any]] = {}
         self.deployments: dict[str, dict[str, Any]] = {}
         self.zones: dict[str, dict[tuple[str, str], DnsRecord]] = {}
@@ -1929,12 +1943,14 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         if existing is not None and existing["state"] != "terminated":
             response: CreateNodeResponse = existing["response"]
             return response
+        from tlc_plugin_sdk.infrastructure.node_boot import MACHINE, render_node_script
+
+        render_node_script(request, layout=MACHINE, default_compute_spec="3lc-compute")
         acting = self._acting()
         access = {"KEYLESS": "identity", "AMBIENT": "ambient"}.get(acting["connection_kind"], "none")
         node: dict[str, Any] = {
             "state": "running",
             "kind": request.kind,
-            "flavor": request.flavor,
             "owner": request.owner,
             "host_id": request.host_id,
             "type": request.node_type,
@@ -1946,20 +1962,6 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             "ends_at": time.monotonic() + request.idle_ttl_s if request.idle_ttl_s > 0 else None,
             **acting,
         }
-        # ── transitional ──
-        if request.flavor == "workspace":
-            node["tags"]["3lc"] = "deployment"
-            node["services"] = {
-                "object_service_url": f"http://{provider_id}:5015",
-                "compute_service_url": f"http://{provider_id}:5020",
-            }
-            node["response"] = CreateNodeResponse(
-                provider_id=provider_id, services=node["services"], hourly_rate=0.1, location=location
-            )
-            self.nodes[provider_id] = node
-            workspace_response: CreateNodeResponse = node["response"]
-            return workspace_response
-        # ── end transitional ──
         binding = current_connection()
         identity = (
             (binding.access.get("node_identity", "") if binding is not None else "") if access == "identity" else ""
@@ -2513,32 +2515,6 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
                 name=name, type=record.type, values=list(record.values), ttl=record.ttl
             )
 
-
-# ── transitional ──
-class _Workspaces(WorkspaceFacet):
-    """The transitional deployment surface a ``FakeProvider`` serves unless built with ``transitional=False``."""
-
-    nodes: dict[str, dict[str, Any]]
-
-    def list_workspaces(self, *, owner: str = "") -> WorkspaceListing:
-        return WorkspaceListing(
-            workspaces=[
-                WorkspaceInstance(
-                    provider_id=pid, name=pid, owner=n["owner"], instance_type=n["type"], state=n["state"]
-                )
-                for pid, n in self.nodes.items()
-                if n["flavor"] == "workspace" and (not owner or n["owner"] == owner)
-            ]
-        )
-
-
-@functools.cache
-def _with_workspaces(cls: type[FakeProvider]) -> type[FakeProvider]:
-    """``cls`` that also serves the transitional surface, under the same name."""
-    return type(cls.__name__, (cls, _Workspaces), {"__module__": cls.__module__, "__qualname__": cls.__qualname__})
-
-
-# ── end transitional ──
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 

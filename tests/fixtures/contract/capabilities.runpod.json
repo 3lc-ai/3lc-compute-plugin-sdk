@@ -35,6 +35,7 @@
             "required": true,
             "secret": true,
             "help": "RunPod console, Settings, API keys.",
+            "href": "",
             "example": "rpa_…",
             "pattern": "",
             "max_length": 256,
@@ -48,6 +49,7 @@
             "required": false,
             "secret": true,
             "help": "Only for browsing and filling network volumes.",
+            "href": "",
             "example": "",
             "pattern": "",
             "max_length": 256,
@@ -61,6 +63,7 @@
             "required": false,
             "secret": true,
             "help": "",
+            "href": "",
             "example": "",
             "pattern": "",
             "max_length": 256,
@@ -69,6 +72,7 @@
           }
         ],
         "grants": false,
+        "asks_locations": false,
         "paste_back": []
       }
     ],
@@ -86,6 +90,7 @@
         "NVIDIA RTX A6000"
       ],
       "type_label": "GPU",
+      "location_label": "Location",
       "pricing": [
         "on_demand",
         "spot"

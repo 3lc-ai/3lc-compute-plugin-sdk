@@ -12,7 +12,6 @@ The public import path for everything a provider author needs:
 - The error family (:mod:`~tlc_plugin_sdk.infrastructure.errors`).
 - The settings layer: :class:`PluginSettings`, :func:`secret`, :func:`option`
   (:mod:`tlc_plugin_sdk.shared.settings`).
-- The transitional deployment surface (:mod:`~tlc_plugin_sdk.infrastructure.transitional`).
 
 Importing this package pulls in neither litestar nor ``tlc``: the route layer
 (:mod:`~tlc_plugin_sdk.infrastructure.routes`) loads behind
@@ -51,17 +50,6 @@ from tlc_plugin_sdk.infrastructure.plugin import (
     InfrastructurePlugin,
     capabilities_problems,
     provided_operations,
-)
-from tlc_plugin_sdk.infrastructure.transitional import (
-    OPERATION_WORKSPACE_CREATE,
-    OPERATION_WORKSPACE_NAME_CHECK,
-    OPERATION_WORKSPACE_SWEEP,
-    TRANSITIONAL_OPERATIONS,
-    WorkspaceFacet,
-    WorkspaceInstance,
-    WorkspaceListing,
-    WorkspacePlacement,
-    WorkspaceRequest,
 )
 from tlc_plugin_sdk.infrastructure.types import (
     CONNECTION_OPERATIONS,
@@ -181,12 +169,8 @@ __all__ = [
     "FIELD_KEY_PATTERN",
     "NODE_OPERATIONS",
     "OPERATIONS",
-    "OPERATION_WORKSPACE_CREATE",
-    "OPERATION_WORKSPACE_NAME_CHECK",
-    "OPERATION_WORKSPACE_SWEEP",
     "PROVIDER_PATTERN",
     "STORAGE_KINDS",
-    "TRANSITIONAL_OPERATIONS",
     "AccessMethod",
     "AccountSchema",
     "Address",
@@ -297,11 +281,6 @@ __all__ = [
     "TokenIdentity",
     "TransferRequest",
     "VerifyRequest",
-    "WorkspaceFacet",
-    "WorkspaceInstance",
-    "WorkspaceListing",
-    "WorkspacePlacement",
-    "WorkspaceRequest",
     "capabilities_problems",
     "code_for_status",
     "error_body",
