@@ -39,6 +39,20 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   `pending` and `exited` states; `node_diagnostics` answers `GET /infra/nodes/{id}?diagnostics=true`.
   `check_node` (`POST /infra/nodes/check`) checks a node before it is created. One typed `catalog`
   (`Offer`) and `locations` describe what can be started where.
+- A node nobody attends to ends itself. The `MACHINE` node layout always writes a terminate script:
+  the provider's `terminate_command`, tried three times, then a power-off, so set your cloud's
+  shutdown behaviour to remove a machine that powers off. A `CONTAINER` node's script runs your
+  command alone: give one unless your platform removes a container whose process has ended. The
+  script runs when the node is idle, when its boot fails, and when no agent answers 30 minutes
+  (`node_boot.BOOT_DEADLINE_S`) after boot. The script sets `TLC_NODE_TERMINATE_CMD` itself and
+  leaves out an `env` entry of that name. An agent that dies later, or a rebooted machine, has
+  nothing that ends it.
+- `NodeStateResponse.restartable`: for a node that reads `exited`, whether starting it again brings
+  its agent back. A host deletes an unreachable `exited` node only on `False`, and keeps one on
+  `None`. Conformance refuses `restartable` on a node that is not `exited`.
+- `testing.assert_node_script(script, ends_itself=True)` checks a node script ends its node, and
+  `check_provider(create_nodes=True, unattended_s=N)` waits up to `N` seconds for a node nothing
+  talks to to end itself (run it against a real account before a release).
 - Deployments: options, check, prepare, create, state, delete, retain, list and sweep, with the
   launcher's DNS zone written through `DnsFacet`. A deployment's machine boots from the SDK's
   `deployment_boot.render_deployment_script`. With `DeploymentStorage.central` the boot script
