@@ -62,6 +62,16 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   object store, the Object Service's bound then leaves out the core's default local root
   (`object_service_allowed_urls(default_root=False)`), and `central` without a Config Service
   bootstrap is refused (`InvalidBootInput`).
+- `StorageLocationSchema.schemes`: every URL scheme a provider's deployments serve from its storage,
+  `scheme` among them (`["abfss", "abfs"]`; default `[scheme]`). A host uses it to tell a location
+  a deployment reaches from one in another store. Capabilities whose `schemes` name a scheme that is
+  not a lower-case scheme name, name one twice, or leave out `scheme` are refused.
+- `render_deployment_script(storage=...)` takes the storage schema your capabilities declare
+  (`permissions.storage`, or `None` without an object store) and binds a full deployment's Object
+  Service to its `schemes`, so what a deployment serves and what the provider declares cannot
+  differ. `check_provider(create_deployments=True)` checks every deployment script rendered during
+  the run against the declared schemes (`deployment_boot.rendered_scripts()` collects them), and
+  `testing.assert_deployment_script(script, storage=...)` checks one script.
 - Storage (`StorageFacet`): listing, create and delete, presign, object listing and delete,
   transfers and bundles, with `StorageCapabilities`, `StorageItem` (and its `access`),
   `StorageListing`, `Region`, `CreateStorageRequest`, `StorageDeleted`, `PresignRequest`,

@@ -1146,3 +1146,20 @@ def test_a_setting_its_validator_refuses_answers_400(tmp_path: Path) -> None:
         r = h.post("/settings", json_body={"region": "mars"})
     assert r.status_code == 400 and r.json()["code"] == "invalid_request"
     assert r.json()["detail"] == "'mars' is not a region"
+
+
+def test_a_storage_schema_declares_every_scheme_it_serves_as_scheme_names() -> None:
+    def problems(scheme: str, schemes: list[str]) -> list[str]:
+        caps = _valid()
+        caps.permissions = PermissionSchema(
+            storage=StorageLocationSchema(scheme=scheme, example="", pattern="", schemes=schemes)
+        )
+        return capabilities_problems(_Nodes(), caps)
+
+    assert problems("s3", []) == []
+    assert problems("abfss", ["abfss", "abfs"]) == []
+    assert problems("abfss", ["abfs"]) == ["permissions.storage: schemes does not list scheme 'abfss'"]
+    assert problems("s3", ["s3", "s3"]) == ["permissions.storage: schemes lists a scheme twice"]
+    assert problems("s3", ["s3", "abfs://"]) == [
+        "permissions.storage: scheme 'abfs://' is not a URL scheme name (lower case, without ://)"
+    ]

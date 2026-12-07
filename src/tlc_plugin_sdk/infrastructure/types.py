@@ -492,12 +492,18 @@ class StorageLocationSchema(Wire):
     """How a storage rule's location is written for this provider.
 
     Attributes:
-        scheme: The URL scheme (``"s3"``, ``"abfss"``).
+        scheme: The URL scheme a rule's location is written in (``"s3"``, ``"abfss"``).
         example: An example location (``"s3://my-bucket/projects"``).
         pattern: A regular expression one rule's location must match, wildcards included.
         access_modes: The modes this cloud can express.
         help: A sentence shown with the editor.
         max_rules: How many rules a Connection may carry, 1 to 20.
+        schemes: Every URL scheme a deployment of this provider serves from this storage, ``scheme``
+            among them (``["abfss", "abfs"]`` for a store reached over two). It is what a deployment's
+            Object Service is bound to
+            (:func:`~tlc_plugin_sdk.infrastructure.deployment_boot.render_deployment_script`), and how a
+            host tells a location the deployment reaches from one in another store. Left empty it is
+            ``[scheme]``.
     """
 
     scheme: str
@@ -506,6 +512,11 @@ class StorageLocationSchema(Wire):
     access_modes: list[StorageAccessMode] = field(default_factory=lambda: ["read", "read_write"])
     help: str = ""
     max_rules: int = 20
+    schemes: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.schemes and self.scheme:
+            self.schemes = [self.scheme]
 
 
 @dataclass
