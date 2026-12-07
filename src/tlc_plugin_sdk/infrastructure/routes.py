@@ -349,13 +349,22 @@ def _nothing_named(refusal: PermissionDenied) -> PermissionDenied:
 
     The provider's own sentence and remedy are kept. What is added depends on what the binding records:
     the Compute Service's own sign-in (no Connection, or an ambient one with no permissions, which has
-    no grant to verify), no installed permissions at all (a granted Connection that was never
-    verified), or permissions without an exact storage location.
+    no grant to verify), an installed configuration whose permissions the host left out (the binding
+    is too large to state its storage rules in both shapes), no installed permissions at all (a
+    granted Connection that was never verified), or permissions without an exact storage location.
     """
     binding = current_connection()
     if binding is None or (binding.permissions is None and binding.kind == KIND_AMBIENT):
         why = "The Compute Service's own sign-in names no storage, so there is none to list in its place."
         fix = "Let that sign-in list storage, or use a Connection that grants storage by name."
+    # ── transitional: a verified Connection whose rules reached this process as a configuration only ──
+    elif binding.permissions is None and binding.configuration is not None:
+        why = (
+            "This Connection's storage rules are too large for the Compute Service to send in the form "
+            "a listing reads, so there is no storage to list in its place."
+        )
+        fix = "Shorten the Connection's storage rules, or let its sign-in list storage."
+    # ── end transitional ──
     elif binding.permissions is None:
         why = "This Connection has not been verified, so the storage it grants is not known."
         fix = "Verify the Connection to list the storage it grants."

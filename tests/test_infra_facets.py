@@ -498,6 +498,13 @@ def test_a_refused_listing_answers_the_storage_the_connection_names(fake: Any) -
     r = h.get("/infra/storage", headers=unverified)
     assert r.status_code == 403 and "has not been verified" in r.json()["detail"], r.text
     assert r.json()["remedy"] == "Verify the Connection to list the storage it grants."
+    # A verified Connection whose host could not state its permissions beside its configuration is not
+    # called unverified: verifying again would change nothing, shorter rules would.
+    unstated = ConnectionBinding("conn-1", "fake", "KEYLESS", configuration={"storage_access": {"rules": []}})
+    r = h.get("/infra/storage", headers=connection_headers(unstated))
+    assert r.status_code == 403 and "has not been verified" not in r.json()["detail"], r.text
+    assert "storage rules are too large for the Compute Service to send" in r.json()["detail"]
+    assert r.json()["remedy"] == "Shorten the Connection's storage rules, or let its sign-in list storage."
     # The Compute Service's own sign-in has no grant to verify.
     r = h.get("/infra/storage", headers=connection_headers(ConnectionBinding("conn-1", "fake", "AMBIENT")))
     assert r.status_code == 403 and "has not been verified" not in r.json()["detail"], r.text

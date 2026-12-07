@@ -1127,7 +1127,10 @@ blocks marked `transitional` in the modules that must hold it. A new provider im
   `workspace.sweep` when the class names them in `WorkspaceFacet.private_operations` (for routes the
   plugin mounts itself). `TRANSITIONAL_OPERATIONS` holds the three ids.
 - `ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
-  shape, when the host sends it.
+  shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
+  two together are over the binding's size limit it sends the configuration alone: the listing route
+  then has no named storage to add, and a refused listing says the storage rules are too large, not
+  that the Connection is unverified.
 - The conformance kit's `workspaces` group checks this surface.
 
 ## 14. Testing a provider
