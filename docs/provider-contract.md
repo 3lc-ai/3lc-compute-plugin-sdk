@@ -675,7 +675,7 @@ A provider that starts nodes adds `NodeProvider` and declares `nodes`.
 identity attached, for display) and `storage_access` (`identity`, `ambient` or `none`).
 
 `NodeStateResponse`: `state` (`pending`, `running`, `exited`, `terminated`, `gone` or `unknown`),
-`detail`, and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
+`detail`, `restartable` (for an `exited` node, whether it will come back as a node), and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
 `bootstrap_stage` and `diagnostics`.
 
 `NodeCheckRequest`: `node_type`, `pricing`, `location` and `storage_roots`.
@@ -698,6 +698,27 @@ What a provider guarantees:
 - **Storage roots** are a hint of what the node's identity should at least reach, never a boundary
   the provider restricts by. `storage_access` says how the node reaches them: through its attached
   identity, with what the machine already has (`ambient`), or not at all.
+- **An unattended node ends itself.** A node whose `idle_ttl_s` is above zero, and whose agent nothing
+  has talked to for that long while no worker on it has a job, ends itself without a host: it then reads
+  `terminated` or `gone` where the provider can remove it from the node, and `exited` where it can only
+  stop it. The provider says which in its documentation, and what a stopped node still costs. A node whose
+  boot fails, or never brings the agent up, ends the same way. That holds for a container as for a
+  machine: a provider whose platform keeps a container once its process has ended gives the node a way to
+  remove itself. The removal runs with the agent's environment, and the agent's terminate command is the
+  boot script's own, whatever the request's `env` names. `idle_ttl_s` of zero or less is a node its host
+  keeps (a machine of the user's own): it is never ended. A host deletes the nodes it knows, but nothing
+  sweeps the nodes of a host that is gone, so this is what bounds their cost.
+  The guarantee has a limit. The boot script starts the agent once and looks for it once, at 30 minutes.
+  An agent that dies after that, and a machine that is rebooted or started again after a stop, runs no
+  agent and has nothing on it that ends it: it stays until a host or a person deletes it.
+- **Whether an exited node will come back.** A node that reads `exited` says so in `restartable`: `true`
+  where something starts what is left of it again and that brings the agent back (a platform that
+  restarts a stopped container by itself), `false` where nothing will. No host starts an exited node, so
+  a node that could be started but that nothing starts is `false`: a stopped container or machine that
+  waits for someone to start it only costs while it waits.
+  A host that can no longer reach a node deletes it at once when it reads `exited` with `restartable`
+  `false`, since what is left only costs. With `true`, or from a provider that does not say, it keeps the
+  node as unreachable and deletes it after six hours without contact.
 - **State.** `running` when the agent is alive, `pending` while it starts, `exited`,
   `terminated` or `gone` when it is not, `unknown` when the provider cannot tell.
 - **Diagnostics.** `node_diagnostics` fills the `bootstrap_*` fields from the provider's console or
@@ -715,7 +736,10 @@ credential of its own. A machine with more than one identity attached must tell 
 to use: the provider sets that in the machine's environment at bootstrap, under names the node
 agent passes to workers; no response field carries it. Which machine image, GPU driver and boot
 script a node gets is the plugin's own and not part of this contract; the SDK renders a boot script
-for the common layouts (`tlc_plugin_sdk.infrastructure.node_boot.render_node_script`).
+for the common layouts (`tlc_plugin_sdk.infrastructure.node_boot.render_node_script`). That script is what ends an unattended node: the agent runs the provider's removal when the idle TTL
+passes, and so does the script when the boot fails or has not brought the agent up after 30 minutes.
+On a cloud machine it then powers the machine off whatever came of the removal. A container has
+nothing to power off, so its removal is all there is.
 
 ### 8.1 Catalog
 
@@ -1139,7 +1163,9 @@ blocks marked `transitional` in the modules that must hold it. A new provider im
 plugin_id=...)` drives a provider through its routes in process and reports each check;
 `assert_conformant` raises with the report when one fails. By default it runs only checks that
 create nothing; `create_nodes`, `create_deployments`, `dns_zone` and `live_storage` add the
-lifecycles. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
+lifecycles. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
+for it to end itself, which takes a real account; `assert_node_script(script, ends_itself=True)`
+checks in a provider's own tests that a boot script can, a cloud machine's or a container's. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
 `storage`, `catalog`, `deployments`, `dns`, `workspaces` and `routes`; `skip` leaves any out. It is
 also a command: `python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir> [options]`.
 

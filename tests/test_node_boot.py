@@ -207,8 +207,85 @@ def test_a_spec_that_is_not_a_requirement_is_refused(spec: str) -> None:
 
 def test_the_terminate_command_is_a_file_the_agent_runs_without_a_shell() -> None:
     script = _render(terminate_command='aws ec2 terminate-instances --instance-ids "$I"')
-    assert "printf '#!/bin/bash\\n%s\\n' 'aws ec2 terminate-instances --instance-ids \"$I\"'" in script
+    assert "timeout 90 /bin/bash -c 'aws ec2 terminate-instances --instance-ids \"$I\"'" in script
     assert 'export TLC_NODE_TERMINATE_CMD="/bin/bash /opt/3lc-node/terminate-self.sh"\n' in script
+
+
+def test_a_machine_ends_itself_with_or_without_a_removal_of_the_providers() -> None:
+    for script in (_render(), _render(terminate_command="remove-me")):
+        assert_node_script(script, ends_itself=True)
+    assert "remove-me" not in _render()
+    # The watcher and the failure's end come before anything that can fail, the install above all.
+    script = _render()
+    watch = "sleep 1800; for look in 1 2 3 4 5 6; do (exec 9<>/dev/tcp/127.0.0.1/8800) 2>/dev/null && exit 0; sleep 10"
+    assert script.index(watch) < script.index('stage="installing uv"')
+    assert script.index("sleep 300; for attempt in 1 2 3; do /bin/bash") < script.index("trap boot_exit EXIT")
+    # The watcher starts with the agent's environment, which the provider's removal may read.
+    assert script.index("export TLC_NODE_TOKEN=") < script.index("sleep 1800;")
+
+
+def test_the_terminate_command_is_the_scripts_own_whoever_names_another() -> None:
+    theirs = {"TLC_NODE_TERMINATE_CMD": "/bin/true"}
+    for script in (
+        _render(env=theirs),
+        _render(_request(env={**_STAGING_ENV, **theirs})),
+        _render(layout=CONTAINER, env=theirs, terminate_command="remove-pod"),
+    ):
+        assert "/bin/true" not in script
+        assert script.count("TLC_NODE_TERMINATE_CMD=") == 1
+        assert_node_script(script, ends_itself=True)
+    # A script that writes no terminate script leaves the name to its provider.
+    assert "export TLC_NODE_TERMINATE_CMD=/bin/true\n" in _render(
+        layout=dataclasses.replace(MACHINE, power_off=False), env=theirs
+    )
+    with pytest.raises(AssertionError, match="a single terminate command"):
+        assert_node_script(_render() + "\nexport TLC_NODE_TERMINATE_CMD=/bin/true\n", ends_itself=True)
+
+
+def test_the_script_looks_for_the_agent_where_it_binds() -> None:
+    assert "/dev/tcp/127.0.0.1/8800" in _render(agent_host="::")
+    script = _render(agent_host="10.0.0.5")
+    assert script.count("/dev/tcp/10.0.0.5/8800") == 2 and "/dev/tcp/127.0.0.1" not in script
+    assert "/dev/tcp/::1/8800" in _render(agent_host="::1")
+    for host in ("", "0.0.0.0; reboot", "$(reboot)", "a/b"):
+        with pytest.raises(InvalidBootInput, match="not an address"):
+            _render(agent_host=host)
+
+
+def test_an_empty_idle_ttl_is_the_agents_default() -> None:
+    assert "sleep 1800;" in _render(env={"TLC_NODE_IDLE_TTL_S": ""})
+    assert "sleep 1800;" not in _render(env={"TLC_NODE_IDLE_TTL_S": "0"})
+
+
+def test_a_machine_its_host_keeps_is_not_ended_for_a_slow_or_failed_boot() -> None:
+    script = _render(_request(idle_ttl_s=0))
+    assert "export TLC_NODE_TERMINATE_CMD=" in script
+    assert "sleep 1800" not in script and "sleep 300" not in script
+    with pytest.raises(AssertionError, match="never brings the agent up, an end to a boot that failed"):
+        assert_node_script(script, ends_itself=True)
+
+
+def test_a_container_and_a_users_machine_are_never_powered_off() -> None:
+    for layout in (CONTAINER, USER):
+        script = _render(layout=layout)
+        assert "shutdown" not in script and "poweroff" not in script and "TLC_NODE_TERMINATE_CMD" not in script
+    container = _render(layout=CONTAINER, terminate_command="remove-pod")
+    assert "remove-pod" in container and "shutdown" not in container
+    assert 'export TLC_NODE_TERMINATE_CMD="/bin/bash /opt/3lc-node/terminate-self.sh"\n' in container
+    with pytest.raises(InvalidBootInput, match="power its machine off"):
+        dataclasses.replace(CONTAINER, power_off=True)
+
+
+def test_a_container_with_a_removal_ends_itself_and_one_without_does_not_claim_to() -> None:
+    container = _render(layout=CONTAINER, terminate_command="remove-pod")
+    assert_node_script(container, ends_itself=True)
+    # The container's main process does the failed boot's end itself: what it leaves behind dies with it.
+    assert "  sleep 300; for attempt in 1 2 3; do /bin/bash" in container
+    assert "nohup /bin/bash -c 'sleep 300;" not in container
+    with pytest.raises(AssertionError, match="does not end an unattended node"):
+        assert_node_script(_render(layout=CONTAINER), ends_itself=True)
+    kept = _render(_request(idle_ttl_s=0), layout=CONTAINER, terminate_command="remove-pod")
+    assert "sleep 1800" not in kept and "sleep 300" not in kept
 
 
 def test_values_that_cannot_go_into_the_script_are_refused() -> None:
@@ -328,9 +405,112 @@ def _local(tmp_path: Path, **overrides: Any) -> NodeLayout:
         "home": "",
         "start": "exec",
         "apt": False,
+        # The scripts run on this machine: none of them may end it, but for the tests that stub the power-off.
+        "power_off": False,
     }
     fields.update(overrides)
     return dataclasses.replace(MACHINE, **fields)
+
+
+def _ending(tmp_path: Path) -> NodeLayout:
+    """A layout that powers off, and the stubs that stand in for it: ``shutdown`` and ``poweroff`` only record."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir(exist_ok=True)
+    record = 'echo "$(basename "$0") $*" >> "$STUB_CALLS"\n'
+    for name, body in {
+        "shutdown": record,
+        "poweroff": record,
+        "setsid": 'exec "$@"\n',
+        "nohup": 'exec "$@"\n',
+        "timeout": 'shift\nexec "$@"\n',
+        "remove-me": record + 'exit "${STUB_REMOVE_EXIT:-0}"\n',
+    }.items():
+        (stubs / name).write_text("#!/bin/bash\n" + body)
+        (stubs / name).chmod(0o755)
+    return _local(tmp_path, start="background", power_off=True)
+
+
+def _calls_when(tmp_path: Path, done: str, *, wait_s: float = 10) -> str:
+    """The stubs' calls once ``done`` is among them (what a detached script does comes after its caller)."""
+    calls = tmp_path / "calls"
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if calls.exists() and done in calls.read_text():
+            break
+        time.sleep(0.05)
+    return calls.read_text() if calls.exists() else ""
+
+
+@pytest.mark.parametrize(("exit_code", "tries"), [("0", 1), ("7", 3)])
+def test_the_terminate_script_tries_the_removal_then_powers_off_whatever_came_of_it(
+    tmp_path: Path, exit_code: str, tries: int
+) -> None:
+    layout = _ending(tmp_path)
+    script = _render(_request(kind="cpu", idle_ttl_s=0), layout=layout, terminate_command="remove-me now")
+    terminate = tmp_path / "node" / "terminate-self.sh"
+    head = script[: script.index("export TLC_NODE_TERMINATE_CMD=")]
+    code, _, _ = _run(tmp_path, head + f"/bin/bash {terminate}\n", STUB_REMOVE_EXIT=exit_code)
+    assert code == 0, "the caller is answered at once"
+    calls = _calls_when(tmp_path, "shutdown").splitlines()
+    assert calls == ["remove-me now"] * tries + ["shutdown -P now"]
+
+
+def test_a_boot_that_fails_ends_the_machine(tmp_path: Path) -> None:
+    layout = _ending(tmp_path)
+    code, out, _ = _run(tmp_path, _render(_request(kind="cpu"), layout=layout), STUB_PIP_EXIT="3")
+    assert code == 3
+    assert _stages(out)[-1] == "failed: installing Compute Service (exit 3)"
+    assert "shutdown -P now" in _calls_when(tmp_path, "shutdown")
+
+
+def test_the_boot_deadline_ends_a_machine_without_an_agent_and_leaves_one_with(tmp_path: Path) -> None:
+    import socket
+
+    layout = _ending(tmp_path)
+    with socket.socket() as agent:
+        agent.bind(("127.0.0.1", 0))
+        agent.listen()
+        port = agent.getsockname()[1]
+        script = _render(_request(kind="cpu", agent_port=port), layout=layout)
+        # Up to the watcher and no further: nothing is installed and no agent is started.
+        head = script[: script.index('stage="installing uv"')]
+        assert f"(exec 9<>/dev/tcp/127.0.0.1/{port})" in head
+        _run(tmp_path, head + "/bin/sleep 1\n")
+        assert "shutdown" not in _calls_when(tmp_path, "shutdown", wait_s=1), "an agent that answers is left alone"
+    _run(tmp_path, head)
+    assert "shutdown -P now" in _calls_when(tmp_path, "shutdown")
+
+
+def test_a_container_whose_boot_fails_or_never_starts_the_agent_runs_its_removal(tmp_path: Path) -> None:
+    layout = _ending(tmp_path)
+    layout = dataclasses.replace(layout, start="exec", power_off=False)
+    import socket
+
+    # Something answers on the agent's port, so the deadline's watcher leaves the first run to the failure's end.
+    with socket.socket() as answering:
+        answering.bind(("127.0.0.1", 0))
+        answering.listen()
+        port = answering.getsockname()[1]
+        script = _render(_request(kind="cpu", agent_port=port), layout=layout, terminate_command="remove-me pod")
+        code, out, calls = _run(tmp_path, script, STUB_PIP_EXIT="3", STUB_REMOVE_EXIT="7")
+    assert code == 3
+    assert _stages(out)[-1] == "failed: installing Compute Service (exit 3)"
+    assert calls.splitlines().count("remove-me pod") == 3, "the script stays to try the removal three times"
+    (tmp_path / "calls").unlink()
+    _run(tmp_path, script[: script.index('stage="installing uv"')])
+    assert "remove-me pod" in _calls_when(tmp_path, "remove-me pod")
+
+
+def test_the_terminate_script_ends_the_machine_without_a_console_to_write_to(tmp_path: Path) -> None:
+    from tlc_plugin_sdk.infrastructure.node_boot import _terminate_script
+
+    layout = dataclasses.replace(_ending(tmp_path), progress="console")
+    terminate = tmp_path / "terminate-self.sh"
+    terminate.write_text(_terminate_script(layout, ""))
+    assert 'out=/dev/console; { : > "$out"; } 2>/dev/null || out=/dev/null' in terminate.read_text()
+    code, _, _ = _run(tmp_path, f"/bin/bash {terminate}\n")
+    assert code == 0
+    assert "shutdown -P now" in _calls_when(tmp_path, "shutdown")
 
 
 def _stages(out: str) -> list[str]:

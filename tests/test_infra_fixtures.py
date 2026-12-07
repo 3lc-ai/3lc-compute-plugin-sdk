@@ -76,7 +76,7 @@ def test_every_wire_type_has_a_fixture_that_carries_each_of_its_fields(name: str
 #: Fields a fixture may leave out because the key is omitted when unset and the fake has nothing to say.
 _MAY_BE_ABSENT: dict[str, set[str]] = {
     "CreateNodeResponse": {"token", "detail"},
-    "NodeStateResponse": {"detail", "bootstrap_stage", "diagnostics"},
+    "NodeStateResponse": {"detail", "bootstrap_stage", "diagnostics", "restartable"},
     "ObjectListing": {"next_token"},
     "PresignResponse": {"cors"},
     "Region": {"location"},
