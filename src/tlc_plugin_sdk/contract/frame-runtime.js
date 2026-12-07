@@ -37,6 +37,41 @@
     disposers.push(callback);
     return function () { disposers = disposers.filter(function (fn) { return fn !== callback; }); };
   }
+  // A kept page. A Hub that keeps this page (the `keep` capability) hides it, instead of unloading it, while the
+  // person is elsewhere in the Hub, and shows it again later. The page sees that as page visibility, the web's own
+  // signal: `document.hidden` and `visibilityState` say hidden while the Hub hides the page or the tab is hidden,
+  // and `visibilitychange` fires exactly when that changes. Installed on the Hub's first word about it, so a page
+  // that is never hidden reads the browser's own values.
+  var hiddenByHub = false;
+  var announcedHidden = false;  // what the page's listeners last heard
+  var browserHidden = null;
+  function installVisibility() {
+    if (browserHidden) return;
+    var getter = null;
+    for (var proto = Object.getPrototypeOf(document); proto && !getter; proto = Object.getPrototypeOf(proto)) {
+      var descriptor = Object.getOwnPropertyDescriptor(proto, 'hidden');
+      if (descriptor && descriptor.get) getter = descriptor.get;
+    }
+    browserHidden = function () { return getter ? getter.call(document) === true : false; };
+    Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return hiddenByHub || browserHidden(); } });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return document.hidden ? 'hidden' : 'visible'; } });
+    announcedHidden = document.hidden;
+    // The browser's own event reaches the page only when it changes what the page is told: hiding the tab of a
+    // page the Hub already hides changes nothing. Capture on window runs before any listener on the document.
+    window.addEventListener('visibilitychange', function (event) {
+      if (!event.isTrusted) return;
+      if (document.hidden === announcedHidden) { event.stopImmediatePropagation(); return; }
+      announcedHidden = document.hidden;
+    }, true);
+  }
+  function hideByHub(hidden) {
+    installVisibility();
+    hiddenByHub = hidden;
+    if (document.hidden === announcedHidden) return;
+    announcedHidden = document.hidden;
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+  }
+
   function subscribe(name, callback) {
     if (disposed || typeof callback !== 'function') return function () {};
     listeners[name].push(callback);
@@ -775,6 +810,8 @@
         listeners.nav.forEach(function (listener) { try { listener(data.value); } catch (e) { console.error(e); } });
       } else if (data.name === 'theme') {
         switchTheme(String(data.value || ''));
+      } else if (data.name === 'visibility') {
+        hideByHub(data.value === 'hidden');
       } else if (data.name === 'closed') {
         closePort('The Hub closed this page.');
       }
@@ -812,6 +849,8 @@
   function start(init) {
     var mismatch = contractMismatch(init.contractVersion);
     if (mismatch) return Promise.reject(failure('unsupported', mismatch));
+    // A kept page that loads again while hidden (a reload of its frame) starts hidden.
+    if (init.hidden === true) hideByHub(true);
     var html = document.documentElement;
     if (init.theme) html.setAttribute('data-theme', init.theme);
     if (init.rootStyle) html.style.cssText = init.rootStyle;

@@ -371,6 +371,11 @@ export interface PluginApi {
    */
   protocol?: number;
   frameVersion?: string;
+  /**
+   * Whether the Hub granted a capability: the default calls, and those the manifest's `[ui] capabilities`
+   * asked for (`history`, `identity:name`, `calls:<id>`, `keep`). `keep`: the Hub may hide this page while the
+   * person is elsewhere and show it again; the page sees that as `document.hidden` and `visibilitychange`.
+   */
   has?(capability: string): boolean;
   lifecycle?: { onDispose(callback: () => void): () => void };
   /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */

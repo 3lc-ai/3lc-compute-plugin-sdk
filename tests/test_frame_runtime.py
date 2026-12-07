@@ -62,6 +62,20 @@ def test_slow_routes_wait_as_long_as_in_the_hub(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_kept_page_sees_the_hub_hiding_it_as_page_visibility(tmp_path: Path) -> None:
+    """The Hub hides and shows a kept page; `document.hidden` and `visibilitychange` follow, with the tab's own."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_visibility.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_hub_path_links_go_to_the_hub(tmp_path: Path) -> None:
     """A relative Hub link in the page (e.g. Open in Project) navigates the Hub, not the frame's compute origin."""
     script = tmp_path / "frame.js"

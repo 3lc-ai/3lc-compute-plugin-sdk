@@ -1,6 +1,6 @@
 # Plugin browser runtime
 
-This guide describes the SDK 0.7.0 frame runtime and protocol 1. It supplements
+This guide describes the SDK 0.8.0 frame runtime and protocol 1. It supplements
 [the Python author guide](plugin-guide.md) and the [typed API](api.md).
 It requires a Compute host serving this SDK runtime and a Hub implementing the
 frame bridge. Installing a newer SDK in a plugin alone does not upgrade the host.
@@ -137,9 +137,10 @@ frame's own height. The frame's address carries the Hub page's query and hash an
 `nav.state` and Back/Forward change them, so `location.search` reads the current state. Build links
 people open with `nav.href`, never from `location`.
 
-Declare only necessary capabilities. They enable specific bridge operations, not
-arbitrary proxying, credentials, socket emission or authorization bypass. The host
-may still refuse the request based on identity, ownership or deployment policy.
+Declare only necessary capabilities. They enable specific bridge operations, or (`keep`,
+below) a way of being shown, never arbitrary proxying, credentials, socket emission or
+authorization bypass. The host may still refuse the request based on identity, ownership
+or deployment policy.
 
 ## Long-running jobs and reconnects
 
@@ -178,6 +179,43 @@ visibilitychange or error handlers. Register widget `destroy()` with `onDispose`
 A Python job must cooperate with explicit cancellation through `JobContext`, report
 progress/results through the durable job lifecycle, and avoid tying task lifetime
 to the HTTP request or socket lifetime. See the author guide for Python examples.
+
+## Kept pages
+
+A page may ask the Hub to keep it. When the person goes elsewhere in the Hub, a kept page
+is hidden instead of unloaded; when they come back, it is shown again as they left it, with
+its inputs, scroll position and running jobs, and without loading again.
+
+```toml
+[ui]
+capabilities = ["keep"]
+```
+
+The Hub decides. `API.has('keep')` is true when this page may be kept. A Hub that keeps no
+pages, and a Compute Service that does not pass the request on, leave the page loading
+afresh every time, as before; nothing below happens then.
+
+A kept page learns that it was hidden and shown again through page visibility, the web's own
+signal: `document.hidden` and `document.visibilityState` say `hidden` while the Hub hides the
+page or the browser hides the tab, and `visibilitychange` fires exactly when that changes.
+The runtime's `whenVisible` polls pause on it. Refresh what may have changed meanwhile when
+the page is visible again:
+
+```javascript
+const API = window.PLUGIN_API;
+function onVisibility() {
+  if (!document.hidden) refreshTables();
+}
+document.addEventListener('visibilitychange', onVisibility);
+API.lifecycle.onDispose(() => document.removeEventListener('visibilitychange', onVisibility));
+```
+
+While hidden, the page keeps running: its jobs, sockets and timers go on, and it still hears
+run-target and theme changes. What would reach the person waits: a question, a picker or a
+chooser is refused with `busy`, as when another of the Hub's dialogs is open, and `nav.go`
+is refused. Hidden is not a cancellation request: never cancel a job on `visibilitychange`.
+The Hub may still end a hidden page (too many kept, the plugin updated, a sign-out); that is
+an ordinary unload, and the page recovers its jobs with `jobs.list` when it loads again.
 
 ## Migration and release checklist
 

@@ -12,7 +12,7 @@ vendor-neutral contract for nodes, deployments, storage and DNS. Needs a Compute
 later.
 
 A minor version, not a patch: an infrastructure plugin written against 0.7 needs porting to the
-provider contract. Plugin pages, jobs and service plugins are unchanged.
+provider contract. Jobs and service plugins are unchanged; plugin pages gain kept pages.
 
 ### Added
 
@@ -106,6 +106,12 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
 - The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
   specification in `docs/provider-contract.md`. A provider reports no project root: the host
   carries it in the job.
+- **Kept pages.** A page asks the Hub to keep it with `[ui] capabilities = ["keep"]`: a Hub that
+  keeps pages hides it while the person is elsewhere and shows it again as it was left, without
+  loading it again. The frame runtime makes that page visibility: `document.hidden` and
+  `visibilityState` say hidden while the Hub hides the page or the tab is hidden, and
+  `visibilitychange` fires exactly when that changes (`docs/browser-runtime.md`, "Kept pages").
+  Needs a Compute Service 1.3 or later, which passes the request on, and a Hub that keeps pages.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
