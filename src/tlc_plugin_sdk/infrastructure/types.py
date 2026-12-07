@@ -1227,10 +1227,18 @@ class NodeStateResponse:
     (:meth:`~tlc_plugin_sdk.infrastructure.InfrastructurePlugin.node_diagnostics`): the startup
     milestones seen so far, the current one in a sentence, and whether startup failed —
     ``None`` when the provider cannot tell (a console it could not read).
+
+    ``restartable`` says, for a node that reads ``exited``, whether it will come back as a node: ``True`` where
+    something starts what is left of it again and that brings its agent back (a platform that restarts a
+    stopped container by itself), ``False`` where nothing will. No host starts an exited node, so one that
+    could be started but that nothing starts is ``False``. A host deletes an ``exited`` node it
+    cannot reach at once only on ``False``; ``None``, a provider that does not say, is kept as a node that
+    may come back.
     """
 
     state: NodeProviderState
     detail: str = ""
+    restartable: bool | None = None
     bootstrap_history: list[str] = field(default_factory=list)
     bootstrap_detail: str = ""
     bootstrap_failed: bool | None = None
@@ -1243,6 +1251,7 @@ class NodeStateResponse:
         return cls(
             state=_node_state(data.get("state")),
             detail=_str(data.get("detail")),
+            restartable=_opt_bool(data.get("restartable")),
             bootstrap_history=_str_list(data.get("bootstrap_history")),
             bootstrap_detail=_str(data.get("bootstrap_detail")),
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
@@ -1265,6 +1274,8 @@ class NodeStateResponse:
             d["diagnostics"] = [dict(item) for item in self.diagnostics]
         if self.bootstrap_failed is not None:
             d["bootstrap_failed"] = self.bootstrap_failed
+        if self.restartable is not None:
+            d["restartable"] = self.restartable
         return d
 
 
