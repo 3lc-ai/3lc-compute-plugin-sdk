@@ -57,6 +57,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     PermissionOption,
     PermissionSchema,
     StorageCandidates,
+    StorageLocationSchema,
     VerifyRequest,
 )
 
@@ -508,6 +509,24 @@ def settle_permissions(plugin: InfrastructurePlugin, caps: CapabilitiesResponse)
     caps.permissions = dataclasses.replace(caps.permissions, options=[*caps.permissions.options, supplied])
 
 
+#: A URL scheme as a storage schema declares it: the name alone, lower case, without ``://``.
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
+
+
+def _scheme_problems(storage: StorageLocationSchema) -> list[str]:
+    """What is wrong with the schemes a storage schema declares."""
+    problems = [
+        f"permissions.storage: scheme {scheme!r} is not a URL scheme name (lower case, without ://)"
+        for scheme in dict.fromkeys([storage.scheme, *storage.schemes])
+        if not _SCHEME_RE.fullmatch(scheme)
+    ]
+    if storage.scheme not in storage.schemes:
+        problems.append(f"permissions.storage: schemes does not list scheme {storage.scheme!r}")
+    if len(set(storage.schemes)) != len(storage.schemes):
+        problems.append("permissions.storage: schemes lists a scheme twice")
+    return problems
+
+
 def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesResponse) -> list[str]:
     """What is wrong with a capabilities declaration, one sentence each; ``[]`` when it is valid.
 
@@ -520,7 +539,8 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     :data:`~tlc_plugin_sdk.infrastructure.types.CONNECTION_OPERATIONS`, and none another option
     lists; at most one option enables ``node.create``, and that option, like any keyed
     :data:`~tlc_plugin_sdk.infrastructure.types.DEPLOYMENT_NODES_OPTION`, lists every one of
-    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS`; ``node_storage`` is ``never``,
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_OPERATIONS`; a storage schema's ``schemes`` are
+    URL scheme names, each once, with its ``scheme`` among them; ``node_storage`` is ``never``,
     ``always`` or ``option``; ``node_storage_option`` is set exactly when ``node_storage`` is
     ``option`` and names a declared ``grant`` option of purpose ``nodes`` that does not enable
     ``node.create``; a ``node_storage`` other than ``never`` needs a storage schema and a
@@ -573,6 +593,8 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
         problems.append(f"permissions.storage: max_rules is outside 1..{_MAX_RULES}")
     if caps.storage is not None and caps.storage.kind not in STORAGE_KINDS:
         problems.append(f"storage.kind: {caps.storage.kind!r} is not one of {', '.join(STORAGE_KINDS)}")
+    if storage is not None:
+        problems += _scheme_problems(storage)
     if (caps.nodes is not None) != isinstance(plugin, NodeProvider):
         problems.append("nodes must be set exactly when the class is a NodeProvider")
     if (caps.deployments is not None) != isinstance(plugin, DeploymentProvider):

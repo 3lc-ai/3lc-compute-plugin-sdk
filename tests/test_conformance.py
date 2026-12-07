@@ -407,3 +407,42 @@ def test_the_cli_runs_a_plugin_from_its_manifest(tmp_path: Path, capsys: pytest.
     assert "ok   lifecycle: POST /infra/nodes answers 201" in out
     assert "ok   dns: a refused change applied nothing" in out
     assert "routes:" not in out
+
+
+class _Rendering(FakeProvider):
+    """A provider that boots its deployments with the SDK's script, as the cloud providers do."""
+
+    declares = True
+
+    def create_deployment(self, request: Any) -> Any:
+        from tlc_plugin_sdk.infrastructure.deployment_boot import render_deployment_script
+
+        storage = self.capabilities().permissions.storage if self.declares else None
+        self.script = render_deployment_script(
+            request, default_compute_spec="3lc-compute", public_address_command="echo 192.0.2.1", storage=storage
+        )
+        return super().create_deployment(request)
+
+
+_SCHEMES_CHECK = "deployments: the script's Object Service serves the schemes permissions.storage declares"
+
+
+def test_the_scripts_a_provider_renders_are_checked_against_the_schemes_it_declares(tmp_path: Path) -> None:
+    """Whoever checks its deployment lifecycle has its script checked too: nothing to call, nothing to forget."""
+    plugin = _Rendering()
+    report = check_provider(plugin, plugin_id="fake", config_root=tmp_path, create_deployments=True)
+    assert report.ok, report.text()
+    assert "TLC_SERVICE_ALLOWED_URLS" in plugin.script
+    assert _SCHEMES_CHECK in {c.name for c in report.checks}
+
+    class Undeclared(_Rendering):
+        declares = False
+
+    report = check_provider(Undeclared(), plugin_id="fake", config_root=tmp_path / "second", create_deployments=True)
+    (failure,) = report.failures()
+    assert failure.name == _SCHEMES_CHECK
+    assert failure.detail.startswith("serves [], declares ['fake']: pass the declared schema")
+
+    # Nothing is rendered when no deployment is created, and nothing is claimed.
+    report = check_provider(_Rendering(), plugin_id="fake", config_root=tmp_path / "third")
+    assert report.ok and _SCHEMES_CHECK not in {c.name for c in report.checks}

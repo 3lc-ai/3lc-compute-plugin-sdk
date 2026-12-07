@@ -504,8 +504,11 @@ exactly when `node_storage` is `option`.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
   location must match, wildcards included; the wildcard character is `*`, so a location without one
   names exact storage), `access_modes` (default `read` and `read_write`; a
-  cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help` and
-  `max_rules` (1 to 20; default 20).
+  cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help`,
+  `max_rules` (1 to 20; default 20) and `schemes`: every URL scheme a deployment of the provider
+  serves from this storage, `scheme` among them (`["abfss", "abfs"]`; default `[scheme]`). A
+  deployment's Object Service is bound to exactly these, and a host uses them to tell a location
+  the deployment reaches from one in another store.
 
 `NodeCapabilities`: `kinds` (`gpu`, `cpu`; default `["gpu"]`), `types` (the configured node
 types), `type_label` ("Machine"), `pricing` (`on_demand`, `spot`; default `["on_demand"]`),
@@ -959,7 +962,8 @@ settings (`TLC_NODE_TOKEN`, `TLC_NODE_IDLE_TTL_S`, `TLC_NODE_TERMINATE_CMD`, `TL
 services' keys come from the redeemed token, or from nowhere.
 
 **What a provider supplies,** as parameters: the environment that names the machine's identity and
-location (`identity_env`), its object store schemes (`storage_schemes`), the command that prints the
+location (`identity_env`), its declared storage schema (`storage`, whose `schemes` bound the Object
+Service), the command that prints the
 machine's public address, the command that downloads a storage URL with the machine's identity (for
 wheels), shell lines of its own before the install and after the services start, and where TLS ends
 (`tls`: `machine`, `load_balancer` or `none`; with `load_balancer` the request must carry

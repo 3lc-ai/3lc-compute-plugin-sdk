@@ -687,6 +687,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                 pattern=r"^abfss://[a-z0-9*-]{1,63}@[a-z0-9*]{1,24}\.dfs\.core\.windows\.net(/.*)?$",
                 access_modes=["read", "read_write"],
                 help="A container, or a folder in one.",
+                schemes=["abfss", "abfs"],
             ),
             node_storage="always",
         ),

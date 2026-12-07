@@ -24,6 +24,7 @@ Standard library only, and no import of the rest of the SDK at run time.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import re
@@ -57,9 +58,9 @@ from tlc_plugin_sdk.infrastructure.boot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
-    from tlc_plugin_sdk.infrastructure.types import DeploymentRequest
+    from tlc_plugin_sdk.infrastructure.types import DeploymentRequest, StorageLocationSchema
 
 __all__ = [
     "ALLOWED_URLS_ENV",
@@ -99,6 +100,7 @@ __all__ = [
     "pinned_wheel",
     "read_deployment_console",
     "render_deployment_script",
+    "rendered_scripts",
     "tls_hostnames_for_ip",
 ]
 
@@ -423,7 +425,7 @@ def render_deployment_script(
     default_compute_spec: str,
     extra_specs: Sequence[str] = (),
     identity_env: Mapping[str, str] | None = None,
-    storage_schemes: Sequence[str] = (),
+    storage: StorageLocationSchema | None = None,
     confine_object_service: bool = True,
     public_address_command: str = "",
     download_command: str = "",
@@ -462,7 +464,9 @@ def render_deployment_script(
         extra_specs: Further requirements installed beside the two services.
         identity_env: Environment that tells the services which identity and location the machine has
             (``AWS_DEFAULT_REGION``, ``AZURE_CLIENT_ID``); laid over ``request.env``.
-        storage_schemes: The provider's object store URL schemes, for :func:`object_service_allowed_urls`.
+        storage: The storage schema the provider declares in its capabilities (``permissions.storage``).
+            The Object Service is bound to its ``schemes``, so what a deployment serves and what the
+            provider declares cannot differ. ``None`` for a provider without an object store.
         confine_object_service: Bound a full deployment's Object Service to those URLs.
         public_address_command: Shell that prints the machine's public IPv4 address. Needed when the names
             derive from the address, and for ``wait_for_dns``.
@@ -549,7 +553,9 @@ def render_deployment_script(
         # their central root yet fall back to it, and a project written then is refused, not kept on disk.
         default_root = not (central and project_root_url and not project_root_url.startswith("/"))
         service_env[ALLOWED_URLS_ENV] = object_service_allowed_urls(
-            project_root_url, schemes=storage_schemes, default_root=default_root
+            project_root_url,
+            schemes=[f"{scheme}://" for scheme in (storage.schemes if storage is not None else ())],
+            default_root=default_root,
         )
     staging = _staging_index(env)
     service_env.pop(STAGING_CATALOG_ENV, None)
@@ -608,7 +614,7 @@ def render_deployment_script(
         public_address_command=public_address_command,
         wait_for_dns=wait_for_dns,
     )
-    return f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}report "$stage"
+    script = f"""{preamble(log_file=BOOT_LOG_FILE, progress="console", home="/root")}report "$stage"
 {snippet(before_install)}{apt_block(SYSTEM_PACKAGES)}{uv_install_block(UV_DIR)}stage="installing the services"
 report "$stage"
 uv venv /opt/3lc --python 3.12
@@ -630,6 +636,28 @@ echo "services=started" >> {BOOT_STATUS_FILE}
 {_supervision_block()}{snippet(after_services)}{caddy}{_health_block(wait_for_health)}echo "3lc workspace ready"
 report "boot finished"
 """
+    for seen in _recorders:
+        seen.append(script)
+    return script
+
+
+#: The lists that are told every script :func:`render_deployment_script` returns (:func:`rendered_scripts`).
+_recorders: list[list[str]] = []
+
+
+@contextlib.contextmanager
+def rendered_scripts() -> Iterator[list[str]]:
+    """Collect every script :func:`render_deployment_script` returns while the block runs, in any thread.
+
+    For checks of a provider that never hands its script out, such as the conformance suite: what its
+    ``create_deployment`` rendered can be read without a route of its own.
+    """
+    scripts: list[str] = []
+    _recorders.append(scripts)
+    try:
+        yield scripts
+    finally:
+        _recorders.remove(scripts)
 
 
 def _health_block(enabled: bool) -> str:
