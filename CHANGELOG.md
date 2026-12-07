@@ -81,6 +81,19 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   with ids validated centrally; their background work runs in the starting request's context, so it
   acts with that request's Connection. `BundleRegistry.start` names an unnamed archive after the URL
   it is given (`shared.storage_bundle.default_bundle_name`).
+- Storage is of a kind the contract defines, `bucket` (addressed by URL) or `volume` (mounted on a
+  node): `StorageKind` and `STORAGE_KINDS`. Capabilities that declare any other `storage.kind` are
+  refused, so put your own word for it ("Azure storage container") in `label`. An item may leave
+  `kind` empty, and the listing fills it from the listing's capabilities.
+- `StorageFacet.named_storage(location)`: the storage listing adds the storage a Connection's
+  installed storage rules name (every exact location, one without `*`) that the provider's own
+  listing lacks, so a Connection whose credential may not enumerate storage still offers its own.
+  `list_storage` lists and nothing more; it raises `PermissionDenied` when the account refuses the
+  listing, and the route then answers the named storage alone, or says why there is none. The item
+  is built from the location, with at most one best-effort read for a detail such as its region. A
+  provider that declares `permissions.storage` must implement `named_storage` to pass conformance,
+  which checks it answers the storage holding the schema's `example`, and that the listing and its
+  items are of a kind the contract defines.
 - Storage transfers refresh object discovery: `TransferRegistry` tells 3LC object discovery
   (`tlc.discovery.notify_write` / `notify_delete`) about every table, run and `.3lc.yaml` object a
   transfer wrote or removed, once the transfer has finished, and only for objects whose copy or
@@ -141,6 +154,11 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
 - `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
   `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
   alias of `node_type`.
+
+### Fixed
+
+- The data-source picker says why a provider's storage is missing: under the list it shows "Storage
+  of <Connection> could not be listed." with the provider's reason.
 
 ## [0.7.0] - Unreleased
 

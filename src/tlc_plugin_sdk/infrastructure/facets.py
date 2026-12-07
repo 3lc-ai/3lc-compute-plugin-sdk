@@ -171,13 +171,44 @@ class StorageFacet(ABC):
     def list_storage(self, *, fallback_url: str = "") -> StorageListing:
         """``GET /infra/storage?fallback_url=``: every storage the credentials can list.
 
+        The route adds the storage the request's Connection names (:meth:`named_storage`), so this
+        method lists and nothing more. Raise
+        :class:`~tlc_plugin_sdk.infrastructure.errors.PermissionDenied` when the account refuses
+        the listing: the route then answers the named storage alone when there is some.
+
         Args:
-            fallback_url: The deployment's project root, for a credential that may not list
-                storage: its bucket stands in for the listing.
+            fallback_url: The deployment's project root, for a call whose Connection carries no
+                storage rules (a host's own identity) and whose credential may not list storage:
+                its bucket stands in for the listing.
 
         Returns:
-            The listing (its ``capabilities`` is normally :meth:`storage_capabilities`).
+            The listing (its ``capabilities`` is normally :meth:`storage_capabilities`). An item
+            may leave ``kind`` empty for the capabilities' kind.
         """
+
+    def named_storage(self, location: str) -> StorageItem | None:
+        """The storage that holds ``location``, built from the location.
+
+        The listing route calls this for every exact location (one without a ``*``) in the
+        Connection's installed storage rules that the provider's own listing does not already
+        hold, and adds the items. A Connection's own storage is therefore offered even when its
+        credential may not enumerate storage, and when the storage lives outside what the listing
+        covers. A provider that declares ``PermissionSchema.storage`` overrides it.
+
+        The item's identity comes from the location and needs no call. An implementation may make
+        one best-effort read per item for a detail the location does not carry (its region, say).
+        It never fails for that: a read that is refused or cannot be made leaves the detail empty.
+
+        Args:
+            location: A rule's location in the provider's own grammar
+                (``s3://bucket/prefix``); the item is its bucket, container or volume.
+
+        Returns:
+            The item (``id``, ``name`` and ``url`` at least; ``url`` is ``location`` or a parent
+            of it), or ``None`` when ``location`` names no single storage.
+        """
+        del location
+        return None
 
     def create_storage(self, request: CreateStorageRequest) -> StorageItem:
         """``POST /infra/storage`` (201): create one storage.

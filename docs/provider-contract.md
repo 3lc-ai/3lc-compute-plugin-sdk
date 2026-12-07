@@ -502,7 +502,8 @@ exactly when `node_storage` is `option`.
   host, whatever `nodes` says. With it on, a node still starts only where what the account grants
   lets it.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
-  location must match, wildcards included), `access_modes` (default `read` and `read_write`; a
+  location must match, wildcards included; the wildcard character is `*`, so a location without one
+  names exact storage), `access_modes` (default `read` and `read_write`; a
   cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help`,
   `max_rules` (1 to 20; default 20) and `schemes`: every URL scheme a deployment of the provider
   serves from this storage, `scheme` among them (`["abfss", "abfs"]`; default `[scheme]`). A
@@ -1065,11 +1066,29 @@ The transfer and bundle routes are the SDK's: a provider hands back a `TransferR
 facet handed out. A copy stays within one storage: a transfer whose source and destination are on
 different registries answers 400. A transfer or bundle id the SDK does not know answers 404.
 
-`list_storage` takes `fallback_url`, the deployment's project root, for a credential that may not
-list storage: its bucket stands in for the listing. `StorageListing`: `capabilities`, `storage` (a
-list of `StorageItem`), `regions`, `account` and `region`. `StorageCapabilities`: `kind`, `label`,
-`creatable`, `upload`, `browse`, `download`, `bundle`, `delete`, `transfer`, `rename`, `default_id`
-and `upload_hint`.
+`StorageListing`: `capabilities`, `storage` (a list of `StorageItem`), `regions`, `account` and
+`region`. `StorageCapabilities`: `kind`, `label`, `creatable`, `upload`, `browse`, `download`,
+`bundle`, `delete`, `transfer`, `rename`, `default_id` and `upload_hint`.
+
+A storage `kind` is `bucket` (storage addressed by URL: an S3 bucket, an Azure container) or
+`volume` (storage mounted on a node). Readers decide by kind what they offer: a file picker offers
+buckets. A provider's own word for its storage goes in `label`. Capabilities that declare another
+kind are refused, and so is a listing with an item of another kind. An item may leave `kind`
+empty: the route fills in the listing's.
+
+The listing includes the storage a Connection names. For every exact location (one without a `*`)
+in the Connection's installed `permissions.storage` that `list_storage` did not already answer,
+the route asks `named_storage(location)` for the storage that holds it and adds the items, each
+once. The provider builds that item from the location. It may make one best-effort read per item
+for a detail the location does not carry, such as the region, and never fails for it: a refused
+read leaves the detail empty. When
+`list_storage` raises `PermissionDenied` and the Connection names storage, the answer is the named
+storage alone and not an error: a credential scoped to its own storage usually may not enumerate
+the account. A provider that declares `PermissionSchema.storage` implements `named_storage`.
+
+`list_storage` takes `fallback_url`, the deployment's project root. It serves a call whose
+Connection carries no storage rules, a host's own identity, when its credential may not list
+storage: the root's bucket stands in for the listing.
 
 `StorageItem`: `id`, `name`, `url`, `kind`, `region`, `size_gb`, `default`, `managed_by` and
 `access`. `access` (`StorageAccess`) says what the request's Connection may do in that storage, so
@@ -1136,7 +1155,10 @@ blocks marked `transitional` in the modules that must hold it. A new provider im
   `workspace.sweep` when the class names them in `WorkspaceFacet.private_operations` (for routes the
   plugin mounts itself). `TRANSITIONAL_OPERATIONS` holds the three ids.
 - `ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
-  shape, when the host sends it.
+  shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
+  two together are over the binding's size limit it sends the configuration alone: the listing route
+  then has no named storage to add, and a refused listing says the storage rules are too large, not
+  that the Connection is unverified.
 - The conformance kit's `workspaces` group checks this surface.
 
 ## 14. Testing a provider

@@ -28,11 +28,13 @@ from tlc_plugin_sdk.infrastructure import (
     NodeCapabilities,
     NodeProvider,
     NodeStateResponse,
+    PermissionSchema,
     PlacementChoice,
     PlacementField,
     StorageCapabilities,
     StorageFacet,
     StorageListing,
+    StorageLocationSchema,
 )
 from tlc_plugin_sdk.infrastructure.testing import (
     GROUPS,
@@ -258,6 +260,10 @@ def test_a_wrong_provider_is_named_check_by_check(tmp_path: Path) -> None:
             caps = super().capabilities()
             caps.account = AccountSchema(noun="A")
             caps.deployments = DeploymentCapabilities(certificate="machine")
+            # Storage rules are declared, yet named_storage() is left at its default.
+            caps.permissions = PermissionSchema(
+                storage=StorageLocationSchema(scheme="b", example="b://data/projects", pattern="^b://.+$")
+            )
             return caps
 
     report = check_provider(
@@ -271,6 +277,7 @@ def test_a_wrong_provider_is_named_check_by_check(tmp_path: Path) -> None:
         "lifecycle: a repeated create with the same node_id returns the same node (idempotent)",
         "lifecycle: DELETE /infra/nodes/{id} answers 200 twice (idempotent)",
         "storage: every True flag in storage_capabilities() has its method overridden",
+        "storage: named_storage() answers the storage that holds the storage schema's example",
         "catalog: POST /infra/catalog (gpu_node) answers a Catalog",
         "deployments: create answers addresses or a failure",
         "deployments: endpoints are the two https service urls",
@@ -279,6 +286,30 @@ def test_a_wrong_provider_is_named_check_by_check(tmp_path: Path) -> None:
         assert expected in failed, f"{expected!r} not among {sorted(failed)}"
     with pytest.raises(AssertionError, match="FAIL shape: provider equals the plugin id"):
         assert_conformant(Declared(), plugin_id="wrong", config_root=tmp_path)
+
+
+def test_storage_of_an_undefined_kind_is_caught(tmp_path: Path) -> None:
+    class Declares(FakeProvider):
+        def storage_capabilities(self) -> StorageCapabilities:
+            flags = super().storage_capabilities()
+            flags.kind = "container"  # type: ignore[assignment]
+            return flags
+
+    class Lists(FakeProvider):
+        def list_storage(self, *, fallback_url: str = "") -> StorageListing:
+            listing = super().list_storage(fallback_url=fallback_url)
+            listing.storage[0].kind = "container"  # type: ignore[assignment]
+            return listing
+
+    for provider, expected in (
+        (Declares(), "shape: GET /infra/capabilities answers 200"),
+        (Lists(), "storage: GET /infra/storage answers 200"),
+    ):
+        failures = {
+            c.name: c.detail for c in check_provider(provider, plugin_id="fake", config_root=tmp_path).failures()
+        }
+        assert expected in failures, sorted(failures)
+        assert "container" in failures[expected], failures[expected]
 
 
 def test_a_dns_facet_that_applies_half_a_change_is_caught(tmp_path: Path) -> None:

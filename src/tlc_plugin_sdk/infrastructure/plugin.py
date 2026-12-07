@@ -42,6 +42,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     NODE_OPERATIONS,
     OPERATIONS,
     PROVIDER_PATTERN,
+    STORAGE_KINDS,
     CapabilitiesResponse,
     ConnectionNodeAccess,
     ConnectionVerification,
@@ -543,8 +544,10 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     ``always`` or ``option``; ``node_storage_option`` is set exactly when ``node_storage`` is
     ``option`` and names a declared ``grant`` option of purpose ``nodes`` that does not enable
     ``node.create``; a ``node_storage`` other than ``never`` needs a storage schema and a
-    ``NodeProvider``; a storage schema allows 1 to 20 rules; ``nodes`` is set exactly when the
-    class is a ``NodeProvider`` and ``deployments`` exactly when it is a ``DeploymentProvider``.
+    ``NodeProvider``; a storage schema allows 1 to 20 rules; the storage a ``StorageFacet``
+    declares is of a kind in :data:`~tlc_plugin_sdk.infrastructure.types.STORAGE_KINDS`; ``nodes``
+    is set exactly when the class is a ``NodeProvider`` and ``deployments`` exactly when it is a
+    ``DeploymentProvider``.
 
     Args:
         plugin: The plugin whose class the declaration must agree with.
@@ -588,6 +591,8 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     storage = caps.permissions.storage
     if storage is not None and not 1 <= storage.max_rules <= _MAX_RULES:
         problems.append(f"permissions.storage: max_rules is outside 1..{_MAX_RULES}")
+    if caps.storage is not None and caps.storage.kind not in STORAGE_KINDS:
+        problems.append(f"storage.kind: {caps.storage.kind!r} is not one of {', '.join(STORAGE_KINDS)}")
     if storage is not None:
         problems += _scheme_problems(storage)
     if (caps.nodes is not None) != isinstance(plugin, NodeProvider):

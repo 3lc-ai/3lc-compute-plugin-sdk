@@ -315,7 +315,7 @@
       "sslip": true
     },
     "storage": {
-      "kind": "container",
+      "kind": "bucket",
       "label": "Azure storage container",
       "creatable": true,
       "upload": true,

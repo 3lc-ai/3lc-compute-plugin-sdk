@@ -78,12 +78,13 @@ from tlc_plugin_sdk.connections import (
     register_resolver,
     token_audience,
 )
-from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, Conflict, InvalidRequest, NotFound
+from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, Conflict, InvalidRequest, NotFound, PermissionDenied
 from tlc_plugin_sdk.infrastructure.facets import CatalogFacet, DeploymentProvider, DnsFacet, NodeProvider, StorageFacet
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin, capabilities_problems, provided_operations
 from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet, WorkspaceInstance, WorkspaceListing
 from tlc_plugin_sdk.infrastructure.types import (
     CONTRACT_GENERATION,
+    STORAGE_KINDS,
     AccessMethod,
     AccountSchema,
     Address,
@@ -867,7 +868,24 @@ class _Run:
                 header <= set(d) and isinstance(d.get("storage"), list) and isinstance(d.get("regions"), list),
                 f"keys={sorted(d)}",
             )
+            kinds = [d.get("kind"), *(i.get("kind") for i in d.get("storage") or [] if isinstance(i, dict))]
+            self.check(
+                "storage: the listing and every item are of a kind the contract defines",
+                all(kind in STORAGE_KINDS for kind in kinds),
+                f"kinds={sorted({str(kind) for kind in kinds})}, defined={list(STORAGE_KINDS)}",
+            )
         flags = plugin.storage_capabilities()
+        schema = self.caps.permissions.storage
+        if schema is not None:
+            named = plugin.named_storage(schema.example)
+            held = (
+                named is not None and bool(named.url) and (schema.example + "/").startswith(named.url.rstrip("/") + "/")
+            )
+            self.check(
+                "storage: named_storage() answers the storage that holds the storage schema's example",
+                held and (named is None or named.kind in ("", *STORAGE_KINDS)),
+                f"example={schema.example!r}, answered={named.to_dict() if named is not None else None}",
+            )
         cls = type(plugin)
         overridden = {
             "creatable": cls.create_storage is not StorageFacet.create_storage,
@@ -1613,6 +1631,8 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             "fake-data": {"train/a.jpg": b"a" * 10, "train/b.jpg": b"b" * 20, "readme.txt": b"hello"}
         }
         self.leftovers: list[str] = []
+        #: The account refuses to enumerate storage, as a credential scoped to named storage is refused.
+        self.refuse_storage_listing = False
         self.shared_ingress = True
         self.requires_connection = False
         self.node_access: dict[str, dict[str, Any]] = {}
@@ -2009,6 +2029,9 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         return StorageCapabilities(kind="bucket", label="Fake bucket", default_id=self.settings.load().default_storage)
 
     def list_storage(self, *, fallback_url: str = "") -> StorageListing:
+        if self.refuse_storage_listing:
+            msg = "The fake account does not let these credentials list its buckets"
+            raise PermissionDenied(msg)
         default = self.settings.load().default_storage
         return StorageListing(
             capabilities=self.storage_capabilities(),
@@ -2026,6 +2049,14 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             ],
             regions=[Region(id="fake-1", name="Fake region 1")],
         )
+
+    def named_storage(self, location: str) -> StorageItem | None:
+        try:
+            bucket = _split(location)[0]
+        except InvalidRequest:
+            return None
+        url = f"fake://{bucket}"
+        return StorageItem(id=bucket, name=bucket, url=url, region="fake-1", access=self._storage_access(url))
 
     @staticmethod
     def _storage_access(url: str) -> StorageAccess | None:
