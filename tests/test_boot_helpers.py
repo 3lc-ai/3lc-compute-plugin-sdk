@@ -11,6 +11,7 @@ from tlc_plugin_sdk.infrastructure.deployment_boot import apply_deployment_boot
 from tlc_plugin_sdk.infrastructure.node_boot import (
     CONTAINER,
     COPY_ENV_NAMES_ENV,
+    MACHINE,
     USER,
     WORKER_ENV_NAMES_ENV,
     apply_node_boot,
@@ -153,6 +154,9 @@ def test_own_machine_start_uses_filtered_environment(tmp_path):
         "TLC_API_KEY": "inherited-host",
         "TLC_NODE_CORE_SPEC": "inherited-directive",
         "PROVIDER_CREDENTIAL": "inherited-cloud",
+        "TLC_NODE_CREDENTIAL": "previous-node-credential",
+        "TLC_NODE_TERMINATE_CMD": "previous-node-terminate",
+        "TLC_NODE_FUTURE_CONTROL": "previous-node-control",
     }
     result = subprocess.run(["bash", "-c", fragment], text=True, capture_output=True, check=True, env=inherited)
     environment = json.loads(result.stdout)
@@ -160,4 +164,48 @@ def test_own_machine_start_uses_filtered_environment(tmp_path):
     assert environment["NOVEL_IDENTITY"] == "node"
     assert "TLC_NODE_CORE_SPEC" not in environment and "host-key" not in result.stdout
     assert environment["TLC_COMPUTE_UV"] == layout.uv
-    assert not {"TLC_API_KEY", "TLC_NODE_CORE_SPEC", "PROVIDER_CREDENTIAL"} & environment.keys()
+    assert (
+        not {
+            "TLC_API_KEY",
+            "TLC_NODE_CORE_SPEC",
+            "PROVIDER_CREDENTIAL",
+            "TLC_NODE_CREDENTIAL",
+            "TLC_NODE_TERMINATE_CMD",
+            "TLC_NODE_FUTURE_CONTROL",
+        }
+        & environment.keys()
+    )
+    explicit = render_node_agent_start(request(env={"TLC_NODE_CREDENTIAL": "this-node-credential"}), layout=layout)
+    result = subprocess.run(["bash", "-c", explicit], text=True, capture_output=True, check=True, env=inherited)
+    assert json.loads(result.stdout)["TLC_NODE_CREDENTIAL"] == "this-node-credential"
+
+
+@pytest.mark.parametrize("layout", [USER, MACHINE, CONTAINER])
+def test_render_clears_undeclared_inherited_node_controls(layout):
+    import os
+    import subprocess
+
+    script = render_node_script(
+        request(env={"TLC_NODE_CREDENTIAL": "explicit"}), layout=layout, default_compute_spec="3lc-compute"
+    )
+    # Run the actual renderer's environment boundary without provisioning or installing software.
+    start = script.index("for _tlc_inherited_name")
+    end = script.index("unset _tlc_inherited_name", start) + len("unset _tlc_inherited_name")
+    boundary = script[start:end]
+    probe = (
+        boundary
+        + '\nprintf "%s|%s|%s" "${TLC_NODE_CREDENTIAL-}" "${TLC_NODE_FUTURE_CONTROL-}" "${TLC_NODE_TERMINATE_CMD-}"'
+    )
+    result = subprocess.run(
+        ["bash", "-c", probe],
+        text=True,
+        capture_output=True,
+        check=True,
+        env={
+            **os.environ,
+            "TLC_NODE_CREDENTIAL": "explicit",
+            "TLC_NODE_FUTURE_CONTROL": "stale",
+            "TLC_NODE_TERMINATE_CMD": "stale",
+        },
+    )
+    assert result.stdout == ("explicit||" if layout.inherit_env else "||")

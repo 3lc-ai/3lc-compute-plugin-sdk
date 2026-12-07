@@ -308,8 +308,19 @@ def _excluded_names(drop_env: Sequence[str]) -> tuple[str, ...]:
     )
 
 
-def _unset_environment(drop_env: Sequence[str]) -> str:
-    return "unset " + " ".join(_excluded_names(drop_env)) + "\n"
+def _unset_environment(drop_env: Sequence[str], *, inherited_names: Sequence[str] = ()) -> str:
+    # Container platforms supply the declared environment. Every other inherited node control belongs
+    # to a different launch and must not select credentials, commands, or forwarding policy for this one.
+    keep = "|".join(env_key(name) for name in inherited_names if name.startswith("TLC_NODE_"))
+    skip = f"case $_tlc_inherited_name in {keep}) continue ;; esac\n" if keep else ""
+    return (
+        "for _tlc_inherited_name in ${!TLC_NODE_@}; do\n"
+        + skip
+        + 'unset "$_tlc_inherited_name"\ndone\nunset _tlc_inherited_name\n'
+        + "unset "
+        + " ".join(_excluded_names(drop_env))
+        + "\n"
+    )
 
 
 def node_environment(
@@ -688,7 +699,10 @@ def render_node_script(
         preamble(log_file=layout.log_file, progress=layout.progress, home=layout.home, on_failure=on_failure)
         + 'report "$stage"\n'
         + f"(umask 077 && mkdir -p {shell_path(layout.root)})\n"
-        + _unset_environment((*drop_env, TERMINATE_ENV) if ends else drop_env)
+        + _unset_environment(
+            (*drop_env, TERMINATE_ENV) if ends else drop_env,
+            inherited_names=tuple(agent_env) if layout.inherit_env else (),
+        )
         + exports
         + terminate
         + _files_block(files or {})
