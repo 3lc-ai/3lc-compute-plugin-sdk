@@ -194,6 +194,7 @@ class Manifest:
         credential_routes: The custom routes that receive it (``[runtime] credential_routes``).
         data_inputs: Dotted keys into the run body naming data the run reads (``[runtime] data_inputs``).
         data_outputs: Dotted keys naming places the run writes to (``[runtime] data_outputs``).
+        ui_capabilities: What the plugin's page asks the Hub for (``[ui] capabilities``), e.g. ``keep``.
     """
 
     id: str
@@ -204,6 +205,7 @@ class Manifest:
     credential_routes: tuple[str, ...] = field(default=())
     data_inputs: tuple[str, ...] = field(default=())
     data_outputs: tuple[str, ...] = field(default=())
+    ui_capabilities: tuple[str, ...] = field(default=())
 
 
 def _toml_load(path: Path) -> dict[str, Any]:
@@ -221,7 +223,7 @@ def read_manifest(plugin_dir: str | Path) -> Manifest:
         plugin_dir: The directory holding the manifest (e.g. ``src/tlc_plugin_aws``).
 
     Returns:
-        The manifest's id, entrypoint, kind, credential declarations and data keys.
+        The manifest's id, entrypoint, kind, credential declarations, data keys and page capabilities.
 
     Raises:
         FileNotFoundError: When neither file holds a manifest.
@@ -259,6 +261,8 @@ def read_manifest(plugin_dir: str | Path) -> Manifest:
         if credential_routes and not credentials:
             msg = f"{path}: [runtime] credential_routes needs [runtime] credentials to say which service"
             raise ValueError(msg)
+        ui = table.get("ui")
+        asked = ui.get("capabilities") if isinstance(ui, dict) else None
         return Manifest(
             id=plugin_id,
             entrypoint=str(entrypoint),
@@ -268,6 +272,7 @@ def read_manifest(plugin_dir: str | Path) -> Manifest:
             credential_routes=credential_routes,
             data_inputs=data_inputs,
             data_outputs=data_outputs,
+            ui_capabilities=tuple(c for c in asked if isinstance(c, str)) if isinstance(asked, list) else (),
         )
     msg = f"No plugin manifest (plugin.toml or [tool.tlc-compute] in pyproject.toml) in {directory}"
     raise FileNotFoundError(msg)
