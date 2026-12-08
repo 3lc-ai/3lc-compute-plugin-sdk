@@ -102,6 +102,18 @@ async function main() {
   assert.equal(JSON.stringify(sent.at(-1).args), JSON.stringify(['n3']));
   answers['intent.done'] = () => ({ok: false, error: {code: 'busy', message: 'The page is not shown.'}});
   await assert.rejects(API.intent.done('n3'), error => error.code === 'busy');
+  // A node's cost label reads the record's rate in the record's own currency; an unknown rate is "-".
+  const cost = node => API.nodeHourlyCost(node);
+  assert.equal(cost({hourly_rate: 1.21}), '≈ $1.21/h');
+  assert.equal(cost({hourly_rate: 0.3, currency: 'EUR', pricing: 'spot'}), 'Spot estimate €0.30/h');
+  assert.equal(cost({hourly_rate: 12.5, currency: 'NOK'}).replace(/\s/g, ' '), '≈ NOK 12.50/h');
+  assert.equal(cost({hourly_rate: 0.085, currency: 'USD'}), '≈ $0.085/h');
+  assert.equal(cost({hourly_rate: 0.05, currency: ''}), '≈ $0.05/h');
+  assert.equal(cost({hourly_rate: 3, currency: 'not a code'}), '≈ 3.00 not a code/h');
+  for (const unknown of [{}, {hourly_rate: null}, {hourly_rate: 0}, {hourly_rate: 0.0004}, {hourly_rate: -1}, {hourly_rate: '1.2'}, {hourly_rate: NaN}]) {
+    assert.equal(cost(unknown), '-');
+  }
+  assert.equal(API.nodeHourlyCost(), '-');
   console.log('node create calls passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

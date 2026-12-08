@@ -275,10 +275,21 @@
         word = word.replace(/_/g, ' ');
         return word ? word.charAt(0).toUpperCase() + word.slice(1) : '';
       },
+      // The rate the node's record carries, in the record's own currency (US dollars when it names none), never
+      // converted. A rate that is unknown, or rounds to zero at the three decimals shown, is "-". The rule and the
+      // print are the catalogue table's (shared/catalog_table.py: priced, money).
       nodeHourlyCost: function (node) {
         var rate = node.hourly_rate;
-        if (typeof rate !== 'number' || !isFinite(rate) || rate < 0) return 'Cost unavailable';
-        return (node.pricing === 'spot' ? 'Spot estimate ' : '≈ ') + '$' + rate.toFixed(rate > 0 && rate < 0.1 ? 3 : 2) + '/h';
+        if (typeof rate !== 'number' || !isFinite(rate) || rate < 0.0005) return '-';
+        var least = rate < 100 ? 2 : 0, most = rate < 0.1 ? 3 : least;
+        var code = typeof node.currency === 'string' && node.currency ? node.currency : 'USD';
+        var amount;
+        try {
+          amount = new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: least, maximumFractionDigits: most, useGrouping: false }).format(rate);
+        } catch (error) {
+          amount = (most > least ? rate.toFixed(most).replace(/0$/, '') : rate.toFixed(least)) + ' ' + code;
+        }
+        return (node.pricing === 'spot' ? 'Spot estimate ' : '≈ ') + amount + '/h';
       },
       failureSummary: function (detail, max) {
         var text = String(detail || '').replace(/\s+/g, ' ').trim();

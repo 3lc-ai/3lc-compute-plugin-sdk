@@ -496,7 +496,8 @@ export interface PluginApi {
    * A cost label for a node, from the hourly quote the host saved when the node was
    * created (`hourly_rate`, a provider's `CreateNodeResponse.hourly_rate`) or from this
    * browser's cached quote for the same node. No pricing request is made. Returns a
-   * USD/hour label ("≈ $1.21/h", "Spot estimate $0.30/h") or "Cost unavailable".
+   * per-hour label in the record's own `currency`, US dollars when it names none ("≈ $1.21/h",
+   * "Spot estimate €0.30/h"), never converted, or "-" when the rate is unknown.
    * `node` is a record as `GET /api/infra/nodes` returns it; `node_type` is the node
    * kind the provider was asked for. Optional — older hosts do not define it.
    */
@@ -508,6 +509,7 @@ export interface PluginApi {
     pricing?: string;
     created_at?: number;
     hourly_rate?: number | null;
+    currency?: string;
   }): string;
 
   /**
