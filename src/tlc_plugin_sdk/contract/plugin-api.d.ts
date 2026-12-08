@@ -348,6 +348,11 @@ export interface PluginResult {
   [key: string]: unknown;
 }
 
+/** The plugin's check of its page's form (`PluginApi.state.check`). */
+export type PluginCheckVerdict =
+  | { ok: true; title?: string; facts?: Record<string, unknown> }
+  | { ok: false; problems: { field?: string; message: string }[]; text: string };
+
 /** One field's value in `PluginApi.state.values()`. */
 export type PluginFieldValue = string | number | boolean | null | Array<string | number | null>;
 
@@ -389,8 +394,18 @@ export interface PluginApi {
    * one name, the chosen value of a radio group (null when none), the selected values of a multiple select, and
    * the text of anything else. On a kept page the runtime also keeps the form and gives it back when the page
    * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
+   * `check(onVerdict)`: the plugin's `POST /check` (its request model, then its `check()`) of the form as it is, and
+   * again 300 ms after each edit; `onVerdict` hears null while no answer holds for the form as it is, then the
+   * answer, `{ok: true, title, facts}` or `{ok: false, problems, text}`, `text` being the problems as one sentence,
+   * each field named by its `<label>`. Nothing is asked while a field the request model requires is empty. Returns
+   * a function that stops it. `start()`: the plugin's job with the form as its body; resolves the service's answer
+   * (`{job_id, ...}`) or rejects with its reason as the error's message (`''` when it gave none).
    */
-  state?: { values(): Record<string, PluginFieldValue> };
+  state?: {
+    values(): Record<string, PluginFieldValue>;
+    check?(onVerdict: (verdict: PluginCheckVerdict | null) => void): () => void;
+    start?(): Promise<{ job_id: string; [key: string]: unknown }>;
+  };
   /**
    * The page's own commands, for the Assistant: `handle(name, spec, fn)` offers one, under a lowercase name, with a
    * description and the JSON Schema of its arguments; the Hub lists it with the page and checks a call's arguments

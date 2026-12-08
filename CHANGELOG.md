@@ -196,6 +196,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   `request.title()` and its `request` output is the validated request. The plugin's page starts from
   it too: a field named as one of the model's properties gets its default and range (`minimum`,
   `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
+  `PLUGIN_API.state.check(onVerdict)` gives the page that check of its form as it is edited (the
+  problems as one sentence, each field named by its label), and `PLUGIN_API.state.start()` starts
+  the job with the form.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
   of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
   with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it

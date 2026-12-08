@@ -265,6 +265,26 @@ number or range input (`null` when empty), `true`/`false` for a single checkbox,
 values for several checkboxes of one name, the chosen value of a radio group (`null` when none),
 the selected values of a multiple select, and the text of anything else.
 
+A plugin with a request model (see the plugin guide) checks the form before its job runs. The page
+asks with `API.state.check` and starts with `API.state.start`:
+
+```javascript
+API.state.check(verdict => {
+  run.disabled = !verdict || !verdict.ok;
+  problems.textContent = verdict && !verdict.ok ? verdict.text : '';
+});
+run.onclick = () => API.state.start().then(job => follow(job.job_id), error => showToast(error.message));
+```
+
+`check` posts the form to the plugin's `/check` when the page starts and again 300 ms after each
+edit. The callback hears `null` while no answer holds for the form as it is (a field the model
+requires is empty, an answer is on its way, the request failed), then the plugin's answer:
+`{ok: true, title, facts}`, or `{ok: false, problems, text}` where `text` is the problems as one
+sentence, each field named by the `<label>` of its input. `check` returns a function that stops it;
+the page's disposal stops it too. `start` runs the plugin's job with `API.state.values()` as its
+body and resolves the service's answer (`{job_id, ...}`), or rejects with the reason the service
+gave as the error's message.
+
 ### Reset
 
 A kept page gets a Reset button in its heading, the same on every page: put the page's title in

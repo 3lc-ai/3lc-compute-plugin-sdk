@@ -34,6 +34,8 @@
   var TERMINAL = ['completed', 'failed', 'cancelled'];
   // How long a kept page's form waits after the last edit before it is sent to the Hub to keep.
   var STATE_SAVE_DELAY_MS = 300;
+  // How long after an edit the plugin's check is asked about the form (`state.check`).
+  var CHECK_DELAY_MS = 300;
   // Inputs whose value is never kept: secrets, files, and the ones that are not values a person chose.
   var UNKEPT_INPUT_TYPES = ['password', 'file', 'hidden', 'submit', 'button', 'reset', 'image'];
   var RESET_LABEL = 'Reset';
@@ -50,6 +52,8 @@
   var disposers = [];
   var pageTools = {};
   var toolsQueued = false, toolsSaid = false;
+  // The run's request model, as the page carries it (applyRequestModel); null when the plugin has none.
+  var requestSchema = null;
   function onDispose(callback) {
     if (disposed) { callback(); return function () {}; }
     disposers.push(callback);
@@ -661,6 +665,71 @@
         .then(function (answer) { return answer === true; });
     }
 
+    // The plugin's check (POST /check: its request model, then its check()) of the form as it is, and again a moment
+    // after each edit: onVerdict(null) while none holds for the form as it is, then the check's answer, with its
+    // problems as one sentence (`text`), each field named by its label. Nothing is asked while a field the model
+    // requires is empty. Returns a function that stops it.
+    function checkForm(onVerdict) {
+      var asked = 0, timer = null, stopped = false;
+      function heard(mine, verdict) { if (!stopped && mine === asked) onVerdict(verdict); }
+      function ask() {
+        var mine = ++asked, values = formValues(root);
+        var missing = ((requestSchema && requestSchema.required) || []).some(function (name) {
+          return name in values && empty(values[name]);
+        });
+        if (missing) { heard(mine, null); return; }
+        computeRequest('/api/plugins/' + encodeURIComponent(api.pluginId) + '/check', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values),
+        }).then(function (response) { return response.ok ? response.json() : null; }).then(function (answer) {
+          heard(mine, verdictOf(answer));
+        }, function () { heard(mine, null); });
+      }
+      function soon() {
+        clearTimeout(timer);
+        heard(++asked, null);
+        timer = setTimeout(ask, CHECK_DELAY_MS);
+      }
+      root.addEventListener('input', soon, true);
+      root.addEventListener('change', soon, true);
+      ask();
+      function stop() {
+        stopped = true;
+        clearTimeout(timer);
+        root.removeEventListener('input', soon, true);
+        root.removeEventListener('change', soon, true);
+      }
+      onDispose(stop);
+      return stop;
+    }
+    function empty(value) {
+      return value === null || value === undefined || (typeof value === 'string' && !value.trim())
+        || (Array.isArray(value) && !value.length);
+    }
+    function verdictOf(answer) {
+      if (!answer || typeof answer.ok !== 'boolean') return null;
+      if (answer.ok) return answer;
+      var text = (answer.problems || []).map(function (problem) {
+        var label = problem.field ? labelOf(problem.field) : '';
+        return (label ? label + ': ' : '') + problem.message;
+      }).join(' ');
+      return Object.assign({}, answer, { text: text });
+    }
+    function labelOf(name) {
+      var field = Array.prototype.filter.call(root.querySelectorAll('[name]'), function (el) {
+        return el.getAttribute('name') === name;
+      })[0];
+      var label = field && field.id ? root.querySelector('label[for="' + CSS.escape(field.id) + '"]') : null;
+      return label ? label.textContent.trim() : '';
+    }
+    // The plugin's job, with the form as its body: resolves the service's answer ({job_id, ...}), or rejects with
+    // its reason as the error's message ('' when it gave none).
+    function startJob() {
+      return api.jobs.start(api.pluginId, formValues(root)).then(function (answer) {
+        if (answer && answer.job_id) return answer;
+        throw new Error(String((answer && (answer.error || answer.detail)) || ''));
+      });
+    }
+
     var api = {
       lifecycle: { onDispose: onDispose },
       protocol: PROTOCOL,
@@ -730,8 +799,9 @@
       layout: { mode: init.layout === 'fill' ? 'fill' : 'flow' },
       format: { date: formatLocalDate },
       ui: { toast: toast, confirm: confirm },
-      // The page's named fields as a run body (their names are the body's keys).
-      state: { values: function () { return formValues(root); } },
+      // The page's named fields as a run body (their names are the body's keys), the plugin's check of them, and the
+      // job they start.
+      state: { values: function () { return formValues(root); }, check: checkForm, start: startJob },
       // The page's own commands, for the Assistant: what a person could do on the page, as a call with typed inputs.
       tools: { handle: handleTool },
       data: data,
@@ -893,6 +963,7 @@
     block.parentNode.removeChild(block);
     var schema;
     try { schema = JSON.parse(block.textContent); } catch (error) { return; }
+    requestSchema = schema;
     var properties = (schema && schema.properties) || {};
     Object.keys(properties).forEach(function (name) {
       var property = properties[name];

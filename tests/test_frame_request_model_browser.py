@@ -94,3 +94,80 @@ def test_a_pages_fields_get_the_models_defaults_and_ranges_where_the_markup_sets
     assert frame.evaluate("blocks") == 0, "the model is read, not left in the page nor run"
     assert errors == []
     page.close()
+
+
+class CutRequest(RunRequest):
+    """Cut a table."""
+
+    tool: ClassVar[str] = "cut"
+    table_url: str = Field(min_length=1)
+    share: int = Field(70, ge=1, le=98)
+
+
+CUT_PAGE = """<input id="cut-table" name="table_url"><label for="cut-share">Share</label>
+<input type="range" id="cut-share" name="share"><script>window.verdicts = [];
+PLUGIN_API.state.check(verdict => verdicts.push(verdict));</script>"""
+
+# A Hub that answers the frame's requests as Compute: the plugin's check (a share over 90 is too much) and its run.
+CUT_HOST = """<!doctype html><iframe src="https://compute.test/frame?hub=https://hub.test"></iframe><script>
+window.requests = [];
+window.runAnswer = {job_id: 'j1', status: 'queued'};
+addEventListener('message', event => {
+  if (event.origin !== 'https://compute.test' || event.data.type !== 'ready') return;
+  const channel = new MessageChannel();
+  channel.port1.onmessage = message => {
+    const data = message.data;
+    if (data.type !== 'call' || data.method !== 'compute.request') return;
+    const [url, options] = data.args, body = options.body ? JSON.parse(options.body) : null;
+    requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
+    const answer = url.endsWith('/check')
+      ? (body.share > 90 ? {ok: false, problems: [{field: 'share', message: 'Too much'}]} : {ok: true, title: 'Cut'})
+      : runAnswer;
+    channel.port1.postMessage({v: 1, type: 'reply', id: data.id, ok: true, value: {status: 200, statusText: 'OK',
+      headers: {'content-type': 'application/json'}, body: JSON.stringify(answer)}});
+  };
+  event.source.postMessage({v: 1, type: 'init', pluginId: 'cut', html: HTML,
+    config: {compute_service_url: 'https://compute.test'}}, event.origin, [channel.port2]);
+});
+</script>"""
+
+
+def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    html = json.dumps(request_schema_block(CutRequest) + CUT_PAGE).replace("</", "<\\/")
+    host = CUT_HOST.replace("HTML", html)
+    page.route("https://hub.test/**", lambda route: route.fulfill(content_type="text/html", body=host))
+    page.route(
+        "https://compute.test/**",
+        lambda route: route.fulfill(
+            content_type="text/javascript" if route.request.url.endswith("frame.js") else "text/html",
+            body=frame_runtime_script() if route.request.url.endswith("frame.js") else FRAME,
+        ),
+    )
+    page.goto("https://hub.test/")
+    frame = next(frame for frame in page.frames if frame.url.startswith("https://compute.test/"))
+    frame.wait_for_function("() => verdicts.length === 1")
+    assert frame.evaluate("verdicts") == [None]
+    assert page.evaluate("requests") == [], "the table the model requires is empty: nothing asked"
+
+    frame.fill("#cut-table", "s3://b/t")
+    frame.wait_for_function("() => verdicts.at(-1) !== null")
+    assert page.evaluate("requests") == [["/api/plugins/cut/check", {"table_url": "s3://b/t", "share": 70}]]
+    assert frame.evaluate("verdicts.at(-1)") == {"ok": True, "title": "Cut"}
+
+    frame.evaluate(
+        "() => { const share = document.getElementById('cut-share'); share.value = 95;"
+        " share.dispatchEvent(new Event('input', {bubbles: true})); }"
+    )
+    frame.wait_for_function("() => verdicts.at(-1) !== null && verdicts.at(-1).ok === false")
+    assert frame.evaluate("verdicts.at(-1).text") == "Share: Too much"
+
+    started = "() => PLUGIN_API.state.start().then(answer => answer.job_id, error => 'refused: ' + error.message)"
+    assert frame.evaluate(started) == "j1"
+    assert page.evaluate("requests.at(-1)") == ["/api/plugins/cut/run", {"table_url": "s3://b/t", "share": 95}]
+    page.evaluate("runAnswer = {error: 'No room'}")
+    assert frame.evaluate(started) == "refused: No room"
+    assert errors == []
+    page.close()
