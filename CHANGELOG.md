@@ -185,6 +185,23 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   invalid (`checkValidity()`, `validationMessage`) and fires `change`, so a gate reading it runs
   again. The frame's `TlcData` keeps its data readable while `invalidate()` and `load()` read it
   again, as the Hub's own does.
+- **One model for what a job runs with.** A plugin declares a `RunRequest` subclass
+  (`tlc_plugin_sdk.request`) as `ComputePlugin.request_model`: the job's fields, defaults, bounds and
+  descriptions, closed to anything else. The SDK validates every run body with it before `run_job`
+  and hands the result over as `ctx.request`; a body it refuses is the job's error, one line per
+  field. The host's keys (`HOST_KEYS`, and every key starting with `_`) are removed first and can't
+  be a request's fields. `POST /check` answers a body with `{"ok": true, "facts": …}` from the
+  plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}]}`, so a page
+  and the host can ask before a job runs. When a job starts, its `title` output is
+  `request.title()` and its `request` output is the validated request.
+- **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
+  of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
+  with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it
+  (fields, the docstring as the description, and `jobOutputs`, the schemas of the outputs it names
+  in `outputs`), and `stale_tools(plugin_dir)` keeps a test watching it. Needs a Compute Service
+  with MCP.
+- `ctx.request_host(operation, payload)` asks the host for a service through the job's own channel,
+  for plugins the host grants `host_services`.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`

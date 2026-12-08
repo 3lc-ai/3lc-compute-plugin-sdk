@@ -122,6 +122,9 @@ class JobContext:
 
     ``project_root_url`` (a property) is the root the job writes to — see there.
 
+    ``request`` is the run body validated by the plugin's ``request_model`` (an instance of it),
+    set by the worker before ``run_job``; ``None`` for a plugin without one.
+
     """
 
     def __init__(
@@ -168,6 +171,8 @@ class JobContext:
         self._sink = sink
         self._cancel = cancel_event
         self._project_root: str | None = None
+        # The plugin's own request model instance; its type is the plugin's.
+        self.request: Any = None
 
     @property
     def credential(self) -> SecretToken | None:
@@ -266,7 +271,8 @@ class JobContext:
 
         Args:
             name: A letter, then letters, digits or underscores; at most 64 characters.
-            value: Any JSON value, at most 64 KiB encoded.
+            value: Any JSON value, at most 64 KiB encoded; a pydantic model (or a list of them) is
+                reported as its JSON.
 
         Raises:
             ValueError: When the name is not such a name, or the value is larger.
@@ -275,6 +281,10 @@ class JobContext:
         if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,63}", name):
             msg = "Invalid job output name"
             raise ValueError(msg)
+        if hasattr(value, "model_dump"):
+            value = value.model_dump(mode="json")
+        elif isinstance(value, list) and value and all(hasattr(item, "model_dump") for item in value):
+            value = [item.model_dump(mode="json") for item in value]
         if len(json.dumps(value, allow_nan=False).encode()) > 65536:
             msg = "Job output exceeds 64 KiB"
             raise ValueError(msg)

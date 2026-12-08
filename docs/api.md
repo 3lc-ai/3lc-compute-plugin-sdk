@@ -18,6 +18,17 @@ package's own docstrings.
 .. autodata:: tlc_plugin_sdk.SDK_CONTRACT_VERSION
 ```
 
+## Request models
+
+```{eval-rst}
+.. automodule:: tlc_plugin_sdk.request
+   :members: RunRequest, RequestProblems, HOST_KEYS, plugin_fields, validate_request
+
+.. autofunction:: tlc_plugin_sdk.mcp.request_tool
+
+.. autofunction:: tlc_plugin_sdk.mcp.stale_tools
+```
+
 `SDK_CONTRACT_VERSION` is the one contract axis: this package's own version — the
 dependency *pin* a plugin resolves against (`3lc-compute-plugin-sdk>=X,<Y`) and the version
 of both the Python surface (`ComputePlugin` / `JobContext`) and the browser surface

@@ -492,6 +492,7 @@ class _Job:
             # bound for no-argument ``current_credential()`` and never keyed in the service map.
             unkeyed = None if self.ctx.credentials else self.ctx.credential
             with _alias_overrides(self.ctx), bound_credentials(self.ctx.credentials), bound_credential(unkeyed):
+                _take_request(self._plugin, self.ctx)
                 self._plugin.run_job(self.ctx)
             status = "cancelled" if self.ctx.cancelled else "completed"
             terminal: dict[str, Any] = {"event": "done", "status": status, "job_id": self.job_id}
@@ -510,6 +511,33 @@ class _Job:
         self._ended.set()
         if self._on_end is not None:
             self._on_end(self.job_id)
+
+
+def _take_request(plugin: ComputePlugin, ctx: JobContext) -> None:
+    """Validate and check the run body with the plugin's request model, and report what the job runs with.
+
+    A body the model or the plugin's check refuses fails the job with the problems' sentences. The
+    ``title`` output names the job; the ``request`` output is what it runs with, the model's JSON
+    (never the raw body, which may carry signed URLs).
+    """
+    model = getattr(type(plugin), "request_model", None)
+    if model is None:
+        return
+    from tlc_plugin_sdk.request import RequestProblems, validate_request
+
+    try:
+        request = validate_request(model, ctx.params)
+        plugin.check(request)
+    except RequestProblems as problems:
+        raise JobFailed(str(problems)) from None
+    ctx.request = request
+    title = request.title()
+    if title:
+        ctx.output("title", title[:200])
+    try:
+        ctx.output("request", request)
+    except ValueError:
+        logger.info("The request of job %s is too large to report", ctx.job_id)
 
 
 def _kill_job_process(process: BaseProcess) -> None:

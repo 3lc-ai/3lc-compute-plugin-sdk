@@ -31,7 +31,8 @@ def _runner() -> str:
     value = os.environ.get("TLC_AGENT_RUNNER", "")
     path = Path(value)
     if not value or not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
-        raise RuntimeUnavailable("Select a Linux Agent node with an isolated Python runtime")
+        msg = "Select a Linux Agent node with an isolated Python runtime"
+        raise RuntimeUnavailable(msg)
     return str(path)
 
 
@@ -39,10 +40,12 @@ def workspace_root() -> Path:
     """The host-owned location for temporary generated-code workspaces."""
     value = os.environ.get("TLC_AGENT_WORK_ROOT", "")
     if not value or not Path(value).is_absolute():
-        raise RuntimeUnavailable("The Agent node has not configured a Python workspace root")
+        msg = "The Agent node has not configured a Python workspace root"
+        raise RuntimeUnavailable(msg)
     root = Path(value)
     if root.is_symlink() or not root.is_dir():
-        raise RuntimeUnavailable("The Agent workspace root is unavailable")
+        msg = "The Agent workspace root is unavailable"
+        raise RuntimeUnavailable(msg)
     return root
 
 
@@ -61,7 +64,8 @@ class Workspace:
 def wrap(argv: list[str], workspace: Workspace) -> tuple[list[str], str]:
     """Wrap a Python program while preserving its stdin/stdout streaming protocol."""
     if len(argv) not in (4, 5) or argv[1:-1] not in (["-I", "-c"], ["-I", "-u", "-c"]):
-        raise ValueError("Agent runtime accepts isolated Python programs only")
+        msg = "Agent runtime accepts isolated Python programs only"
+        raise ValueError(msg)
     return (
         [
             _runner(),
@@ -83,10 +87,12 @@ def status() -> dict[str, object]:
             [_runner(), "--status"], capture_output=True, text=True, env=environment(), timeout=10, check=True
         )
         if len(result.stdout) > 8192:
-            raise RuntimeUnavailable("Invalid Agent runtime response")
+            msg = "Invalid Agent runtime response"
+            raise RuntimeUnavailable(msg)
         value = json.loads(result.stdout)
         if not isinstance(value, dict) or type(value.get("available")) is not bool:
-            raise RuntimeUnavailable("Invalid Agent runtime response")
+            msg = "Invalid Agent runtime response"
+            raise RuntimeUnavailable(msg)
         return value
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         return {"available": False, "mechanism": "none", "reason": str(error)}

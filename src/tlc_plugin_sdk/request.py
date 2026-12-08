@@ -1,0 +1,137 @@
+# Copyright 2026 3LC Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""One model for what a job runs with: its page's fields, its run body, its MCP tool's arguments.
+
+A plugin declares a :class:`RunRequest` subclass as ``request_model`` on its
+:class:`~tlc_plugin_sdk.ComputePlugin`. From that one model the SDK
+
+- validates every run body before ``run_job`` and hands the result to it as ``ctx.request``;
+- serves the plugin's ``POST /check`` route: the same validation, then the plugin's ``check()``;
+- reports the job's ``title`` and ``request`` outputs when the job starts;
+- writes the plugin's MCP tool (:func:`tlc_plugin_sdk.mcp.request_tool`).
+
+The run body also carries keys the host owns: who the job runs for, where it runs and writes,
+its credentials. Those are :data:`HOST_KEYS`, plus every key that starts with an underscore; they
+are never a request's fields, and :func:`plugin_fields` removes them before a model sees a body.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, ClassVar
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+#: Run-body keys that belong to the host, never to a plugin's request: what the host stamps (the
+#: project root, the project, the job's id and title) and what it routes by (the run target, the
+#: Connections a run may use, the data prepares it waits for). Keys starting with ``_`` are the
+#: host's and the worker's too (identity, credentials, alias overrides, values ``prepare_job``
+#: hands over). A plugin reads them through ``ctx``, never as request fields.
+HOST_KEYS: frozenset[str] = frozenset({
+    "project_root_url",
+    "expected_project_root_url",
+    "project_name",
+    "run_target",
+    "credential_connection_id",
+    "credential_connection_ids",
+    "prepare_job_ids",
+    "job_id",
+    "title",
+    "run_name",
+})
+
+
+def is_host_key(key: str) -> bool:
+    """Whether a run-body key belongs to the host (see :data:`HOST_KEYS`)."""
+    return key.startswith("_") or key in HOST_KEYS
+
+
+def plugin_fields(body: Mapping[str, Any]) -> dict[str, Any]:
+    """The run body without the host's keys: what a request model validates."""
+    return {key: value for key, value in body.items() if not is_host_key(key)}
+
+
+class RunRequest(BaseModel):
+    """Base of a plugin's request model: closed, and named the way its page names its fields.
+
+    Subclass it with the job's fields, their defaults, bounds and descriptions; the class
+    docstring says what a job does (it becomes the MCP tool's description). Fields with the
+    names of host keys are refused when the class is defined.
+
+    Class attributes:
+        tool: The MCP tool's name (letters, digits, underscores); empty for no tool.
+        tool_title: The tool's title, as a person reads it in an approval.
+        outputs: The job outputs other programs read, by name: each one's type, a model or any
+            type pydantic describes (``list[Split]``). They are described with the tool, and a job
+            reports them with ``ctx.output(name, value)``.
+
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: ClassVar[str] = ""
+    tool_title: ClassVar[str] = ""
+    outputs: ClassVar[Mapping[str, Any]] = {}  # name -> a type form (a model, list[Model], ...)
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        taken = sorted(name for name in cls.model_fields if is_host_key(name))
+        if taken:
+            msg = f"{cls.__name__} names host keys as fields: {', '.join(taken)}"
+            raise TypeError(msg)
+
+    def title(self) -> str:
+        """The job's name on its card and in the Queue; empty leaves the plugin's name.
+
+        Override it to tell two jobs apart at a glance (Split: the table and the ratio).
+        """
+        return ""
+
+
+class RequestProblems(ValueError):
+    """A run body the plugin cannot run, with one problem per field (or for the whole request).
+
+    Raise it from ``check()`` with :meth:`one` to refuse a request with a sentence of your own. The
+    message is the problems' text, one per line, the way a job's error and an MCP answer show it.
+    """
+
+    def __init__(self, problems: list[dict[str, str]]) -> None:
+        self.problems = problems
+        super().__init__("\n".join(_sentence(problem) for problem in problems))
+
+    @classmethod
+    def one(cls, message: str, field: str = "") -> RequestProblems:
+        """A single problem: ``message`` about ``field``, or about the whole request when empty."""
+        return cls([{"field": field, "message": message}])
+
+
+def _sentence(problem: Mapping[str, str]) -> str:
+    field, message = problem.get("field", ""), problem["message"]
+    return f"{field}: {message}" if field else message
+
+
+def problems_of(error: ValidationError) -> list[dict[str, str]]:
+    """A pydantic error as problems: the field's dotted path, and the plugin's own sentence when it raised one."""
+    problems = []
+    for item in error.errors(include_url=False):
+        field = ".".join(str(part) for part in item.get("loc", ()))
+        context = item.get("ctx") or {}
+        cause = context.get("error")
+        # A validator that raises ValueError("...") wrote the sentence; pydantic prefixes "Value error, ".
+        message = str(cause) if item.get("type") == "value_error" and cause is not None else str(item["msg"])
+        problems.append({"field": field, "message": message})
+    return problems
+
+
+def validate_request(model: type[RunRequest], body: Mapping[str, Any]) -> RunRequest:
+    """Validate a run body against ``model``, host keys removed.
+
+    Raises:
+        RequestProblems: When the body does not satisfy the model.
+
+    """
+    try:
+        return model.model_validate(plugin_fields(body))
+    except ValidationError as error:
+        raise RequestProblems(problems_of(error)) from None

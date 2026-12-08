@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from litestar import Litestar, Request, get
+from litestar import Litestar, Request, get, post
 
 from tlc_plugin_sdk.shared.catalog_table import CATALOG_MARKER, CATALOG_TABLE_JS
 from tlc_plugin_sdk.shared.job_tracker import JOB_TRACKER_JS
@@ -34,7 +34,8 @@ from tlc_plugin_sdk.shared.ui_inject import inject_scripts
 if TYPE_CHECKING:
     from litestar.handlers import BaseRouteHandler
 
-    from tlc_plugin_sdk.contract import HubPlugin
+    from tlc_plugin_sdk.contract import ComputePlugin, HubPlugin
+    from tlc_plugin_sdk.request import RunRequest
 
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,33 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
         params: dict[str, Any] = dict(request.query_params)
         return plugin.compute(params)
 
-    return [health, ui, compute]
+    handlers: list[BaseRouteHandler] = [health, ui, compute]
+    from tlc_plugin_sdk.contract import ComputePlugin
+
+    if isinstance(plugin, ComputePlugin) and plugin.request_model is not None:
+        handlers.append(_check_handler(plugin, plugin.request_model))
+    return handlers
+
+
+def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteHandler:
+    """``POST /check``: the run body through the plugin's request model, then its ``check()``.
+
+    Answers 200 either way, ``{"ok": true, "facts": {...}}`` or ``{"ok": false, "problems":
+    [{"field", "message"}]}``: a refused request is an answer, not a failure of the route. The page
+    calls it as the person types, the host before an approval and before it queues a run.
+    """
+    from tlc_plugin_sdk.request import RequestProblems, validate_request
+
+    @post("/check", status_code=200, sync_to_thread=True)
+    def check(data: dict[str, Any]) -> dict[str, Any]:
+        try:
+            request = validate_request(model, data)
+            facts = plugin.check(request)
+        except RequestProblems as problems:
+            return {"ok": False, "problems": problems.problems}
+        return {"ok": True, "facts": facts or {}}
+
+    return check
 
 
 def _bearer_guard(token: str) -> Any:
@@ -186,7 +213,7 @@ def build_plugin_app(
 # Paths the host and the worker own. A plugin handler on one of them would shadow the
 # worker's (``/busy`` shadowed = a node-agent's self-destruct guard answers whatever the
 # plugin says). Plugins mount first for trie priority, so collisions are removed here.
-RESERVED_WORKER_PATHS: frozenset[str] = frozenset({"/health", "/ui", "/compute", "/busy", "/reclaim"})
+RESERVED_WORKER_PATHS: frozenset[str] = frozenset({"/health", "/ui", "/compute", "/check", "/busy", "/reclaim"})
 RESERVED_WORKER_PREFIXES: tuple[str, ...] = ("/jobs",)
 
 

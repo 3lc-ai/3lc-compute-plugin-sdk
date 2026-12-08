@@ -5,22 +5,35 @@
 A manifest names one JSON document, generated from the plugin's typed input models.
 These declarations describe operations; they never grant permission to execute them.
 The host owns authentication, authorization, approvals and job scheduling.
+
+A plugin with a ``request_model`` gets its job tool written for it::
+
+    python -m tlc_plugin_sdk.mcp src/tlc_plugin_<name>           # write the manifest's [mcp] tools file
+    python -m tlc_plugin_sdk.mcp src/tlc_plugin_<name> --check   # exit 1 when the file is stale
+
+and a test keeps it current: ``assert stale_tools(PLUGIN_DIR) is None``.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from tlc_plugin_sdk.request import RunRequest
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_OUTPUT = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
 _PATH = re.compile(r"^/[a-zA-Z0-9_-]+(?:/(?:[a-zA-Z0-9_-]+|\{[a-z][a-z0-9_]*\}))*$")
 _RESERVED = frozenset({
     "ui",
     "health",
     "compute",
+    "check",
     "run",
     "jobs",
     "provision",
@@ -54,7 +67,8 @@ class Operation:
             or len(set(self.query)) != len(self.query)
             or any(not _NAME.fullmatch(q) for q in self.query)
         ):
-            raise ValueError("Invalid MCP query fields")
+            msg = "Invalid MCP query fields"
+            raise ValueError(msg)
         if self.kind == "job" and self.method == "POST" and not self.path and not self.query:
             return
         if (
@@ -75,7 +89,8 @@ class Operation:
             if segment.startswith("{"):
                 value = body.pop(segment[1:-1], None)
                 if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}", value):
-                    raise ValueError("Invalid MCP route identifier")
+                    msg = "Invalid MCP route identifier"
+                    raise ValueError(msg)
                 parts[index] = value
         query = {key: body.pop(key) for key in self.query if key in body}
         if self.method == "GET":
@@ -90,6 +105,10 @@ class Tool:
 
     Schemas use MCP's wire names. Generate them from the plugin's typed models;
     do not maintain a second schema in its UI. The host supplies annotations.
+
+    ``outputSchema`` describes a tool's immediate answer. A job tool answers with a receipt and
+    its results come later as the job's outputs: those are ``jobOutputs``, each output's schema by
+    name, which the host describes with the tool and returns with the job.
     """
 
     name: str
@@ -98,6 +117,7 @@ class Tool:
     inputSchema: dict[str, Any]  # noqa: N815 - MCP protocol field
     operation: Operation
     outputSchema: dict[str, Any] | None = None  # noqa: N815 - MCP protocol field
+    jobOutputs: dict[str, dict[str, Any]] | None = None  # noqa: N815 - beside the MCP fields
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name) or not 1 <= len(self.title) <= 120 or not 1 <= len(self.description) <= 2000:
@@ -107,6 +127,17 @@ class Tool:
             if schema is not None and (not isinstance(schema, dict) or schema.get("type") != "object"):
                 msg = "MCP tool schemas must describe JSON objects"
                 raise ValueError(msg)
+        if self.jobOutputs is not None and (
+            self.operation.kind != "job"
+            or not isinstance(self.jobOutputs, dict)
+            or len(self.jobOutputs) > 32
+            or any(
+                not isinstance(name, str) or not _OUTPUT.fullmatch(name) or not isinstance(schema, dict)
+                for name, schema in self.jobOutputs.items()
+            )
+        ):
+            msg = "jobOutputs name a job's outputs, each with a schema"
+            raise ValueError(msg)
 
     def to_dict(self) -> dict[str, Any]:
         """Return the declaration to write into the manifest's generated document."""
@@ -124,6 +155,8 @@ class Tool:
         }
         if self.outputSchema is not None:
             result["outputSchema"] = self.outputSchema
+        if self.jobOutputs is not None:
+            result["jobOutputs"] = self.jobOutputs
         return result
 
     @classmethod
@@ -135,6 +168,7 @@ class Tool:
             "description",
             "inputSchema",
             "outputSchema",
+            "jobOutputs",
             "operation",
         }:
             msg = "Unknown MCP tool fields"
@@ -146,13 +180,15 @@ class Tool:
         try:
             query = raw.get("query", [])
             if not isinstance(query, list) or not all(isinstance(q, str) for q in query):
-                raise ValueError("Invalid MCP operation query")
+                msg_0 = "Invalid MCP operation query"
+                raise ValueError(msg_0)
             return cls(
                 name=value["name"],
                 title=value["title"],
                 description=value["description"],
                 inputSchema=value["inputSchema"],
                 outputSchema=value.get("outputSchema"),
+                jobOutputs=value.get("jobOutputs"),
                 operation=Operation(**{**raw, "query": tuple(query)}),
             )
         except (KeyError, TypeError) as error:
@@ -184,3 +220,119 @@ def load_tools(directory: Path, document: str) -> tuple[Tool, ...]:
         msg = "MCP tool names must be unique within the plugin"
         raise ValueError(msg)
     return tools
+
+
+def _without_generated_titles(schema: dict[str, Any], model: type[RunRequest]) -> dict[str, Any]:
+    """The model's schema without the titles pydantic makes up from names: noise to a reader."""
+    schema = dict(schema)
+    schema.pop("title", None)
+    schema.pop("description", None)
+    properties = {}
+    for name, prop in schema.get("properties", {}).items():
+        field = model.model_fields.get(name)
+        if isinstance(prop, dict) and (field is None or field.title is None):
+            prop = {key: value for key, value in prop.items() if key != "title"}
+        properties[name] = prop
+    if properties:
+        schema["properties"] = properties
+    return schema
+
+
+def request_tool(model: type[RunRequest]) -> Tool:
+    """The job tool a request model describes: its fields, its docstring, its outputs.
+
+    Args:
+        model: A :class:`~tlc_plugin_sdk.request.RunRequest` subclass with ``tool`` set.
+
+    Returns:
+        The tool, submitting the host's ordinary job.
+
+    Raises:
+        ValueError: When the model names no tool.
+
+    """
+    import inspect
+
+    from pydantic import TypeAdapter
+
+    if not model.tool:
+        msg = f"{model.__name__} names no tool"
+        raise ValueError(msg)
+    outputs = {name: TypeAdapter(kind).json_schema() for name, kind in model.outputs.items()}
+    return Tool(
+        name=model.tool,
+        title=model.tool_title or model.tool.replace("_", " ").capitalize(),
+        description=inspect.cleandoc(model.__doc__ or model.tool),
+        inputSchema=_without_generated_titles(model.model_json_schema(), model),
+        operation=Operation("job"),
+        jobOutputs=outputs or None,
+    )
+
+
+def tools_document(tools: list[Tool]) -> str:
+    """The text of a tool document, as the manifest's ``[mcp] tools`` file holds it."""
+    return json.dumps({"tools": [tool.to_dict() for tool in tools]}, indent=2, ensure_ascii=False) + "\n"
+
+
+def _plugin_tools(plugin_dir: Path) -> tuple[Path, str]:
+    """The tool file a plugin's manifest names, and the text its request model makes."""
+    import importlib
+    import importlib.util
+    import tomllib
+
+    from tlc_plugin_sdk.harness import read_manifest
+
+    manifest = read_manifest(plugin_dir)
+    standalone = manifest.source_dir / "plugin.toml"
+    if standalone.is_file():
+        table = tomllib.loads(standalone.read_text(encoding="utf-8"))
+    else:
+        project = tomllib.loads((manifest.source_dir / "pyproject.toml").read_text(encoding="utf-8"))
+        table = project.get("tool", {}).get("tlc-compute", {})
+    document = (table.get("mcp") or {}).get("tools", "")
+    if not isinstance(document, str) or not document:
+        msg = f"{manifest.source_dir}: the manifest names no [mcp] tools file"
+        raise ValueError(msg)
+    module_name, _, class_name = manifest.entrypoint.partition(":")
+    if importlib.util.find_spec(module_name.split(".")[0]) is None:
+        sys.path.insert(0, str(manifest.source_dir.parent))
+    plugin_class = getattr(importlib.import_module(module_name), class_name)
+    model = getattr(plugin_class, "request_model", None)
+    if model is None:
+        msg = f"{manifest.entrypoint} declares no request_model"
+        raise ValueError(msg)
+    return manifest.source_dir / document, tools_document([request_tool(model)])
+
+
+def stale_tools(plugin_dir: str | Path) -> str | None:
+    """Why a plugin's checked-in tool file differs from what its request model makes; ``None`` when current."""
+    path, text = _plugin_tools(Path(plugin_dir))
+    if not path.is_file():
+        return f"{path} is missing: run python -m tlc_plugin_sdk.mcp {plugin_dir}"
+    if path.read_text(encoding="utf-8") != text:
+        return f"{path} is stale: run python -m tlc_plugin_sdk.mcp {plugin_dir}"
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Write (or with ``--check``, check) a plugin's tool file from its request model."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m tlc_plugin_sdk.mcp", description=main.__doc__)
+    parser.add_argument("plugin_dir", help="the directory holding the plugin's manifest")
+    parser.add_argument("--check", action="store_true", help="exit 1 when the file is stale")
+    args = parser.parse_args(argv)
+    if args.check:
+        problem = stale_tools(args.plugin_dir)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
+        return 0
+    path, text = _plugin_tools(Path(args.plugin_dir))
+    path.write_text(text, encoding="utf-8")
+    print(f"Wrote {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
