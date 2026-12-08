@@ -63,7 +63,13 @@ deployment surface, the shared deployment boot script, and the conformance kit w
 .. automodule:: tlc_plugin_sdk.infrastructure.transitional
    :members:
 
+.. automodule:: tlc_plugin_sdk.infrastructure.boot
+   :members:
+
 .. automodule:: tlc_plugin_sdk.infrastructure.deployment_boot
+   :members:
+
+.. automodule:: tlc_plugin_sdk.infrastructure.node_boot
    :members:
 
 .. automodule:: tlc_plugin_sdk.infrastructure.testing

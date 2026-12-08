@@ -257,7 +257,21 @@ class JobContext:
         return await self._async_host_request(operation, payload, timeout)
 
     def output(self, name: str, value: Any) -> None:
-        """Report a small, named JSON result to the job owner."""
+        """Report a small, named JSON result to the job owner.
+
+        The host keeps it on the job record (``outputs``), where pages, the Queue and other
+        callers read it; the last value of a name wins. One name has a meaning every card
+        knows: ``summary``, ``{"message": str, "details": {name: value}}``, which the job's
+        card shows when it has ended (the guide's "The page lists its plugin's jobs").
+
+        Args:
+            name: A letter, then letters, digits or underscores; at most 64 characters.
+            value: Any JSON value, at most 64 KiB encoded.
+
+        Raises:
+            ValueError: When the name is not such a name, or the value is larger.
+
+        """
         if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,63}", name):
             msg = "Invalid job output name"
             raise ValueError(msg)

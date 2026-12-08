@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any, TypeVar
 
 from litestar import MediaType, Request, Response
@@ -34,6 +34,7 @@ from litestar.types import ExceptionHandlersMap
 
 from tlc_plugin_sdk.connections import (
     CONNECTION_HEADER,
+    KIND_AMBIENT,
     LAUNCHER_ZONE_HEADER,
     CredentialUnavailable,
     current_connection,
@@ -43,6 +44,7 @@ from tlc_plugin_sdk.connections import (
 from tlc_plugin_sdk.infrastructure.errors import (
     InvalidRequest,
     NotFound,
+    PermissionDenied,
     ProviderError,
     code_for_status,
     error_body,
@@ -53,10 +55,12 @@ from tlc_plugin_sdk.infrastructure.plugin import (
     InfrastructurePlugin,
     capabilities_problems,
     provided_operations,
+    settle_permissions,
     settle_readiness,
 )
 from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet
 from tlc_plugin_sdk.infrastructure.types import (
+    STORAGE_KINDS,
     BundleRequest,
     CatalogRequest,
     CreateNodeRequest,
@@ -73,6 +77,9 @@ from tlc_plugin_sdk.infrastructure.types import (
     NodeAccessRequest,
     NodeCheckRequest,
     PresignRequest,
+    StorageItem,
+    StorageKind,
+    StorageListing,
     SweepRequest,
     TransferRequest,
     VerifyRequest,
@@ -292,6 +299,118 @@ def _refuse_connection() -> None:
         raise ProviderHTTPError(400, "This route is never sent a Connection", "invalid_request")
 
 
+# ── Storage listing ────────────────────────────────────────────────────────────
+
+
+def _defined_kind(kind: str) -> StorageKind:
+    """``kind`` when the contract defines it.
+
+    Raises:
+        ProviderError: When it is not one of :data:`~tlc_plugin_sdk.infrastructure.types.STORAGE_KINDS`.
+    """
+    for defined in STORAGE_KINDS:
+        if kind == defined:
+            return defined
+    msg = f"This plugin answers storage of kind {kind!r}, which the provider contract does not define"
+    raise ProviderError(msg, remedy="Update the plugin.")
+
+
+def _with_kind(item: StorageItem, default: str) -> StorageItem:
+    """``item`` with its kind settled: an empty one is ``default``, and an undefined one is refused."""
+    item.kind = _defined_kind(item.kind or default)
+    return item
+
+
+def _named_storage(facet: StorageFacet, listed: Collection[str]) -> list[StorageItem]:
+    """The storage of each exact location in the Connection's installed storage rules that ``listed`` lacks.
+
+    ``listed`` holds the URLs of the provider's own listing, without a trailing slash. A location at or
+    under one of them is already in the answer, so the provider is not asked for it. One item per URL.
+    """
+    binding = current_connection()
+    rules = binding.permissions.storage if binding is not None and binding.permissions is not None else []
+    named: dict[str, StorageItem] = {}
+    for rule in rules:
+        location = rule.location
+        if "*" in location or any(location.rstrip("/") == url or location.startswith(url + "/") for url in listed):
+            continue
+        item = facet.named_storage(location)
+        if item is not None and item.url and item.url.rstrip("/") not in listed:
+            named.setdefault(item.url.rstrip("/"), item)
+    return list(named.values())
+
+
+def _by_name(item: StorageItem) -> tuple[str, str]:
+    return item.name, item.url
+
+
+def _nothing_named(refusal: PermissionDenied) -> PermissionDenied:
+    """A refused listing of a Connection that names no storage, saying why nothing is offered in its place.
+
+    The provider's own sentence and remedy are kept. What is added depends on what the binding records:
+    the Compute Service's own sign-in (no Connection, or an ambient one with no permissions, which has
+    no grant to verify), an installed configuration whose permissions the host left out (the binding
+    is too large to state its storage rules in both shapes), no installed permissions at all (a
+    granted Connection that was never verified), or permissions without an exact storage location.
+    """
+    binding = current_connection()
+    if binding is None or (binding.permissions is None and binding.kind == KIND_AMBIENT):
+        why = "The Compute Service's own sign-in names no storage, so there is none to list in its place."
+        fix = "Let that sign-in list storage, or use a Connection that grants storage by name."
+    # ── transitional: a verified Connection whose rules reached this process as a configuration only ──
+    elif binding.permissions is None and binding.configuration is not None:
+        why = (
+            "This Connection's storage rules are too large for the Compute Service to send in the form "
+            "a listing reads, so there is no storage to list in its place."
+        )
+        fix = "Shorten the Connection's storage rules, or let its sign-in list storage."
+    # ── end transitional ──
+    elif binding.permissions is None:
+        why = "This Connection has not been verified, so the storage it grants is not known."
+        fix = "Verify the Connection to list the storage it grants."
+    else:
+        why = "This Connection grants no storage by name, so there is none to list in its place."
+        fix = "Give the Connection a storage location and verify it, or let its sign-in list storage."
+    said = str(refusal).strip()
+    detail = f"{said if said.endswith('.') else said + '.'} {why}" if said else why
+    return PermissionDenied(detail, remedy=f"{refusal.remedy} {fix}".strip(), retry_after_s=refusal.retry_after_s)
+
+
+def storage_listing(facet: StorageFacet, *, fallback_url: str = "") -> StorageListing:
+    """What ``GET /infra/storage`` answers: the provider's listing and the storage the Connection names.
+
+    The Connection's installed storage rules name locations it may reach whatever the credential may
+    enumerate. Each exact one's storage is in the answer once: the provider is asked for it
+    (:meth:`StorageFacet.named_storage`) only where its own listing does not already hold it.
+    What the route adds is in name order: within a listing the provider gave in name order, and
+    after one it ordered another way. A listing the account refuses is not an error when the
+    Connection names storage: the named storage is then the whole answer. Every item leaves with a
+    kind the contract defines, the listing's own when the provider set none.
+
+    Raises:
+        PermissionDenied: When the listing is refused and the Connection names no storage; the
+            sentence says why nothing stands in for it and the remedy what gives the Connection storage.
+        ProviderError: When the listing or an item is of a kind the contract does not define.
+    """
+    refusal: PermissionDenied | None = None
+    try:
+        listing = facet.list_storage(fallback_url=fallback_url)
+    except PermissionDenied as exc:
+        refusal = exc
+        listing = StorageListing(capabilities=facet.storage_capabilities())
+    named = _named_storage(facet, {item.url.rstrip("/") for item in listing.storage if item.url})
+    if refusal is not None and not named:
+        raise _nothing_named(refusal) from refusal
+    in_name_order = listing.storage == sorted(listing.storage, key=_by_name)
+    listing.storage.extend(sorted(named, key=_by_name))
+    if in_name_order:
+        listing.storage.sort(key=_by_name)
+    kind = _defined_kind(listing.capabilities.kind)
+    for item in listing.storage:
+        _with_kind(item, kind)
+    return listing
+
+
 # ── Capabilities ───────────────────────────────────────────────────────────────
 
 
@@ -301,6 +420,7 @@ def _capabilities_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         def run() -> dict[str, Any]:
             caps = plugin.capabilities()
             settle_readiness(caps)
+            settle_permissions(plugin, caps)
             caps.operations = provided_operations(plugin)
             caps.storage = plugin.storage_capabilities() if isinstance(plugin, StorageFacet) else None
             problems = capabilities_problems(plugin, caps)
@@ -738,7 +858,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_get("/infra/storage", sync_to_thread=True, exception_handlers=_ERRORS)
     def _list_storage(fallback_url: str = "") -> dict[str, Any]:
         _require_connection()
-        return answer(plugin, lambda: facet.list_storage(fallback_url=fallback_url).to_dict())
+        return answer(plugin, lambda: storage_listing(facet, fallback_url=fallback_url).to_dict())
 
     @http_post("/infra/storage", status_code=201, sync_to_thread=True, exception_handlers=_ERRORS)
     def _create_storage(data: dict[str, Any]) -> dict[str, Any]:
@@ -749,7 +869,7 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             if not req.name:
                 msg = "The storage needs a name"
                 raise InvalidRequest(msg)
-            return facet.create_storage(req).to_dict()
+            return _with_kind(facet.create_storage(req), facet.storage_capabilities().kind).to_dict()
 
         return answer(plugin, run)
 

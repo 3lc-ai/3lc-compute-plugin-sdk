@@ -559,6 +559,8 @@ _AWS_PERMISSIONS = PermissionSchema(
         access_modes=["read", "read_write_no_delete", "read_write"],
         help="A bucket, or a folder in one. * matches any run of characters.",
     ),
+    node_storage="option",
+    node_storage_option="node_storage",
 )
 _AWS_NODES = NodeCapabilities(
     kinds=["gpu", "cpu"],
@@ -611,7 +613,7 @@ class _AwsDeployments(_StorageDeclared, NodeProvider, DeploymentProvider, Catalo
 
 
 class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
-    flags = StorageCapabilities(kind="container", label="Azure storage container", bundle=False)
+    flags = StorageCapabilities(kind="bucket", label="Azure storage container", bundle=False)
     caps = CapabilitiesResponse(
         provider="azure",
         display_name="Azure",
@@ -686,7 +688,9 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                 pattern=r"^abfss://[a-z0-9*-]{1,63}@[a-z0-9*]{1,24}\.dfs\.core\.windows\.net(/.*)?$",
                 access_modes=["read", "read_write"],
                 help="A container, or a folder in one.",
-            )
+                schemes=["abfss", "abfs"],
+            ),
+            node_storage="always",
         ),
         nodes=NodeCapabilities(
             kinds=["gpu", "cpu"],

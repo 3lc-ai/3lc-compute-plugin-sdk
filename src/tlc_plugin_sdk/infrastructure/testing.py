@@ -13,6 +13,8 @@ raises ``AssertionError`` with the report when any check fails. In a provider re
 By default the kit runs the checks that create nothing: capabilities, the connect group, node
 checks, catalogs, deployment options and checks, errors, settings and routes. ``create_nodes=True``
 adds the node lifecycle (create twice for idempotency, state, diagnostics, delete twice);
+``unattended_s=N`` with it creates a node with a short idle TTL, never talks to it and waits up to ``N``
+seconds for it to end itself, which only a real account can show;
 ``create_deployments=True`` the deployment lifecycle (prepare, create twice, state, list, retain is
 not called, delete twice, sweep); ``dns_zone=DnsZone(...)`` the DNS checks, which write and remove
 records under ``_3lc-conformance.<zone>``; ``live_storage=True`` adds ``list_objects`` and a
@@ -25,7 +27,7 @@ Every call that acts on an account carries a Connection. Pass ``headers`` (built
 the plugin's provider, and none at all to a provider that takes no Connection.
 
 Also a CLI: ``python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir> [--config-root DIR]
-[--create-nodes] [--create-deployments] [--dns-zone ID=NAME] [--live-storage] [--node-type T]
+[--create-nodes] [--unattended-s N] [--create-deployments] [--dns-zone ID=NAME] [--live-storage] [--node-type T]
 [--skip GROUP]... [--header N=V]...``.
 
 :class:`FakeProvider` is the SDK's reference implementation of every operation, in memory: nodes,
@@ -42,6 +44,7 @@ import json
 import re
 import sys
 import tempfile
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -75,12 +78,13 @@ from tlc_plugin_sdk.connections import (
     register_resolver,
     token_audience,
 )
-from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, Conflict, InvalidRequest, NotFound
+from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, Conflict, InvalidRequest, NotFound, PermissionDenied
 from tlc_plugin_sdk.infrastructure.facets import CatalogFacet, DeploymentProvider, DnsFacet, NodeProvider, StorageFacet
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin, capabilities_problems, provided_operations
 from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet, WorkspaceInstance, WorkspaceListing
 from tlc_plugin_sdk.infrastructure.types import (
     CONTRACT_GENERATION,
+    STORAGE_KINDS,
     AccessMethod,
     AccountSchema,
     Address,
@@ -162,6 +166,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GROUPS",
+    "UNATTENDED_IDLE_TTL_S",
     "Check",
     "ConformanceReport",
     "FakeCredential",
@@ -169,11 +174,15 @@ __all__ = [
     "FakeSettings",
     "acting_as",
     "assert_conformant",
+    "assert_deployment_script",
+    "assert_node_script",
     "check_provider",
     "connection_headers",
     "main",
 ]
 
+#: The idle TTL of the node the kit leaves unattended (``unattended_s``).
+UNATTENDED_IDLE_TTL_S = 60.0
 #: The check groups, each skippable by name.
 GROUPS: tuple[str, ...] = (
     "shape",
@@ -334,6 +343,7 @@ class _Run:
         create_deployments: bool,
         dns_zone: DnsZone | None,
         live_storage: bool,
+        unattended_s: float = 0.0,
     ) -> None:
         self.plugin = plugin
         self.h = harness
@@ -343,6 +353,7 @@ class _Run:
         self.config_root = config_root
         self.node_type = node_type
         self.create_nodes = create_nodes
+        self.unattended_s = unattended_s
         self.create_deployments = create_deployments
         self.dns_zone = dns_zone
         self.live_storage = live_storage
@@ -665,6 +676,12 @@ class _Run:
             r.status_code == 200 and is_node_state(self.body(r).get("state")),
             self.status_detail(r),
         )
+        said = self.body(r).get("restartable")
+        self.check(
+            "lifecycle: a node's state says restartable only as true or false, and only when it reads exited",
+            said is None or (isinstance(said, bool) and self.body(r).get("state") == "exited"),
+            f"state {self.body(r).get('state')!r}, restartable {said!r}",
+        )
         r = self.call("GET", f"/infra/nodes/{pid}?diagnostics=true")
         self.check(
             "lifecycle: GET /infra/nodes/{id}?diagnostics=true answers 200", r.status_code == 200, self.status_detail(r)
@@ -683,6 +700,55 @@ class _Run:
             r.status_code == 404 or (r.status_code == 200 and after in ("terminated", "gone")),
             self.status_detail(r),
         )
+        if self.unattended_s > 0:
+            self.unattended()
+
+    def unattended(self) -> None:
+        """A node with an idle TTL that nothing talks to ends itself. Deleted afterwards, whatever it did."""
+        if not self.listed("node.create"):
+            return
+        body = CreateNodeRequest(
+            node_id="conformance-unattended",
+            node_type=self.default_node_type(),
+            token="conformance-token",
+            owner="conformance",
+            host_id="conformance",
+            idle_ttl_s=UNATTENDED_IDLE_TTL_S,
+        ).to_dict()
+        r = self.call("POST", "/infra/nodes", json_body=body)
+        if not self.check(
+            "lifecycle: POST /infra/nodes for an unattended node answers 201",
+            r.status_code == 201,
+            self.status_detail(r),
+        ):
+            return
+        pid = CreateNodeResponse.from_dict(self.body(r)).provider_id
+        ended = ("exited", "terminated", "gone")
+        deadline = time.monotonic() + self.unattended_s
+        state: Any = ""
+        restartable: Any = None
+        try:
+            while True:
+                r = self.call("GET", f"/infra/nodes/{pid}")
+                state = "gone" if r.status_code == 404 else self.body(r).get("state")
+                restartable = None if r.status_code == 404 else self.body(r).get("restartable")
+                if state in ended or time.monotonic() >= deadline:
+                    break
+                time.sleep(min(15.0, max(0.05, self.unattended_s / 20)))
+        finally:
+            self.call("DELETE", f"/infra/nodes/{pid}")
+        self.check(
+            f"lifecycle: a node with an idle TTL of {UNATTENDED_IDLE_TTL_S:g} s that nothing talks to reads "
+            f"exited, terminated or gone within {self.unattended_s:g} s",
+            state in ended,
+            f"last state {state!r}",
+        )
+        if state == "exited":
+            self.check(
+                "lifecycle: a node that ended itself as exited says whether it can come back (restartable)",
+                isinstance(restartable, bool),
+                f"restartable {restartable!r}",
+            )
 
     def node_check(self) -> None:
         if not self.listed("node.check"):
@@ -802,7 +868,24 @@ class _Run:
                 header <= set(d) and isinstance(d.get("storage"), list) and isinstance(d.get("regions"), list),
                 f"keys={sorted(d)}",
             )
+            kinds = [d.get("kind"), *(i.get("kind") for i in d.get("storage") or [] if isinstance(i, dict))]
+            self.check(
+                "storage: the listing and every item are of a kind the contract defines",
+                all(kind in STORAGE_KINDS for kind in kinds),
+                f"kinds={sorted({str(kind) for kind in kinds})}, defined={list(STORAGE_KINDS)}",
+            )
         flags = plugin.storage_capabilities()
+        schema = self.caps.permissions.storage
+        if schema is not None:
+            named = plugin.named_storage(schema.example)
+            held = (
+                named is not None and bool(named.url) and (schema.example + "/").startswith(named.url.rstrip("/") + "/")
+            )
+            self.check(
+                "storage: named_storage() answers the storage that holds the storage schema's example",
+                held and (named is None or named.kind in ("", *STORAGE_KINDS)),
+                f"example={schema.example!r}, answered={named.to_dict() if named is not None else None}",
+            )
         cls = type(plugin)
         overridden = {
             "creatable": cls.create_storage is not StorageFacet.create_storage,
@@ -894,6 +977,22 @@ class _Run:
             found = self.round_trips("catalog: GET /infra/catalog/locations answers Locations", r, Locations)
             if found is not None:
                 self.check("catalog: every location has an id", all(x.id for x in found.locations))
+
+    def script_schemes(self, scripts: Iterable[str]) -> None:
+        """Every deployment script rendered during the run binds its Object Service to the declared schemes.
+
+        Only scripts ``render_deployment_script`` returned with the Object Service confined are seen, and a
+        provider renders one only while its deployment lifecycle is checked (``create_deployments=True``).
+        """
+        storage = self.caps.permissions.storage
+        declared = sorted(storage.schemes) if storage is not None else []
+        for served in {tuple(found) for found in map(_script_schemes, scripts) if found is not None}:
+            self.check(
+                "deployments: the script's Object Service serves the schemes permissions.storage declares",
+                list(served) == declared,
+                f"serves {list(served)}, declares {declared}: pass the declared schema to "
+                "render_deployment_script(storage=...)",
+            )
 
     def deployments(self) -> None:
         if not self.listed("deployment.create"):
@@ -1219,6 +1318,7 @@ def check_provider(
     live_storage: bool = False,
     skip: Iterable[str] = (),
     headers: dict[str, str] | None = None,
+    unattended_s: float = 0.0,
 ) -> ConformanceReport:
     """Drive ``plugin`` through its routes and report every check.
 
@@ -1238,6 +1338,10 @@ def check_provider(
         headers: The Connection headers to send on every call that acts on an account
             (:func:`connection_headers`). Default: an ``AMBIENT`` binding for the provider, and
             none for a provider whose capabilities declare no account.
+        unattended_s: With ``create_nodes``, above zero: create a node with an idle TTL of
+            :data:`UNATTENDED_IDLE_TTL_S`, never talk to its agent, and wait this long for it to read
+            ``exited``, ``terminated`` or ``gone``. Leave room for the boot before the TTL starts to count.
+            For a real account: a faked cloud has no machine to end itself.
 
     Returns:
         The report.
@@ -1263,6 +1367,7 @@ def check_provider(
                 create_deployments=create_deployments,
                 dns_zone=dns_zone,
                 live_storage=live_storage,
+                unattended_s=unattended_s,
             )
             loaded = run.load_capabilities()
             if "shape" not in skipped:
@@ -1280,9 +1385,13 @@ def check_provider(
                     ("workspaces", run.workspaces),
                     ("errors", run.errors),
                 )
-                for group, fn in groups:
-                    if group not in skipped and fn is not None:
-                        fn()
+                from tlc_plugin_sdk.infrastructure.deployment_boot import rendered_scripts
+
+                with rendered_scripts() as scripts:
+                    for group, fn in groups:
+                        if group not in skipped and fn is not None:
+                            fn()
+                run.script_schemes(scripts)
     return ConformanceReport(checks=[*run.checks, *route_checks], operations=provided_operations(plugin))
 
 
@@ -1300,6 +1409,111 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
     report = check_provider(plugin, plugin_id=plugin_id, **options)
     if not report.ok:
         raise AssertionError(report.text())
+
+
+def assert_node_script(
+    script: str, *, secrets: Iterable[str] = (), max_bytes: int | None = None, ends_itself: bool = False
+) -> None:
+    """Check a rendered node boot script the way a provider's tests should: valid bash, no secret, fits.
+
+    The script must start with ``#!/bin/bash``, pass ``bash -n`` (skipped where there is no bash), hold
+    none of ``secrets`` (the values a provider's channel must not carry, such as a token the container's
+    environment carries instead), and be at most ``max_bytes`` long in UTF-8 (the channel's cap: EC2's
+    16 KB of user data, Azure's 64 KB of custom data).
+
+    ``ends_itself`` is for the script of a node with an idle TTL that nothing but the node itself may be left
+    to end (a cloud VM, a container the platform keeps once its process has ended): the script must give the
+    agent a terminate command of its own, and run it when the boot fails or never brings the agent up, as
+    :func:`~tlc_plugin_sdk.infrastructure.node_boot.render_node_script` does whenever it writes a terminate
+    script. A script that starts the agent beside itself runs on a machine of the node's own, and must also
+    end in a power-off whatever the provider's removal did; one that becomes the agent (a container's) cannot.
+
+    Raises:
+        AssertionError: Naming what is wrong, never a secret's value.
+    """
+    import shutil
+    import subprocess
+
+    if not script.startswith("#!/bin/bash\n"):
+        msg = "The node script does not start with #!/bin/bash"
+        raise AssertionError(msg)
+    bash = shutil.which("bash")
+    if bash is not None:
+        done = subprocess.run([bash, "-n"], input=script, text=True, capture_output=True, check=False)
+        if done.returncode != 0:
+            msg = f"The node script is not valid bash: {done.stderr.strip()[:400]}"
+            raise AssertionError(msg)
+    leaked = [index for index, secret in enumerate(secrets) if secret and secret in script]
+    if leaked:
+        msg = f"The node script holds secret number(s) {', '.join(str(i) for i in leaked)} of those given"
+        raise AssertionError(msg)
+    size = len(script.encode("utf-8"))
+    if max_bytes is not None and size > max_bytes:
+        msg = f"The node script is {size} bytes, over the {max_bytes} its channel takes"
+        raise AssertionError(msg)
+    if ends_itself:
+        from tlc_plugin_sdk.infrastructure.node_boot import BOOT_DEADLINE_S, BOOT_FAILURE_GRACE_S
+
+        needed = {
+            "a terminate command for the agent": "\nexport TLC_NODE_TERMINATE_CMD=",
+            "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; for look in 1 2 3 4 5 6; do ",
+            "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; for attempt in 1 2 3; do /bin/bash ",
+        }
+        if not re.search(r"^exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):
+            needed["a power-off after the provider's removal"] = "\nshutdown -P now || poweroff -f\n"
+        missing = [what for what, text in needed.items() if text not in script]
+        if script.count("\nexport TLC_NODE_TERMINATE_CMD=") > 1:
+            missing.append("a single terminate command (the script sets the agent's twice)")
+        if missing:
+            msg = f"The node script does not end an unattended node. It lacks {', '.join(missing)}"
+            raise AssertionError(msg)
+
+
+def _script_schemes(script: str) -> list[str] | None:
+    """The object-store schemes a deployment script binds its Object Service to; ``None`` when it binds none."""
+    from tlc_plugin_sdk.infrastructure.deployment_boot import ALLOWED_URLS_ENV
+
+    found = re.search(rf"^{ALLOWED_URLS_ENV}=\"?([^\"\n]*)\"?$", script, flags=re.MULTILINE)
+    if found is None:
+        return None
+    return sorted(entry[: -len("://")] for entry in found.group(1).split(",") if entry.endswith("://"))
+
+
+def assert_deployment_script(script: str, *, storage: StorageLocationSchema | None) -> None:
+    """Check a rendered deployment boot script against the storage the provider declares.
+
+    The Object Service of a full deployment is bound to URL schemes (``TLC_SERVICE_ALLOWED_URLS``), and a
+    host decides from the declared ``schemes`` whether a deployment reaches a location. The two must be
+    the same set: a scheme served and not declared is a location the host wrongly sets aside, one
+    declared and not served a location the deployment is given and refuses.
+
+    :func:`check_provider` runs the same check on every script the provider renders while its deployment
+    lifecycle is checked (``create_deployments=True``). Call this from a test of the script alone, with the
+    script your provider renders for a full deployment and your capabilities' ``permissions.storage``.
+
+    Args:
+        script: The script, as :func:`~tlc_plugin_sdk.infrastructure.deployment_boot.render_deployment_script`
+            returned it for a deployment whose Object Service is bound.
+        storage: The declared storage schema; ``None`` for a provider without an object store.
+
+    Raises:
+        AssertionError: The script binds no Object Service, or the bound and the declared schemes differ.
+    """
+    from tlc_plugin_sdk.infrastructure.deployment_boot import ALLOWED_URLS_ENV
+
+    served = _script_schemes(script)
+    if served is None:
+        msg = (
+            f"The deployment script sets no {ALLOWED_URLS_ENV}: render a full deployment with the Object Service bound"
+        )
+        raise AssertionError(msg)
+    declared = sorted(storage.schemes) if storage is not None else []
+    if served != declared:
+        msg = (
+            f"The deployment's Object Service serves the schemes {served} and permissions.storage declares "
+            f"{declared}: pass the declared schema to render_deployment_script(storage=...)"
+        )
+        raise AssertionError(msg)
 
 
 # ── The reference provider ─────────────────────────────────────────────────────
@@ -1417,6 +1631,8 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             "fake-data": {"train/a.jpg": b"a" * 10, "train/b.jpg": b"b" * 20, "readme.txt": b"hello"}
         }
         self.leftovers: list[str] = []
+        #: The account refuses to enumerate storage, as a credential scoped to named storage is refused.
+        self.refuse_storage_listing = False
         self.shared_ingress = True
         self.requires_connection = False
         self.node_access: dict[str, dict[str, Any]] = {}
@@ -1562,6 +1778,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
                     access_modes=["read", "read_write_no_delete", "read_write"],
                     help="A bucket, or a folder in one. * matches any run of characters.",
                 ),
+                node_storage="always",
             ),
             nodes=NodeCapabilities(
                 kinds=["gpu", "cpu"],
@@ -1725,6 +1942,8 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             "pricing": request.pricing or "on_demand",
             "storage_roots": [root.to_dict() for root in request.storage_roots],
             "tags": {"3lc": "node", "3lc-id": request.node_id, "3lc-owner": request.owner, "3lc-host": request.host_id},
+            # Nothing talks to a fake node's agent, so its idle TTL counts from its creation.
+            "ends_at": time.monotonic() + request.idle_ttl_s if request.idle_ttl_s > 0 else None,
             **acting,
         }
         # ── transitional ──
@@ -1762,6 +1981,9 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         node = self.nodes.get(provider_id)
         if node is None:
             return NodeStateResponse(state="gone", detail="no such node")
+        ends_at = node.get("ends_at")
+        if node["state"] == "running" and ends_at is not None and time.monotonic() >= ends_at:
+            node["state"] = "terminated"
         return NodeStateResponse(state=node["state"])
 
     def node_diagnostics(self, provider_id: str) -> NodeStateResponse:
@@ -1807,6 +2029,9 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         return StorageCapabilities(kind="bucket", label="Fake bucket", default_id=self.settings.load().default_storage)
 
     def list_storage(self, *, fallback_url: str = "") -> StorageListing:
+        if self.refuse_storage_listing:
+            msg = "The fake account does not let these credentials list its buckets"
+            raise PermissionDenied(msg)
         default = self.settings.load().default_storage
         return StorageListing(
             capabilities=self.storage_capabilities(),
@@ -1824,6 +2049,14 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             ],
             regions=[Region(id="fake-1", name="Fake region 1")],
         )
+
+    def named_storage(self, location: str) -> StorageItem | None:
+        try:
+            bucket = _split(location)[0]
+        except InvalidRequest:
+            return None
+        url = f"fake://{bucket}"
+        return StorageItem(id=bucket, name=bucket, url=url, region="fake-1", access=self._storage_access(url))
 
     @staticmethod
     def _storage_access(url: str) -> StorageAccess | None:
@@ -2325,6 +2558,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("plugin_dir", help="Directory holding plugin.toml or pyproject.toml")
     parser.add_argument("--config-root", default=None, help="Settings root (default: a temporary directory)")
     parser.add_argument("--create-nodes", action="store_true", help="Run the node lifecycle checks")
+    parser.add_argument(
+        "--unattended-s",
+        type=float,
+        default=0.0,
+        metavar="N",
+        help="With --create-nodes: wait N seconds for a node nothing talks to to end itself (a real account)",
+    )
     parser.add_argument("--create-deployments", action="store_true", help="Run the deployment lifecycle checks")
     parser.add_argument("--dns-zone", default="", metavar="ID=NAME", help="A zone the DNS checks may write under")
     parser.add_argument(
@@ -2357,6 +2597,7 @@ def main(argv: list[str] | None = None) -> int:
         config_root=args.config_root,
         node_type=args.node_type,
         create_nodes=args.create_nodes,
+        unattended_s=args.unattended_s,
         create_deployments=args.create_deployments,
         dns_zone=DnsZone(id=zone_id, name=zone_name) if zone_id and zone_name else None,
         live_storage=args.live_storage,

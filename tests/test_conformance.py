@@ -29,11 +29,13 @@ from tlc_plugin_sdk.infrastructure import (
     NodeCapabilities,
     NodeProvider,
     NodeStateResponse,
+    PermissionSchema,
     PlacementChoice,
     PlacementField,
     StorageCapabilities,
     StorageFacet,
     StorageListing,
+    StorageLocationSchema,
 )
 from tlc_plugin_sdk.infrastructure.testing import (
     GROUPS,
@@ -78,6 +80,67 @@ def test_the_reference_provider_is_conformant_with_everything_on(tmp_path: Path)
 )
 def test_the_kit_runs_under_the_connection_it_is_given(tmp_path: Path, headers: dict[str, str]) -> None:
     assert_conformant(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True, headers=headers)
+
+
+def test_a_node_nobody_attends_to_must_end_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlc_plugin_sdk.infrastructure import testing
+
+    monkeypatch.setattr(testing, "UNATTENDED_IDLE_TTL_S", 0.2)
+    report = check_provider(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True, unattended_s=5)
+    assert report.ok, report.text()
+    assert any("that nothing talks to" in check.name for check in report.checks)
+
+    class Lingers(FakeProvider):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            node = self.nodes.get(provider_id)
+            return NodeStateResponse(state=node["state"] if node else "gone")
+
+    lingering = Lingers()
+    report = check_provider(lingering, plugin_id="fake", config_root=tmp_path, create_nodes=True, unattended_s=0.5)
+    (failed,) = [check for check in report.checks if not check.ok]
+    assert "that nothing talks to" in failed.name and "running" in failed.detail
+    assert lingering.nodes["fake-conformance-unattended"]["state"] == "terminated", "the kit deletes what it made"
+
+    quiet = check_provider(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True)
+    assert not any("that nothing talks to" in check.name for check in quiet.checks)
+
+
+@pytest.mark.parametrize(("restartable", "ok"), [(None, False), (False, True), (True, True)])
+def test_a_node_that_ends_itself_as_exited_must_say_whether_it_can_come_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restartable: bool | None, ok: bool
+) -> None:
+    from tlc_plugin_sdk.infrastructure import testing
+
+    monkeypatch.setattr(testing, "UNATTENDED_IDLE_TTL_S", 0.2)
+
+    class Stops(FakeProvider):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            state = super().node_state(provider_id)
+            if provider_id.endswith("unattended") and state.state == "terminated":
+                return NodeStateResponse(state="exited", restartable=restartable)
+            return state
+
+    report = check_provider(Stops(), plugin_id="fake", config_root=tmp_path, create_nodes=True, unattended_s=5)
+    assert report.ok is ok, report.text()
+    if not ok:
+        (failed,) = [check for check in report.checks if not check.ok]
+        assert "says whether it can come back" in failed.name
+
+
+def test_restartable_is_said_only_of_an_exited_node(tmp_path: Path) -> None:
+    class SaysTooMuch(FakeProvider):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            state = super().node_state(provider_id)
+            state.restartable = False
+            return state
+
+    report = check_provider(SaysTooMuch(), plugin_id="fake", config_root=tmp_path, create_nodes=True)
+    assert "only when it reads exited" in "".join(check.name for check in report.checks if not check.ok)
+    assert NodeStateResponse.from_dict({"state": "exited"}).restartable is None
+    said = NodeStateResponse(state="exited", restartable=False)
+    assert said.to_dict() == {"state": "exited", "restartable": False}
+    assert NodeStateResponse.from_dict(said.to_dict()) == said
+    assert "restartable" not in NodeStateResponse(state="exited").to_dict()
 
 
 def test_the_default_run_creates_nothing(tmp_path: Path) -> None:
@@ -200,6 +263,10 @@ def test_a_wrong_provider_is_named_check_by_check(tmp_path: Path) -> None:
             caps = super().capabilities()
             caps.account = AccountSchema(noun="A")
             caps.deployments = DeploymentCapabilities(certificate="machine")
+            # Storage rules are declared, yet named_storage() is left at its default.
+            caps.permissions = PermissionSchema(
+                storage=StorageLocationSchema(scheme="b", example="b://data/projects", pattern="^b://.+$")
+            )
             return caps
 
     report = check_provider(
@@ -213,6 +280,7 @@ def test_a_wrong_provider_is_named_check_by_check(tmp_path: Path) -> None:
         "lifecycle: a repeated create with the same node_id returns the same node (idempotent)",
         "lifecycle: DELETE /infra/nodes/{id} answers 200 twice (idempotent)",
         "storage: every True flag in storage_capabilities() has its method overridden",
+        "storage: named_storage() answers the storage that holds the storage schema's example",
         "catalog: POST /infra/catalog (gpu_node) answers a Catalog",
         "deployments: create answers addresses or a failure",
         "deployments: endpoints are the two https service urls",
@@ -221,6 +289,30 @@ def test_a_wrong_provider_is_named_check_by_check(tmp_path: Path) -> None:
         assert expected in failed, f"{expected!r} not among {sorted(failed)}"
     with pytest.raises(AssertionError, match="FAIL shape: provider equals the plugin id"):
         assert_conformant(Declared(), plugin_id="wrong", config_root=tmp_path)
+
+
+def test_storage_of_an_undefined_kind_is_caught(tmp_path: Path) -> None:
+    class Declares(FakeProvider):
+        def storage_capabilities(self) -> StorageCapabilities:
+            flags = super().storage_capabilities()
+            flags.kind = "container"  # type: ignore[assignment]
+            return flags
+
+    class Lists(FakeProvider):
+        def list_storage(self, *, fallback_url: str = "") -> StorageListing:
+            listing = super().list_storage(fallback_url=fallback_url)
+            listing.storage[0].kind = "container"  # type: ignore[assignment]
+            return listing
+
+    for provider, expected in (
+        (Declares(), "shape: GET /infra/capabilities answers 200"),
+        (Lists(), "storage: GET /infra/storage answers 200"),
+    ):
+        failures = {
+            c.name: c.detail for c in check_provider(provider, plugin_id="fake", config_root=tmp_path).failures()
+        }
+        assert expected in failures, sorted(failures)
+        assert "container" in failures[expected], failures[expected]
 
 
 def test_a_dns_facet_that_applies_half_a_change_is_caught(tmp_path: Path) -> None:
@@ -318,3 +410,42 @@ def test_the_cli_runs_a_plugin_from_its_manifest(tmp_path: Path, capsys: pytest.
     assert "ok   lifecycle: POST /infra/nodes answers 201" in out
     assert "ok   dns: a refused change applied nothing" in out
     assert "routes:" not in out
+
+
+class _Rendering(FakeProvider):
+    """A provider that boots its deployments with the SDK's script, as the cloud providers do."""
+
+    declares = True
+
+    def create_deployment(self, request: Any) -> Any:
+        from tlc_plugin_sdk.infrastructure.deployment_boot import render_deployment_script
+
+        storage = self.capabilities().permissions.storage if self.declares else None
+        self.script = render_deployment_script(
+            request, default_compute_spec="3lc-compute", public_address_command="echo 192.0.2.1", storage=storage
+        )
+        return super().create_deployment(request)
+
+
+_SCHEMES_CHECK = "deployments: the script's Object Service serves the schemes permissions.storage declares"
+
+
+def test_the_scripts_a_provider_renders_are_checked_against_the_schemes_it_declares(tmp_path: Path) -> None:
+    """Whoever checks its deployment lifecycle has its script checked too: nothing to call, nothing to forget."""
+    plugin = _Rendering()
+    report = check_provider(plugin, plugin_id="fake", config_root=tmp_path, create_deployments=True)
+    assert report.ok, report.text()
+    assert "TLC_SERVICE_ALLOWED_URLS" in plugin.script
+    assert _SCHEMES_CHECK in {c.name for c in report.checks}
+
+    class Undeclared(_Rendering):
+        declares = False
+
+    report = check_provider(Undeclared(), plugin_id="fake", config_root=tmp_path / "second", create_deployments=True)
+    (failure,) = report.failures()
+    assert failure.name == _SCHEMES_CHECK
+    assert failure.detail.startswith("serves [], declares ['fake']: pass the declared schema")
+
+    # Nothing is rendered when no deployment is created, and nothing is claimed.
+    report = check_provider(_Rendering(), plugin_id="fake", config_root=tmp_path / "third")
+    assert report.ok and _SCHEMES_CHECK not in {c.name for c in report.checks}

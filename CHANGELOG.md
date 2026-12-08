@@ -12,7 +12,7 @@ vendor-neutral contract for nodes, deployments, storage and DNS. Needs a Compute
 later.
 
 A minor version, not a patch: an infrastructure plugin written against 0.7 needs porting to the
-provider contract. Plugin pages, jobs and service plugins are unchanged.
+provider contract. Jobs and service plugins are unchanged; plugin pages gain kept pages.
 
 ### Added
 
@@ -39,6 +39,21 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   `pending` and `exited` states; `node_diagnostics` answers `GET /infra/nodes/{id}?diagnostics=true`.
   `check_node` (`POST /infra/nodes/check`) checks a node before it is created. One typed `catalog`
   (`Offer`) and `locations` describe what can be started where.
+- A node nobody attends to ends itself. The `MACHINE` node layout always writes a terminate script:
+  the provider's `terminate_command`, tried three times, then a power-off, so set your cloud's
+  shutdown behaviour to remove a machine that powers off. A `CONTAINER` node's script runs your
+  command alone: give one unless your platform removes a container whose process has ended. The
+  script runs when the node is idle, when its boot fails, and when no agent answers 30 minutes
+  (`node_boot.BOOT_DEADLINE_S`) after boot. The script sets `TLC_NODE_TERMINATE_CMD` itself and
+  leaves out an `env` entry of that name. An agent that dies later, or a rebooted machine, has
+  nothing that ends it.
+- `NodeStateResponse.restartable`: for a node that reads `exited`, whether something will start it
+  again and bring its agent back (no host starts an exited node, so a node only a person could start
+  is `False`). A host deletes an unreachable `exited` node only on `False`, and keeps one on
+  `None`. Conformance refuses `restartable` on a node that is not `exited`.
+- `testing.assert_node_script(script, ends_itself=True)` checks a node script ends its node, and
+  `check_provider(create_nodes=True, unattended_s=N)` waits up to `N` seconds for a node nothing
+  talks to to end itself (run it against a real account before a release).
 - Deployments: options, check, prepare, create, state, delete, retain, list and sweep, with the
   launcher's DNS zone written through `DnsFacet`. A deployment's machine boots from the SDK's
   `deployment_boot.render_deployment_script`. With `DeploymentStorage.central` the boot script
@@ -47,6 +62,16 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   object store, the Object Service's bound then leaves out the core's default local root
   (`object_service_allowed_urls(default_root=False)`), and `central` without a Config Service
   bootstrap is refused (`InvalidBootInput`).
+- `StorageLocationSchema.schemes`: every URL scheme a provider's deployments serve from its storage,
+  `scheme` among them (`["abfss", "abfs"]`; default `[scheme]`). A host uses it to tell a location
+  a deployment reaches from one in another store. Capabilities whose `schemes` name a scheme that is
+  not a lower-case scheme name, name one twice, or leave out `scheme` are refused.
+- `render_deployment_script(storage=...)` takes the storage schema your capabilities declare
+  (`permissions.storage`, or `None` without an object store) and binds a full deployment's Object
+  Service to its `schemes`, so what a deployment serves and what the provider declares cannot
+  differ. `check_provider(create_deployments=True)` checks every deployment script rendered during
+  the run against the declared schemes (`deployment_boot.rendered_scripts()` collects them), and
+  `testing.assert_deployment_script(script, storage=...)` checks one script.
 - Storage (`StorageFacet`): listing, create and delete, presign, object listing and delete,
   transfers and bundles, with `StorageCapabilities`, `StorageItem` (and its `access`),
   `StorageListing`, `Region`, `CreateStorageRequest`, `StorageDeleted`, `PresignRequest`,
@@ -56,6 +81,19 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
   with ids validated centrally; their background work runs in the starting request's context, so it
   acts with that request's Connection. `BundleRegistry.start` names an unnamed archive after the URL
   it is given (`shared.storage_bundle.default_bundle_name`).
+- Storage is of a kind the contract defines, `bucket` (addressed by URL) or `volume` (mounted on a
+  node): `StorageKind` and `STORAGE_KINDS`. Capabilities that declare any other `storage.kind` are
+  refused, so put your own word for it ("Azure storage container") in `label`. An item may leave
+  `kind` empty, and the listing fills it from the listing's capabilities.
+- `StorageFacet.named_storage(location)`: the storage listing adds the storage a Connection's
+  installed storage rules name (every exact location, one without `*`) that the provider's own
+  listing lacks, so a Connection whose credential may not enumerate storage still offers its own.
+  `list_storage` lists and nothing more; it raises `PermissionDenied` when the account refuses the
+  listing, and the route then answers the named storage alone, or says why there is none. The item
+  is built from the location, with at most one best-effort read for a detail such as its region. A
+  provider that declares `permissions.storage` must implement `named_storage` to pass conformance,
+  which checks it answers the storage holding the schema's `example`, and that the listing and its
+  items are of a kind the contract defines.
 - Storage transfers refresh object discovery: `TransferRegistry` tells 3LC object discovery
   (`tlc.discovery.notify_write` / `notify_delete`) about every table, run and `.3lc.yaml` object a
   transfer wrote or removed, once the transfer has finished, and only for objects whose copy or
@@ -106,6 +144,47 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
 - The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
   specification in `docs/provider-contract.md`. A provider reports no project root: the host
   carries it in the job.
+- **Kept pages.** A page asks the Hub to keep it with `[ui] capabilities = ["keep"]`: a Hub that
+  keeps pages hides it while the person is elsewhere and shows it again as it was left, without
+  loading it again. The frame runtime makes that page visibility: `document.hidden` and
+  `visibilityState` say hidden while the Hub hides the page or the tab is hidden, and
+  `visibilitychange` fires exactly when that changes (`docs/browser-runtime.md`, "Kept pages").
+  Needs a Compute Service 1.3 or later, which passes the request on, and a Hub that keeps pages.
+- **A kept page's form comes back.** When a kept page loads again all the same (a reload, the Hub
+  ending it while hidden), the runtime fills its form in as the person left it, from what the Hub
+  keeps for the browser tab: every field with a `name` or an `id`, except passwords, files, hidden
+  inputs, buttons and fields marked `autocomplete="off"`. Each field it changes fires `input` and
+  `change`, so the page's own logic follows. A Reset button in the page's shared heading
+  (`.plugin-page-heading`), the same on every kept page, shows while the form differs from how the
+  page started and starts it over. `PLUGIN_API.state.values()` gives any page's named fields as a
+  run body, typed. The lint reports a kept page without the shared heading (`keep-without-heading`).
+- **Back from another site, a plugin page is connected again.** A page the browser shows from its
+  back/forward cache asks the Hub for a new port; its sockets close while it is away and connect when
+  it is back, refreshing its jobs.
+- **A page can list its plugin's jobs.** The Hub's `<tlc-job-list>` (Hub 1.3) runs in the frame
+  and shows the plugin's jobs as the Queue does, kept current, under the title "Jobs" or the one its
+  `heading` attribute gives. A job that failed or was cancelled has Open only when it reported a
+  result (`ctx.result`), so a job reports its result as soon as it exists. For a list of a page's own,
+  `PluginJobs.watch(pluginId, onJobs)` gives all the plugin's jobs once they are read, on each
+  update and after a reconnect; a job `start()` starts is read in at once, and a job that ended
+  stays ended. `PLUGIN_API.pluginId` names the page's plugin, `PLUGIN_API.jobs.mine()` gives the
+  `owner` labels of the signed-in person's jobs, and `jobs.hidden()` and `jobs.hide(jobIds, hidden)` read
+  and change which of the plugin's jobs the person hid from the job lists (a card's Hide), which the Hub
+  keeps in the browser. The guide's "The page lists its plugin's jobs" replaces "The job page is a
+  launcher".
+- **A job says what it did.** `ctx.output(name, value)` reports a small, named JSON result (at most
+  64 KiB) that the host keeps on the job record as `outputs`. `ctx.output("summary", {"message": …,
+  "details": {…}})` is what the job's card shows once it has ended, on the page's job list and in the
+  Queue: the message, with Details opening the details, the timing and the metrics. Details reported
+  while the job runs open from Details after its progress label. A worker keeps each output's last value
+  for a host that reconnects, as it does metrics.
+  Needs a Compute Service 1.3 or later, which keeps the outputs.
+- **A table field says when its table is gone.** The Hub's `<tlc-table-field>` (Hub 1.3) checks its
+  table when a script sets its value (a kept page's form coming back, a table from the address) and
+  when a kept page is shown again; when the table no longer exists it says so under the field, is
+  invalid (`checkValidity()`, `validationMessage`) and fires `change`, so a gate reading it runs
+  again. The frame's `TlcData` keeps its data readable while `invalidate()` and `load()` read it
+  again, as the Hub's own does.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
@@ -116,6 +195,11 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
 - `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
   `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
   alias of `node_type`.
+
+### Fixed
+
+- The data-source picker says why a provider's storage is missing: under the list it shows "Storage
+  of <Connection> could not be listed." with the provider's reason.
 
 ## [0.7.0] - Unreleased
 

@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Literal, Self
+from typing import Any, ClassVar, Literal, Self, cast
 
 from tlc_plugin_sdk.connections import ConnectionKind, ConnectionPermissions, StorageAccessMode, StorageRule
 from tlc_plugin_sdk.infrastructure._wire import (
@@ -52,8 +52,11 @@ from tlc_plugin_sdk.infrastructure.transitional import (
 )
 
 __all__ = [
+    "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
+    "DEPLOYMENT_NODES_OPTION",
     "FIELD_KEY_PATTERN",
+    "NODE_OPERATIONS",
     "OPERATIONS",
     "PROVIDER_PATTERN",
     "AccessMethod",
@@ -113,8 +116,10 @@ __all__ = [
     "NodeProviderState",
     "NodeStateResponse",
     "NodeStorageAccess",
+    "NodeStorageInheritance",
     "ObjectListing",
     "Offer",
+    "PermissionEnforcement",
     "PermissionOption",
     "PermissionSchema",
     "PlacementChoice",
@@ -192,12 +197,41 @@ FIELD_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,39}$"
 FieldKind = Literal["text", "secret", "select"]
 Purpose = Literal["deployments", "nodes", "storage"]
 NodeKind = Literal["gpu", "cpu"]
+StorageKind = Literal["bucket", "volume"]
+#: The kinds of storage the contract defines: ``bucket`` is addressed by URL (an S3 bucket, an Azure container),
+#: ``volume`` is mounted on a node. A provider's own word for one goes in ``StorageCapabilities.label``.
+STORAGE_KINDS: tuple[StorageKind, ...] = ("bucket", "volume")
 Pricing = Literal["on_demand", "spot"]
 #: How a node reaches storage: through the identity attached to it, with what the machine already
 #: has, or not at all.
 NodeStorageAccess = Literal["identity", "ambient", "none"]
 CatalogPurpose = Literal["gpu_node", "cpu_node", "deployment"]
 GrantUpdateStatus = Literal["pending", "ready", "applied", "no_changes", "permission_required", "failed"]
+#: Who enforces a permission option: the customer's grant in the account (``grant``), or the Config
+#: Service alone, through the Connection's allowed operations (``operations``).
+PermissionEnforcement = Literal["grant", "operations"]
+#: Whether a node started through a Connection gets the Connection's storage access: ``never``,
+#: ``always``, or as the grant option named by ``PermissionSchema.node_storage_option`` says.
+NodeStorageInheritance = Literal["never", "always", "option"]
+
+#: The key of the option the SDK supplies for a provider that starts both nodes and deployments
+#: and declares no option enabling ``node.create`` itself.
+DEPLOYMENT_NODES_OPTION = "deployments_start_nodes"
+#: The Config Service operations a deployment needs to start, check and stop its own nodes.
+NODE_OPERATIONS: tuple[str, ...] = ("node.create", "node.describe", "node.terminate")
+#: The operations the Config Service can allow on a Connection, the ones an option enforced by
+#: ``operations`` may list.
+CONNECTION_OPERATIONS: tuple[str, ...] = (
+    *NODE_OPERATIONS,
+    "workspace.create",
+    "storage.list",
+    "storage.discover",
+    "storage.create",
+    "storage.presign",
+    "storage.delete",
+    "storage.transfer",
+    "credential.use",
+)
 
 
 # ── Errors ─────────────────────────────────────────────────────────────────────
@@ -429,13 +463,23 @@ class HostIdentity(Wire):
 class PermissionOption(Wire):
     """A provider-declared switch of a Connection's permissions.
 
+    A ``grant`` option is part of what the customer grants in the account: its value is
+    ``ConnectionPermissions.options[key]``, changing it is a grant update, and its ``operations``
+    are allowed while it is on. An ``operations`` option is enforced by the Config Service alone:
+    it is on exactly when every one of its ``operations`` is among the Connection's allowed
+    operations, whatever purpose allowed them; turning it off removes those operations for every
+    use of the Connection, deployments and hosts alike. A change applies at once, and the option
+    is never a key of ``ConnectionPermissions.options``.
+
     Attributes:
-        key: The key in ``ConnectionPermissions.options``, unique among the options.
+        key: The option's id, unique among the options; for a ``grant`` option, its key in
+            ``ConnectionPermissions.options``.
         label: What a person reads.
         purpose: Which of the three purposes it belongs under.
         help: A sentence shown with it.
         default: Its value on a new Connection.
         operations: The Config Service operations it enables.
+        enforcement: Who enforces it; an unreadable value reads as ``grant``.
     """
 
     key: str
@@ -444,6 +488,7 @@ class PermissionOption(Wire):
     help: str = ""
     default: bool = False
     operations: list[str] = field(default_factory=list)
+    enforcement: PermissionEnforcement = "grant"
 
 
 @dataclass
@@ -451,12 +496,20 @@ class StorageLocationSchema(Wire):
     """How a storage rule's location is written for this provider.
 
     Attributes:
-        scheme: The URL scheme (``"s3"``, ``"abfss"``).
+        scheme: The URL scheme a rule's location is written in (``"s3"``, ``"abfss"``).
         example: An example location (``"s3://my-bucket/projects"``).
-        pattern: A regular expression one rule's location must match, wildcards included.
+        pattern: A regular expression one rule's location must match, wildcards included. The
+            wildcard character is ``*``: a location that holds one is a pattern, and one without
+            names exact storage.
         access_modes: The modes this cloud can express.
         help: A sentence shown with the editor.
         max_rules: How many rules a Connection may carry, 1 to 20.
+        schemes: Every URL scheme a deployment of this provider serves from this storage, ``scheme``
+            among them (``["abfss", "abfs"]`` for a store reached over two). It is what a deployment's
+            Object Service is bound to
+            (:func:`~tlc_plugin_sdk.infrastructure.deployment_boot.render_deployment_script`), and how a
+            host tells a location the deployment reaches from one in another store. Left empty it is
+            ``[scheme]``.
     """
 
     scheme: str
@@ -465,6 +518,11 @@ class StorageLocationSchema(Wire):
     access_modes: list[StorageAccessMode] = field(default_factory=lambda: ["read", "read_write"])
     help: str = ""
     max_rules: int = 20
+    schemes: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.schemes and self.scheme:
+            self.schemes = [self.scheme]
 
 
 @dataclass
@@ -474,10 +532,15 @@ class PermissionSchema(Wire):
     Attributes:
         options: The provider's own switches.
         storage: How storage rules are written, or ``None`` when this provider has none.
+        node_storage: Whether a node started through a Connection gets the Connection's storage
+            access: ``never``, ``always``, or as the ``grant`` option ``node_storage_option`` says.
+        node_storage_option: The key of that option; set exactly when ``node_storage`` is ``option``.
     """
 
     options: list[PermissionOption] = field(default_factory=list)
     storage: StorageLocationSchema | None = None
+    node_storage: NodeStorageInheritance = "never"
+    node_storage_option: str = ""
 
 
 @dataclass
@@ -541,8 +604,11 @@ class StorageCapabilities:
     """What the storage a provider offers can do: the ``storage`` object of capabilities, and the header of a listing.
 
     Attributes:
-        kind: ``"bucket"`` or ``"volume"``.
-        label: What the Hub calls one (``"S3 bucket"``, ``"RunPod network volume"``).
+        kind: ``"bucket"`` (storage addressed by URL) or ``"volume"`` (storage mounted on a node); a
+            declaration with any other kind is refused. Readers offer storage by kind, so the
+            provider's own word ("container") goes in ``label``.
+        label: What the Hub calls one (``"S3 bucket"``, ``"Azure storage container"``,
+            ``"RunPod network volume"``).
         creatable: ``POST /infra/storage`` works.
         upload: ``POST /infra/storage/presign`` (mode ``upload``) works.
         browse: ``GET /infra/storage/list`` works.
@@ -555,7 +621,7 @@ class StorageCapabilities:
         upload_hint: Why the browser cannot fill this storage right now, in a sentence.
     """
 
-    kind: str
+    kind: StorageKind
     label: str
     creatable: bool = True
     upload: bool = True
@@ -573,7 +639,7 @@ class StorageCapabilities:
         """Parse the ``storage`` object of capabilities or the header of a listing."""
         d = _mapping(data)
         return cls(
-            kind=_str(d.get("kind")),
+            kind=cast("StorageKind", _str(d.get("kind"))),
             label=_str(d.get("label")),
             creatable=_bool(d.get("creatable"), True),
             upload=_bool(d.get("upload"), True),
@@ -1187,10 +1253,18 @@ class NodeStateResponse:
     (:meth:`~tlc_plugin_sdk.infrastructure.InfrastructurePlugin.node_diagnostics`): the startup
     milestones seen so far, the current one in a sentence, and whether startup failed —
     ``None`` when the provider cannot tell (a console it could not read).
+
+    ``restartable`` says, for a node that reads ``exited``, whether it will come back as a node: ``True`` where
+    something starts what is left of it again and that brings its agent back (a platform that restarts a
+    stopped container by itself), ``False`` where nothing will. No host starts an exited node, so one that
+    could be started but that nothing starts is ``False``. A host deletes an ``exited`` node it
+    cannot reach at once only on ``False``; ``None``, a provider that does not say, is kept as a node that
+    may come back.
     """
 
     state: NodeProviderState
     detail: str = ""
+    restartable: bool | None = None
     bootstrap_history: list[str] = field(default_factory=list)
     bootstrap_detail: str = ""
     bootstrap_failed: bool | None = None
@@ -1205,6 +1279,7 @@ class NodeStateResponse:
         return cls(
             state=_node_state(data.get("state")),
             detail=_str(data.get("detail")),
+            restartable=_opt_bool(data.get("restartable")),
             bootstrap_history=_str_list(data.get("bootstrap_history")),
             bootstrap_detail=_str(data.get("bootstrap_detail")),
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
@@ -1230,6 +1305,8 @@ class NodeStateResponse:
             d["diagnostics"] = [dict(item) for item in self.diagnostics]
         if self.bootstrap_failed is not None:
             d["bootstrap_failed"] = self.bootstrap_failed
+        if self.restartable is not None:
+            d["restartable"] = self.restartable
         return d
 
 
@@ -1964,13 +2041,15 @@ class StorageItem:
     ``volume://<id>``); ``default`` is whether a node gets this storage when the request names
     none (``None`` when the provider has no such notion). ``access`` is what the request's
     Connection may do in it, or ``None`` when the provider does not say: the provider's storage
-    capabilities then say what works, and the storage routes still authorize each call.
+    capabilities then say what works, and the storage routes still authorize each call. ``kind``
+    is one of :data:`STORAGE_KINDS`; a provider may leave it empty, and the listing route then
+    fills it from the listing's capabilities, so every item a reader gets carries its kind.
     """
 
     id: str
     name: str = ""
     url: str = ""
-    kind: str = ""
+    kind: StorageKind | Literal[""] = ""
     region: str = ""
     size_gb: int | None = None
     default: bool | None = None
@@ -1985,7 +2064,7 @@ class StorageItem:
             id=_str(d.get("id")),
             name=_str(d.get("name")),
             url=_str(d.get("url")),
-            kind=_str(d.get("kind")),
+            kind=cast("StorageKind", _str(d.get("kind"))),
             region=_str(d.get("region")),
             size_gb=_opt_int(d.get("size_gb")),
             default=_opt_bool(d.get("default")),

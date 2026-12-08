@@ -13,7 +13,8 @@
           "node.create",
           "node.describe",
           "node.terminate"
-        ]
+        ],
+        "enforcement": "grant"
       }
     ],
     "storage": {
@@ -26,7 +27,12 @@
         "read_write"
       ],
       "help": "A bucket, or a folder in one. * matches any run of characters.",
-      "max_rules": 20
-    }
+      "max_rules": 20,
+      "schemes": [
+        "fake"
+      ]
+    },
+    "node_storage": "always",
+    "node_storage_option": ""
   }
 }

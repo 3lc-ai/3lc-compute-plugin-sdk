@@ -670,6 +670,20 @@ anything it says about this host is read from the machine's own identity.
 - **`permissions`.** A `PermissionSchema`: your own switches (`options`) and, when storage rules
   are a thing for you, how a location is written (`storage`: scheme, example, pattern, the access
   modes your cloud can express).
+  - Each option says who enforces it (`enforcement`). `grant`, the default, is for a switch your
+    grant installs something for: its value travels in `ConnectionPermissions.options` and changing
+    it is a grant update. `operations` is for a switch 3LC enforces alone, through the
+    Connection's allowed operations: it applies at once, to every use of the Connection, and never
+    appears in `ConnectionPermissions.options`.
+  - A provider of nodes and deployments needs one option that lets a deployment start its own
+    nodes (`node.create`, `node.describe`, `node.terminate`). Declare none and the SDK serves
+    `deployments_start_nodes` ("Deployments start their own nodes"), on by default and enforced by
+    `operations`. It is on whenever those operations are allowed on the Connection, and off stops
+    every node start through the Connection, a host's as well as a deployment's. Declare your own,
+    enforced by `grant`, only when your grant must install something for it.
+  - `node_storage` says whether a node gets the Connection's storage access: `never` (the
+    default), `always` (your template always gives the node identity storage access, as on
+    Azure), or `option`, with `node_storage_option` naming the `grant` option that decides it.
 - **`nodes`**, set exactly when the class is a `NodeProvider`: kinds, configured types, pricing,
   how a node reaches storage, and `type_connections` for node types that each have a credential
   of their own.
@@ -769,6 +783,56 @@ A machine with more than one identity attached tells its workers which to use th
 machine's environment, under a name the node agent passes to workers. Which machine image, GPU
 driver and boot script a node gets is yours and not part of the contract.
 
+#### The node boot script
+
+The SDK renders the script that turns a fresh machine into a node:
+`tlc_plugin_sdk.infrastructure.node_boot.render_node_script(request, layout=..., default_compute_spec=...)`.
+It installs a pinned `uv` into the node's own directory (never one the machine already has), a
+virtualenv, and `request.compute_spec` (else your `default_compute_spec`) with the `3lc` the host
+names in `TLC_NODE_CORE_SPEC`, from the indexes `request.env` names, then starts
+`python -m tlc_compute.node_agent`. Once uv is installed it exports `TLC_COMPUTE_UV`, that `uv` with
+`$HOME` expanded, for every layout, so the agent it starts and your `before_agent` lines have it.
+`request.compute_spec`, `default_compute_spec` and `extra_specs` must each be a package requirement
+or an https URL. It runs under
+`set -e -o pipefail` and reports each stage as a `3LC_BOOT <stage>` line (`node_boot.NODE_STAGES`);
+a failed step, or a `SIGTERM`, reports `3LC_BOOT failed: <stage> (exit N)` with the redacted end of its log as
+`3LC_BOOT_LOG` lines (the agent's own log when it is the agent that exited). `read_boot_console(text)`
+reads those lines back into a `BootProgress` (`history`, `stage`, `failed`, `failed_stage`,
+`exit_code`, `gpus`, `log`, `detail`) for your `node_diagnostics`; a script that runs again (a
+restarted container) starts the reading afresh. With `start="exec"` the script imports the agent
+before it becomes it, so an agent that cannot start still fails the boot in `starting node agent`;
+what the agent does after that is its own output. That output is the same channel the boot lines
+went to, so an agent line carrying `3LC_BOOT ` would be read as boot progress too.
+
+Where things go is a `NodeLayout`; three are ready:
+
+| Layout | For | What it does |
+|---|---|---|
+| `MACHINE` | A cloud VM's first boot (user data, custom data), as root | Logs to `/var/log/3lc-node-agent-boot.log`, reports on the serial console, installs uv (the image needs `curl` and CA certificates for that) and then the system packages the image lacks (bounded to six minutes), starts the agent in the background and waits for it to answer |
+| `CONTAINER` | A container's start command (`["bash", "-lc", script]`) | Carries none of the environment's values (pass `node_environment(request, ...)` to the container), prints everything, becomes the agent |
+| `USER` | A machine of the user's own, reached as that user | Keeps and upgrades `~/.3lc-node-agent/venv` in a directory only that user reads, prints its progress, starts nothing. An agent started in `before_agent` inherits `TLC_COMPUTE_UV`; one you start from another shell needs `layout.python` and `TLC_COMPUTE_UV=layout.uv` in double quotes, not `shlex.quote`d, since both hold `$HOME` for the remote shell to expand. A virtualenv whose interpreter is gone is made afresh. A machine without `curl` fails in `installing uv` |
+
+What differs per provider is a parameter:
+
+| Parameter | What you supply |
+|---|---|
+| `extra_specs` | Further requirements for the agent's virtualenv, installed with the agent from the same indexes (a cloud SDK your terminate command uses) |
+| `env` | Your additions to the agent's environment (the identity's client id); the SDK adds `TLC_NODE_TOKEN` and `TLC_NODE_IDLE_TTL_S` from the request |
+| `drop_env` | Names never copied onto a node, whoever put them in the environment (your cloud's credential variables) |
+| `wheel_urls`, `download_command`, `wheel_fallback` | Wheels in your storage, each `<url>#sha256=<hex>`, and the shell that downloads `$1` into the directory `$2` with the machine's identity. A wheel of `3lc-compute` replaces the requirement. A file with another digest always fails the boot; a download that fails installs from the index, or fails the boot without `wheel_fallback` |
+| `terminate_command` | Shell that removes this machine at your cloud; written to a file the agent runs on idle. On `MACHINE` the file tries it three times and then powers the machine off whatever came of it, and runs without a command too, so set your cloud's shutdown behaviour to remove a machine that powers off where it has one. On `CONTAINER` the file is your command alone: give one unless your platform removes a container whose process has ended. The file also runs when the boot fails or brings no agent up within 30 minutes, with the agent's environment. The script sets `TLC_NODE_TERMINATE_CMD` itself and leaves out an `env` entry of that name. A command that needs `uvx` names the one beside the script's uv, `f"{layout.uv_dir}/uvx"`, not `$HOME/.local/bin/uvx` |
+| `files` | Files to write first, such as a script your terminate command runs |
+| `before_install`, `before_agent` | Shell lines of your own, before anything is installed and once the agent is installed. `before_install` runs before uv exists, so a warm-up that needs `uv` or `uvx` (an AWS CLI fetched with `uvx`, say) goes in `before_agent` |
+
+A deployment's console reads back the same way: `deployment_boot.read_deployment_console(text)` knows
+`deployment_boot.DEPLOYMENT_STAGES` and also returns the journal tails of failing services
+(`BootProgress.journals`).
+
+`testing.assert_node_script(script, secrets=..., max_bytes=...)` checks a rendered script in your
+tests: valid bash, none of the given values in it, within your channel's size limit. Pass
+`ends_itself=True` for the script of a node with an idle TTL, a cloud machine's or a container's: it must end the node when nobody attends to it. A value that
+cannot go into the script raises `InvalidBootInput`, a 400.
+
 ### Catalog
 
 `catalog(request)` answers typed `Offer`s for one `purpose` (`gpu_node`, `cpu_node`,
@@ -784,7 +848,14 @@ what a provider offers* below for `TlcCatalog`.
 ### Storage
 
 `StorageFacet` is the buckets, containers or volumes the Data page fills and browses. Abstract:
-`storage_capabilities()` (what your storage can do) and `list_storage(fallback_url=)`. Optional,
+`storage_capabilities()` (what your storage can do; its `kind` is `bucket` for storage addressed
+by URL or `volume` for storage mounted on a node, and your own word for it goes in `label`) and
+`list_storage(fallback_url=)`. If your Connections carry storage rules, implement
+`named_storage(location)`: the item for the storage that holds a rule's location, built from the
+location (one best-effort read for a detail such as the region is fine, and it must never fail).
+The listing route adds the items your listing lacks, so a Connection's own storage is offered
+even when its credential may not enumerate storage; raise `PermissionDenied` from `list_storage`
+when the account refuses. Optional,
 each answering 501 until you override it and set its flag: `create_storage`, `delete_storage`,
 `presign` (the browser's upload and download URLs; say `cors=False` when the storage would
 refuse the browser's upload), `list_objects`, `delete_objects`, and `transfer_registry(url)` /
@@ -866,7 +937,7 @@ What differs per cloud is a parameter:
 | Parameter | What you supply |
 |---|---|
 | `identity_env` | Environment that tells the services which identity and location the machine has (`AWS_DEFAULT_REGION`, `AZURE_CLIENT_ID`) |
-| `storage_schemes`, `confine_object_service` | Your object store's URL schemes (`"s3://"`, `"abfs://"`): a full deployment's Object Service is bound to them and to the deployment's local project roots |
+| `storage`, `confine_object_service` | The storage schema your capabilities declare (`permissions.storage`): a full deployment's Object Service is bound to its `schemes` and to the deployment's local project roots. The conformance kit checks every script rendered while it runs your deployment lifecycle (`create_deployments=True`); `testing.assert_deployment_script(script, storage=...)` checks one script on its own |
 | `public_address_command` | Shell that prints the machine's public IPv4 address, from your metadata service |
 | `download_command`, `wheel_urls` | Shell that downloads the storage URL `$1` into the directory `$2` with the machine's identity, and the wheels to install that way in place of the `3lc-compute` requirement |
 | `before_install`, `after_services` | Shell lines of your own, before the first package install and once the services are started |
@@ -1234,7 +1305,8 @@ the contract's rules, `operations` lists exactly what the class provides, a Conn
 refused), the connect group, node checks, catalogs, deployment options and checks, storage flags,
 errors (every non-2xx body is the contract's error body; no secret appears in any answer),
 settings and routes. `create_nodes=True` adds the node lifecycle (create twice for idempotency,
-state, diagnostics, delete twice); `create_deployments=True` the deployment lifecycle (prepare,
+state, diagnostics, delete twice), and `unattended_s=N` with it waits `N` seconds for a node nothing
+talks to to end itself (run that against a real account before a release); `create_deployments=True` the deployment lifecycle (prepare,
 create twice, state, list, delete twice, sweep), naming the deployment by its address;
 `dns_zone=DnsZone(id=…, name=…)` the DNS checks, which write and remove records under
 `_3lc-conformance.<zone>`; `live_storage=True` the object listing and a transfer dry-run against
@@ -1312,6 +1384,12 @@ Catalog rows are drawn with `TlcCatalog` (see *Listing what a provider offers* b
    `ProviderError` and friends).
 8. `assert_conformant(...)` green in CI, with `create_nodes=True` (and `create_deployments=True`)
    against your patched seam.
+9. A node nobody attends to ends itself: `assert_node_script(script, ends_itself=True)` in CI, and
+   one run with `unattended_s` against a real account. The script covers the idle TTL, a failed boot
+   and a boot that brings no agent up within 30 minutes. It does not cover an agent that dies later or
+   a machine that is rebooted: nothing on such a machine ends it. A node your provider reports as
+   `exited` says in `restartable` whether something will start it again and bring its agent back; no host
+   starts an exited node, so a node only a person could start again is `false`.
 
 ## Long-Running Jobs (`run_job(ctx)`)
 
@@ -1396,6 +1474,7 @@ class MyGpuPlugin(ComputePlugin):
 | `ctx.metric(label, value)` | Scalar metric card on the generic panel. |
 | `ctx.log(message)` | A log line for the job. |
 | `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). |
+| `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended. |
 | `ctx.fail(message)` | Fail the job with a clean, user-facing message (raises `JobFailed`; reported verbatim, no type prefix). |
 | `ctx.emit(name, payload)` | A **custom** event for the plugin's OWN rich UI (see below). |
 
@@ -1717,35 +1796,79 @@ var off = PluginJobs.on('/my-plugin', 'epoch_metrics', function (d) { lossChart.
 
 ---
 
-## The job page is a launcher — the Queue is the durable view
+## The page lists its plugin's jobs
 
-A plugin fragment is **torn down on navigation**: the host remounts it via `innerHTML`, so
-its JS state and any live SocketIO subscription are gone the moment the user leaves and comes
-back. The generic **Queue & Progress** panel is the opposite — it is host-owned, polls
-`GET /api/plugins/jobs`, and survives navigation. So treat your fragment as the place a job is
-*launched and configured*, and the generic Queue card as the place a job is *watched*.
+A plugin page loads again whenever the person comes back to it (unless the Hub keeps it), so its
+script state and live subscriptions are gone, while the jobs it started run on. Let the page show
+them with the Hub's job list: write `<tlc-job-list></tlc-job-list>` where they belong, usually under
+the form.
 
-Two obligations follow:
-
-**1. Seed on mount from the durable job list.** `job_update` is live-only — a long job already
-running when the fragment remounts has no event to catch until it next progresses, so the
-fragment would show an empty form over a job that is very much alive. On mount, ask the host
-what's running and render a compact running-state instead:
-
-```js
-PluginJobs.list('<id>').then(function (jobs) {
-  var live = jobs.filter(function (j) { return j.status === 'queued' || j.status === 'running'; });
-  if (live.length) renderRunningState(live[0]);   // compact "job running — watch it in the Queue"
-});
+```html
+<div class="form-actions">
+  <button class="btn btn-primary" id="run-btn">Run</button>
+</div>
+<tlc-job-list></tlc-job-list>
 ```
 
-**2. Keep the generic card meaningful.** If you emit custom progress for your own rich UI
-(`ctx.emit`), keep `ctx.progress(percent, label, timing)` current *too* — the generic card is
-the durable view, and a job that only drives a custom channel looks stalled there. Report the
-one result the Open button opens with **`ctx.result(url)`** (a run or a table URL), and report
-failures by **raising** (or `ctx.fail("message")` for a clean, user-facing message — it lands
-on the card's `error`, without a `TypeError:`-style prefix). That is all the generic Queue
-needs to render a good, navigation-proof view.
+It lists this plugin's jobs as the Queue does: the ones under way first, then the most recent that
+ended, each a Queue card with its progress, metrics, Open and Stop (Hide, once it has ended), and a link
+to the Queue for the rest. The card is titled "Jobs"; `heading` gives it the page's own title:
+`<tlc-job-list heading="Split table jobs"></tlc-job-list>`. A job the person hides leaves every job
+list in their browser, the Queue's too, until they show it again from the list's last line. It keeps
+itself current: a job the page starts shows at once, and so do the plugin's jobs started elsewhere
+(another tab, someone else on the same Compute Service) and the ones that ended while the page was
+away. So the page keeps no running state of its own: its button starts a job and stays ready for the
+next.
+
+```js
+var runBtn = document.getElementById('run-btn');
+runBtn.onclick = function () {
+  runBtn.disabled = true;  // until the answer: one click, one job
+  var body = Object.assign(API.state.values(), { title: describe() });
+  PluginJobs.start('<id>', body).then(function (resp) {
+    // A refusal has no job_id: the service says why in `error`, or in `detail` with an HTTP status.
+    if (!resp || !resp.job_id) refused(resp && (resp.error || resp.detail));
+  }, function () { refused(''); }).then(function () { runBtn.disabled = false; });
+};
+function refused(reason) { API.showToast(reason || 'The job could not start. Try again in a moment.', 'error'); }
+```
+
+A `title` in the parameters names the job on its card (and in the Queue), so two jobs side by side
+are told apart: the table's name and what the run does to it, say. A Hub before 1.3 does not define the
+element: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
+
+For a list of your own, `PluginJobs.watch('<id>', onJobs)` calls `onJobs` with all the plugin's jobs
+(the records `PluginJobs.list` gives) once they are read, on each update, and after a reconnect, and
+returns the function that stops it. A page that only needs to know whether a job is under way when it
+loads reads `PluginJobs.list('<id>')` once.
+
+**Keep the card meaningful.** If you emit custom progress for your own rich UI
+(`ctx.emit`), keep `ctx.progress(percent, label, timing)` current *too* — the card is what the
+page's job list and the Queue show, and a job that only drives a custom channel looks stalled
+there. Report the one result the Open button opens with **`ctx.result(url)`** (a run or a table
+URL) as soon as it exists: a job that fails or is cancelled has Open only when it reported a result,
+so one that fails after making its run or table still opens it. Report failures by **raising** (or
+`ctx.fail("message")` for a clean, user-facing message — it lands on the card's `error`, without a
+`TypeError:`-style prefix).
+
+**Say what the job did.** When it has done its work, report a summary. Once the job has ended, its card
+shows the message in place of its progress bar, and Details opens the rest: each detail as
+`name: value`, the timing and the metrics. So the message is the one line that says what happened.
+Details known before the work is done, such as the settings it runs with, can be reported at once
+(`ctx.output("summary", {"details": {...}})`): while the job runs, Details after its progress label
+opens them, and the message waits for the end.
+
+```python
+ctx.output("summary", {
+    "message": f"Split {n} rows into train: {train}, val: {val}.",
+    "details": {"source rows": n, "strategy": strategy, "seed": seed},
+})
+```
+
+It is kept with the job, so it is there after a reload, in another tab and in the Queue, for a job
+started from anywhere; a page draws nothing of its own for it. The numbers worth comparing across jobs
+stay metrics (`ctx.metric`), which the card shows as cards. That is all the card needs to show a job
+well, on the page and in the Queue.
 
 ---
 
@@ -1857,6 +1980,8 @@ Items can also be `{group: 'Saved'}` headers. `remove.run` returns a promise: th
 ```
 
 It is a text field with a Browse… button. Browse…, or a double-click in the empty field, opens the Hub's Browse Tables dialog. The element is the field, so your code stays as it was: `document.getElementById('source-table').value` reads and writes the URL, and `input` and `change` from it reach `oninput=` and your listeners, for a typed URL and a picked one alike. Browse Tables opens at the table the field holds, and tags the tables your other table fields hold with their labels ("Source table"), so a second pick starts where the first one is. Label the field with a `<label for>`, or give it a `label` attribute.
+
+A Hub 1.3 field checks that its table still exists when your script or the runtime sets its value (a kept page's form coming back, a table from the address) and when a kept page is shown again. When the table is gone, deleted meanwhile, the field says so under it, `field.checkValidity()` is false, and it fires `change`; so a gate that runs on `change` adds one line: `if (!field.checkValidity()) return 'Choose a table that exists to enable …';`. Typing or a pick clears it.
 
 For a list of tables, put one field below the list to add to it: take its value on `change`, add it to the list, and empty the field. Set the field's `tagged` to the list's tables (`field.tagged = urls.map(url => ({url, label: 'Added'}))`) and Browse Tables marks them as this field's selection, so it shows what is already in the list.
 

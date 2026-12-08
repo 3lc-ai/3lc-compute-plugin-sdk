@@ -225,9 +225,9 @@ copy a caller sent.
 | Field | Type | Meaning |
 |---|---|---|
 | `deployments` | `bool` | 3LC may start managed deployments. |
-| `nodes` | `bool` | 3LC may start nodes. |
+| `nodes` | `bool` | 3LC may start nodes: what is installed in the account lets it. Whether node operations are allowed on the Connection is the Config Service's to say (section 6). |
 | `storage` | list of `StorageRule` | The locations 3LC may reach, at most 20. The upper bound on what a project root or a data location may be. |
-| `options` | `dict[str, bool]` | Provider-declared switches, keyed as `PermissionSchema.options`. |
+| `options` | `dict[str, bool]` | Provider-declared switches enforced by the grant, keyed as `PermissionSchema.options`. An option enforced by operations is never a key here. |
 
 A `StorageRule` is `{location, access}`: `location` is a URL or URL pattern in the provider's own
 grammar (`s3://bucket/prefix`, `abfss://container@account.dfs.core.windows.net/path`), at most 256
@@ -427,7 +427,8 @@ whether a method is `available`) is read from the machine's own credential chain
 | `storage` | `StorageCapabilities` or `null` | Filled by the SDK from `StorageFacet.storage_capabilities()`. |
 | `operations` | list of `str` | Filled by the SDK (section 3.2). |
 
-The SDK overwrites `storage` and `operations` with its own values before answering.
+The SDK overwrites `storage` and `operations` with its own values before answering, and may add the
+standard permission option of section 9.4.
 
 `FormField`, one value a person is asked for. The Hub renders it; nothing above the plugin reads
 it.
@@ -473,15 +474,41 @@ or every key of `deployment_of`; any other Connection is counted as acting elsew
 with no host principal to name answers `matches = {}`: which hosts may use a Connection is then
 decided by the Config Service alone.
 
-`PermissionSchema`: `options`, a list of `PermissionOption`, and `storage`, a
-`StorageLocationSchema` or `null` when storage rules do not apply to this provider.
+`PermissionSchema`: `options`, a list of `PermissionOption`; `storage`, a
+`StorageLocationSchema` or `null` when storage rules do not apply to this provider; and
+`node_storage` with `node_storage_option`, whether a node started through a Connection gets the
+Connection's storage access: `never` (the default), `always`, or `option`, as the `grant` option
+of purpose `nodes` whose key `node_storage_option` holds says. `node_storage_option` is set
+exactly when `node_storage` is `option`.
 
-- `PermissionOption`: `key` (unique; a key of `ConnectionPermissions.options`), `label`,
-  `purpose`, `help`, `default` and `operations` (the Config Service operations the option enables).
+- `PermissionOption`: `key` (unique), `label`, `purpose`, `help`, `default`, `operations` (the
+  Config Service operations the option enables) and `enforcement`, who enforces it:
+  - `grant` (the default; an unreadable value reads as `grant`): the option is part of what the
+    customer grants in the account. Its value is `ConnectionPermissions.options[key]`, changing it
+    is a grant update, and its `operations` are allowed while it is on.
+  - `operations`: the Config Service alone enforces it, through the Connection's allowed
+    operations. The option is on exactly when every one of its `operations` is allowed, whatever
+    purpose allowed them, and turning it off removes those operations for every use of the
+    Connection, deployments and hosts alike. A change applies at once and nothing changes in the
+    account. Its key is never in `ConnectionPermissions.options`. Its `operations` are ones the
+    Config Service can allow on a Connection (`CONNECTION_OPERATIONS`), and no other option, of
+    either enforcement, lists any of them.
+
+  `ConnectionPermissions.nodes` and an option that enables `node.create` answer different
+  questions. `nodes` says what the grant installed in the account lets 3LC do; the Config Service
+  stores it and allows no operation because of it. The node operations on a Connection are
+  allowed by its allowed operations alone, so with an option enforced by `operations` that
+  enables `node.create` off, no node is started through the Connection, by a deployment or a
+  host, whatever `nodes` says. With it on, a node still starts only where what the account grants
+  lets it.
 - `StorageLocationSchema`: `scheme` (`s3`, `abfss`), `example`, `pattern` (a regex one rule's
-  location must match, wildcards included), `access_modes` (default `read` and `read_write`; a
-  cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help` and
-  `max_rules` (1 to 20; default 20).
+  location must match, wildcards included; the wildcard character is `*`, so a location without one
+  names exact storage), `access_modes` (default `read` and `read_write`; a
+  cloud that cannot express write-without-delete leaves `read_write_no_delete` out), `help`,
+  `max_rules` (1 to 20; default 20) and `schemes`: every URL scheme a deployment of the provider
+  serves from this storage, `scheme` among them (`["abfss", "abfs"]`; default `[scheme]`). A
+  deployment's Object Service is bound to exactly these, and a host uses them to tell a location
+  the deployment reaches from one in another store.
 
 `NodeCapabilities`: `kinds` (`gpu`, `cpu`; default `["gpu"]`), `types` (the configured node
 types), `type_label` ("Machine"), `pricing` (`on_demand`, `spot`; default `["on_demand"]`),
@@ -498,9 +525,16 @@ is 2; field keys match their pattern and are unique in their list, a key is not 
 field and an account default, and no access method's field shares a key with the account's (two
 methods may share keys, since a Connection has one method); `secret` is true exactly when `kind` is
 `secret`; `max_length` is 1 to 2048; `choices` only on a select; at most one access method per kind
-and at most one preferred; permission option keys are unique; `max_rules` is 1 to 20; `nodes` and
-`deployments` are set exactly as the class's mixins say. The conformance kit also checks that
-`provider` equals the plugin id.
+and at most one preferred; permission option keys are unique and `enforcement` is `grant` or
+`operations`; an option enforced by `operations` lists some operations, all of
+`CONNECTION_OPERATIONS`, and none another option lists; at most one option enables `node.create`,
+and that option, like any option keyed `deployments_start_nodes`, lists all of `node.create`,
+`node.describe` and `node.terminate`; `node_storage` is `never`, `always` or `option`;
+`node_storage_option` is set exactly when `node_storage` is `option` and names a declared `grant`
+option of purpose `nodes` that does not enable `node.create`; a `node_storage` other than `never`
+needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; `nodes` and `deployments`
+are set exactly as the class's mixins say. The conformance kit also checks that `provider` equals
+the plugin id.
 
 **Readiness.** `InfrastructurePlugin.readiness()` answers `{ready, missing_fields}` from the
 plugin's settings layer, each missing setting as a `FormField`, for
@@ -644,7 +678,7 @@ A provider that starts nodes adds `NodeProvider` and declares `nodes`.
 identity attached, for display) and `storage_access` (`identity`, `ambient` or `none`).
 
 `NodeStateResponse`: `state` (`pending`, `running`, `exited`, `terminated`, `gone` or `unknown`),
-`detail`, and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
+`detail`, `restartable` (for an `exited` node, whether it will come back as a node), and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
 `bootstrap_stage` and `diagnostics`.
 
 `NodeCheckRequest`: `node_type`, `pricing`, `location` and `storage_roots`.
@@ -667,6 +701,27 @@ What a provider guarantees:
 - **Storage roots** are a hint of what the node's identity should at least reach, never a boundary
   the provider restricts by. `storage_access` says how the node reaches them: through its attached
   identity, with what the machine already has (`ambient`), or not at all.
+- **An unattended node ends itself.** A node whose `idle_ttl_s` is above zero, and whose agent nothing
+  has talked to for that long while no worker on it has a job, ends itself without a host: it then reads
+  `terminated` or `gone` where the provider can remove it from the node, and `exited` where it can only
+  stop it. The provider says which in its documentation, and what a stopped node still costs. A node whose
+  boot fails, or never brings the agent up, ends the same way. That holds for a container as for a
+  machine: a provider whose platform keeps a container once its process has ended gives the node a way to
+  remove itself. The removal runs with the agent's environment, and the agent's terminate command is the
+  boot script's own, whatever the request's `env` names. `idle_ttl_s` of zero or less is a node its host
+  keeps (a machine of the user's own): it is never ended. A host deletes the nodes it knows, but nothing
+  sweeps the nodes of a host that is gone, so this is what bounds their cost.
+  The guarantee has a limit. The boot script starts the agent once and looks for it once, at 30 minutes.
+  An agent that dies after that, and a machine that is rebooted or started again after a stop, runs no
+  agent and has nothing on it that ends it: it stays until a host or a person deletes it.
+- **Whether an exited node will come back.** A node that reads `exited` says so in `restartable`: `true`
+  where something starts what is left of it again and that brings the agent back (a platform that
+  restarts a stopped container by itself), `false` where nothing will. No host starts an exited node, so
+  a node that could be started but that nothing starts is `false`: a stopped container or machine that
+  waits for someone to start it only costs while it waits.
+  A host that can no longer reach a node deletes it at once when it reads `exited` with `restartable`
+  `false`, since what is left only costs. With `true`, or from a provider that does not say, it keeps the
+  node as unreachable and deletes it after six hours without contact.
 - **State.** `running` when the agent is alive, `pending` while it starts, `exited`,
   `terminated` or `gone` when it is not, `unknown` when the provider cannot tell.
 - **Diagnostics.** `node_diagnostics` fills the `bootstrap_*` fields from the provider's console or
@@ -683,7 +738,11 @@ services, in the create request's `env`; the provider passes `env` to the node a
 credential of its own. A machine with more than one identity attached must tell its workers which
 to use: the provider sets that in the machine's environment at bootstrap, under names the node
 agent passes to workers; no response field carries it. Which machine image, GPU driver and boot
-script a node gets is the plugin's own and not part of this contract.
+script a node gets is the plugin's own and not part of this contract; the SDK renders a boot script
+for the common layouts (`tlc_plugin_sdk.infrastructure.node_boot.render_node_script`). That script is what ends an unattended node: the agent runs the provider's removal when the idle TTL
+passes, and so does the script when the boot fails or has not brought the agent up after 30 minutes.
+On a cloud machine it then powers the machine off whatever came of the removal. A container has
+nothing to power off, so its removal is all there is.
 
 ### 8.1 Catalog
 
@@ -865,9 +924,12 @@ as the machine itself.
 The script, run once as root on Ubuntu:
 
 - reports progress on the machine's console as `3LC_BOOT <stage>` lines, and a failed stage as
-  `3LC_BOOT failed: <stage>`, which a provider's `deployment_state` reads back; everything it prints
+  `3LC_BOOT failed: <stage> (exit N)` with the redacted end of its log as `3LC_BOOT_LOG` lines,
+  which a provider's `deployment_state` reads back; everything it prints
   goes to `/var/log/3lc-workspace-boot.log`, and `/etc/3lc/boot-status` records one line per stage;
-- installs `uv` and a virtualenv at `/opt/3lc`, then `3lc` and `3lc-compute` (from `compute_spec`,
+- installs the system packages a source build needs when the image lacks them, a pinned `uv` at
+  `/opt/3lc-uv` (the Compute Service's `TLC_COMPUTE_UV`) and a virtualenv at `/opt/3lc`, then `3lc`
+  (the launcher's `TLC_NODE_CORE_SPEC` when it sent one) and `3lc-compute` (from `compute_spec`,
   else the provider's default) from the indexes the launcher's `env` names;
 - when given wheel addresses, downloads each with the machine's identity, verifies its SHA-256
   before installing it, and fails the boot with a `3LC_BOOT` line when a file differs, never
@@ -900,7 +962,8 @@ settings (`TLC_NODE_TOKEN`, `TLC_NODE_IDLE_TTL_S`, `TLC_NODE_TERMINATE_CMD`, `TL
 services' keys come from the redeemed token, or from nowhere.
 
 **What a provider supplies,** as parameters: the environment that names the machine's identity and
-location (`identity_env`), its object store schemes (`storage_schemes`), the command that prints the
+location (`identity_env`), its declared storage schema (`storage`, whose `schemes` bound the Object
+Service), the command that prints the
 machine's public address, the command that downloads a storage URL with the machine's identity (for
 wheels), shell lines of its own before the install and after the services start, and where TLS ends
 (`tls`: `machine`, `load_balancer` or `none`; with `load_balancer` the request must carry
@@ -912,10 +975,26 @@ a missing parameter the chosen variant needs) raises `InvalidBootInput`, which a
 
 A deployment's own Compute Service calls its provider on the Connection it was launched through,
 with that Connection's `KEYLESS` binding, for the node operations the permission option lists in
-`PermissionOption.operations`. The plugin's resolver recognises that the machine's own identity is
-that Connection's deployment identity and returns `Ambient`, so the node is created with the
+`PermissionOption.operations`: `node.create`, `node.describe` and `node.terminate`
+(`NODE_OPERATIONS`). The plugin's resolver recognises that the machine's own identity is that
+Connection's deployment identity and returns `Ambient`, so the node is created with the
 deployment's attached identity and nothing is assumed. How a plugin recognises it is its own; it
 says so in `host.deployment_of`.
+
+The standard option is `deployments_start_nodes` (`DEPLOYMENT_NODES_OPTION`), "Deployments start
+their own nodes", on by default. The SDK supplies it, enforced by `operations`, to a provider that
+is both a `NodeProvider` and a `DeploymentProvider` and declares no option whose `operations`
+include `node.create` (`settle_permissions`). A provider whose grant has to install something for
+its deployments to start nodes declares the option itself, enforced by `grant`, and the SDK leaves
+it alone. Either way, a provider of nodes and deployments serves exactly one option enabling
+`node.create`.
+
+The label names the use the option is for, not the extent of its effect. Enforced by
+`operations`, the option is on whenever `node.create`, `node.describe` and `node.terminate` are
+among the Connection's allowed operations, whatever allowed them, and turning it off removes them
+for every use of the Connection: no node is started, checked or stopped through it, by a
+deployment or by a host. It is independent of `ConnectionPermissions.nodes` (section 6), which the
+Config Service does not consult for node operations.
 
 ## 10. Names and DNS
 
@@ -987,11 +1066,29 @@ The transfer and bundle routes are the SDK's: a provider hands back a `TransferR
 facet handed out. A copy stays within one storage: a transfer whose source and destination are on
 different registries answers 400. A transfer or bundle id the SDK does not know answers 404.
 
-`list_storage` takes `fallback_url`, the deployment's project root, for a credential that may not
-list storage: its bucket stands in for the listing. `StorageListing`: `capabilities`, `storage` (a
-list of `StorageItem`), `regions`, `account` and `region`. `StorageCapabilities`: `kind`, `label`,
-`creatable`, `upload`, `browse`, `download`, `bundle`, `delete`, `transfer`, `rename`, `default_id`
-and `upload_hint`.
+`StorageListing`: `capabilities`, `storage` (a list of `StorageItem`), `regions`, `account` and
+`region`. `StorageCapabilities`: `kind`, `label`, `creatable`, `upload`, `browse`, `download`,
+`bundle`, `delete`, `transfer`, `rename`, `default_id` and `upload_hint`.
+
+A storage `kind` is `bucket` (storage addressed by URL: an S3 bucket, an Azure container) or
+`volume` (storage mounted on a node). Readers decide by kind what they offer: a file picker offers
+buckets. A provider's own word for its storage goes in `label`. Capabilities that declare another
+kind are refused, and so is a listing with an item of another kind. An item may leave `kind`
+empty: the route fills in the listing's.
+
+The listing includes the storage a Connection names. For every exact location (one without a `*`)
+in the Connection's installed `permissions.storage` that `list_storage` did not already answer,
+the route asks `named_storage(location)` for the storage that holds it and adds the items, each
+once. The provider builds that item from the location. It may make one best-effort read per item
+for a detail the location does not carry, such as the region, and never fails for it: a refused
+read leaves the detail empty. When
+`list_storage` raises `PermissionDenied` and the Connection names storage, the answer is the named
+storage alone and not an error: a credential scoped to its own storage usually may not enumerate
+the account. A provider that declares `PermissionSchema.storage` implements `named_storage`.
+
+`list_storage` takes `fallback_url`, the deployment's project root. It serves a call whose
+Connection carries no storage rules, a host's own identity, when its credential may not list
+storage: the root's bucket stands in for the listing.
 
 `StorageItem`: `id`, `name`, `url`, `kind`, `region`, `size_gb`, `default`, `managed_by` and
 `access`. `access` (`StorageAccess`) says what the request's Connection may do in that storage, so
@@ -1058,7 +1155,10 @@ blocks marked `transitional` in the modules that must hold it. A new provider im
   `workspace.sweep` when the class names them in `WorkspaceFacet.private_operations` (for routes the
   plugin mounts itself). `TRANSITIONAL_OPERATIONS` holds the three ids.
 - `ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
-  shape, when the host sends it.
+  shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
+  two together are over the binding's size limit it sends the configuration alone: the listing route
+  then has no named storage to add, and a refused listing says the storage rules are too large, not
+  that the Connection is unverified.
 - The conformance kit's `workspaces` group checks this surface.
 
 ## 14. Testing a provider
@@ -1067,7 +1167,9 @@ blocks marked `transitional` in the modules that must hold it. A new provider im
 plugin_id=...)` drives a provider through its routes in process and reports each check;
 `assert_conformant` raises with the report when one fails. By default it runs only checks that
 create nothing; `create_nodes`, `create_deployments`, `dns_zone` and `live_storage` add the
-lifecycles. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
+lifecycles. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
+for it to end itself, which takes a real account; `assert_node_script(script, ends_itself=True)`
+checks in a provider's own tests that a boot script can, a cloud machine's or a container's. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
 `storage`, `catalog`, `deployments`, `dns`, `workspaces` and `routes`; `skip` leaves any out. It is
 also a command: `python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir> [options]`.
 

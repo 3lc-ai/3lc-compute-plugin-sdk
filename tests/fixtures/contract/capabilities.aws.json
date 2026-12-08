@@ -105,7 +105,8 @@
           "purpose": "deployments",
           "help": "Allows a shared load balancer and certificate.",
           "default": true,
-          "operations": []
+          "operations": [],
+          "enforcement": "grant"
         },
         {
           "key": "allow_diagnostics",
@@ -113,7 +114,8 @@
           "purpose": "deployments",
           "help": "Allows a fixed command to read startup logs on opted-in deployments.",
           "default": false,
-          "operations": []
+          "operations": [],
+          "enforcement": "grant"
         },
         {
           "key": "deployments_start_nodes",
@@ -125,7 +127,8 @@
             "node.create",
             "node.describe",
             "node.terminate"
-          ]
+          ],
+          "enforcement": "grant"
         },
         {
           "key": "node_storage",
@@ -133,7 +136,8 @@
           "purpose": "nodes",
           "help": "",
           "default": true,
-          "operations": []
+          "operations": [],
+          "enforcement": "grant"
         },
         {
           "key": "discover_buckets",
@@ -143,7 +147,8 @@
           "default": false,
           "operations": [
             "storage.discover"
-          ]
+          ],
+          "enforcement": "grant"
         },
         {
           "key": "allow_bucket_creation",
@@ -153,7 +158,8 @@
           "default": false,
           "operations": [
             "storage.create"
-          ]
+          ],
+          "enforcement": "grant"
         }
       ],
       "storage": {
@@ -166,8 +172,13 @@
           "read_write"
         ],
         "help": "A bucket, or a folder in one. * matches any run of characters.",
-        "max_rules": 20
-      }
+        "max_rules": 20,
+        "schemes": [
+          "s3"
+        ]
+      },
+      "node_storage": "option",
+      "node_storage_option": "node_storage"
     },
     "nodes": {
       "kinds": [
