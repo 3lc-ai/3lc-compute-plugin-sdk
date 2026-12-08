@@ -86,3 +86,17 @@ def test_runtime_fill_layout_and_hub_links(tmp_path: Path) -> None:
         text=True,
         timeout=30,
     )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_create_page_gets_the_node_lookups_the_connection_chooser_and_the_intent(tmp_path: Path) -> None:
+    """Each call is there only when the Hub's init names it, and travels as the Hub's bridge expects."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_node_create.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )

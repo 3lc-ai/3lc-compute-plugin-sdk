@@ -561,6 +561,42 @@
       };
     }
     if (has('identity:name')) api.identity = { name: function () { return call('identity.name', []); } };
+    // An infrastructure plugin's create page: what its provider offers, asked as the Connection the page names,
+    // the Hub's Connection chooser, and the intent the Hub opened the page with. The Hub names the plugin itself.
+    function lookup(path, query, options) {
+      var asked = new URLSearchParams();
+      Object.keys(query).forEach(function (key) { if (query[key]) asked.set(key, String(query[key])); });
+      var search = asked.toString();
+      return computeRequest('/api/infra/nodes/' + path + (search ? '?' + search : ''), { method: 'GET', signal: options && options.signal })
+        .then(function (response) { return response.json(); });
+    }
+    if (has('nodes.catalog')) {
+      api.nodes.catalog = function (query, options) {
+        var q = query || {};
+        return lookup('catalog', { connection_id: q.connection_id, kind: q.kind, location: q.location }, options);
+      };
+    }
+    if (has('nodes.locations')) {
+      api.nodes.locations = function (query, options) {
+        var q = query || {};
+        return lookup('catalog/locations', { connection_id: q.connection_id, node_type: q.node_type }, options);
+      };
+    }
+    if (has('nodes.check')) {
+      api.nodes.check = function (request, options) {
+        return computeRequest('/api/infra/nodes/preflight', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request || {}), signal: options && options.signal }).then(function (response) { return response.json(); });
+      };
+    }
+    // The Hub's chooser waits on a person: {id, name} of the Connection, or null when they close it.
+    if (has('connections.choose')) {
+      api.connections = { choose: function () { return call('connections.choose', ['nodes'], 600000); } };
+    }
+    if (has('intent.get') || has('intent.done')) api.intent = {};
+    if (has('intent.get')) api.intent.get = function () { return call('intent.get', []); };
+    if (has('intent.done')) {
+      api.intent.done = function (node) { return call('intent.done', [String((node && typeof node === 'object' ? node.id : node) || '')]); };
+    }
 
     // The names pages already use, kept as aliases of the namespaced calls.
     api.authFetch = computeRequest;

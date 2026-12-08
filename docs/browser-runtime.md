@@ -65,6 +65,9 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `credentials.choose/remembered` | Select or recall a credential identifier, never a secret |
 | `storage.choose/remembered` | Select or recall the keyless Connection jobs reach project storage through (`[runtime] storage_connections`) |
 | `nodes.create/mount` | Host provisioning flow and frame-local node list |
+| `nodes.catalog/locations/check` | A provider's create page asks its own provider, as a Connection: sizes, places and the check before a start. Infrastructure pages; feature-detect each |
+| `connections.choose()` | The Hub's node Connection chooser: `{id, name}`, or null when closed; rejects `unavailable` or `busy`. Infrastructure pages; feature-detect |
+| `intent.get/done` | What the Hub opened a create page for, and handing back the node it started. Infrastructure pages; feature-detect each |
 | `run.plan/checkTable` | Host planning and table accessibility checks |
 | `nav.go/open/onChange` | Host navigation, external link and unsubscribe-able navigation events |
 | `nav.state` | Optional history updates; requires `history` capability |
