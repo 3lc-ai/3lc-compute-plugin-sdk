@@ -135,6 +135,12 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   "details": {…}})` is what the job's card shows once it has ended, on the page's job list and in the
   Queue. A worker keeps each output's last value for a host that reconnects, as it does metrics.
   Needs a Compute Service 1.3 or later, which keeps the outputs.
+- **A table field says when its table is gone.** The Hub's `<tlc-table-field>` (Hub 1.3) checks its
+  table when a script sets its value (a kept page's form coming back, a table from the address) and
+  when a kept page is shown again; when the table no longer exists it says so under the field, is
+  invalid (`checkValidity()`, `validationMessage`) and fires `change`, so a gate reading it runs
+  again. The frame's `TlcData` keeps its data readable while `invalidate()` and `load()` read it
+  again, as the Hub's own does.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`

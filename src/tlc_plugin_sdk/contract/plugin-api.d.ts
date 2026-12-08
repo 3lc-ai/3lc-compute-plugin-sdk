@@ -891,6 +891,11 @@ export interface TlcPickerApi {
  * label (or the `label` attribute), without a trailing "URL", in the lists the plugin's other table
  * fields open. Attributes: `placeholder`, `value` (the first value), `required`, `disabled`, `label`.
  *
+ * From Hub 1.3 it checks that its table still exists when a script sets its value (a kept page's form coming back, a
+ * table from the address) and when a kept page is shown again: when the Hub's table index covers the table's location
+ * and does not list it, a line under the field says the table is gone, the field is invalid and it fires `change`, so
+ * a gate that reads `checkValidity()` runs again. Typing or a pick clears it.
+ *
  * A Hub before 1.2 does not define it: a plugin that uses it sets `min_frontend_version = "1.2.0"`.
  */
 export interface TlcTableFieldElement extends HTMLElement {
@@ -907,6 +912,10 @@ export interface TlcTableFieldElement extends HTMLElement {
    * a new list to change it.
    */
   tagged: Array<{ url: string; label?: string }>;
+  /** False while its table is gone, firing `invalid` as an `<input>` does (Hub 1.3 and later). */
+  checkValidity?(): boolean;
+  /** Why it is invalid; '' unless its table is gone (Hub 1.3 and later). */
+  readonly validationMessage?: string;
 }
 
 // ── The job list (Hub 1.3 and later) ────────────────────────────────────────────

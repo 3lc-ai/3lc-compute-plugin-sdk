@@ -319,20 +319,22 @@
   // A read-only copy of the Hub's TlcData with the same synchronous getters; the Hub serves its cache.
   function dataCopy() {
     var snapshot = null;
+    var stale = false;
     var loading = null;
     function rows(list, project) {
       return (list || []).filter(function (row) { return !project || row.project_name === project; });
     }
     var data = {
       load: function () {
-        if (snapshot) return Promise.resolve();
+        if (snapshot && !stale) return Promise.resolve();
         if (!loading) {
-          loading = call('data.snapshot', []).then(function (value) { snapshot = value || {}; })
+          loading = call('data.snapshot', []).then(function (value) { snapshot = value || {}; stale = false; })
             .finally(function () { loading = null; });
         }
         return loading;
       },
-      invalidate: function () { snapshot = null; },
+      // As the Hub's own: the next load() asks again, and until it has the answer the getters read the data they had.
+      invalidate: function () { stale = true; },
       getProjects: function () { return (snapshot && snapshot.projects) || []; },
       getTables: function (project) { return rows(snapshot && snapshot.tables, project); },
       getTablesByDataset: function (project) {
