@@ -406,6 +406,16 @@ export interface PluginApi {
      * job as theirs; `[]` when the Hub knows neither. Framed hosts (SDK 0.8).
      */
     mine?(): Promise<string[]>;
+    /**
+     * The ids of this plugin's jobs that the person hid from the job lists (a job card's Hide); the Hub keeps them,
+     * in this browser. Framed hosts (SDK 0.8).
+     */
+    hidden?(): Promise<string[]>;
+    /**
+     * Hide this plugin's jobs from the job lists (`hidden` false: show them again); resolves the plugin's hidden
+     * job ids after. Ids of other plugins' jobs are ignored. Framed hosts (SDK 0.8).
+     */
+    hide?(jobIds: string[], hidden?: boolean): Promise<string[]>;
   };
   pickers?: { table(): Promise<string | null> };
   credentials?: { choose(service: string): Promise<string | null>; remembered(service: string): string | null };

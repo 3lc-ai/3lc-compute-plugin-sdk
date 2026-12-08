@@ -1794,8 +1794,9 @@ the form.
 ```
 
 It lists this plugin's jobs as the Queue does: the ones under way first, then the most recent that
-ended, each a Queue card with its progress, metrics, Open and Stop, and a link to the Queue for the
-rest. It keeps itself current: a job the page starts shows at once, and so do the plugin's jobs
+ended, each a Queue card with its progress, metrics, Open and Stop (Hide, once it has ended), and a link
+to the Queue for the rest. A job the person hides leaves every job list in their browser, the Queue's too,
+until they show it again from the list's last line. It keeps itself current: a job the page starts shows at once, and so do the plugin's jobs
 started elsewhere (another tab, someone else on the same Compute Service) and the ones that ended
 while the page was away. So the page keeps no running state of its own: its button starts a
 job and stays ready for the next.

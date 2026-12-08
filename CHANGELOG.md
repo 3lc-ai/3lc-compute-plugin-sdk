@@ -127,9 +127,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   and shows the plugin's jobs as the Queue does, kept current. For a list of a page's own,
   `PluginJobs.watch(pluginId, onJobs)` gives all the plugin's jobs once they are read, on each
   update and after a reconnect; a job `start()` starts is read in at once, and a job that ended
-  stays ended. `PLUGIN_API.pluginId` names the page's plugin, and `PLUGIN_API.jobs.mine()` gives the
-  `owner` labels of the signed-in person's jobs. The guide's "The page lists its plugin's jobs"
-  replaces "The job page is a launcher".
+  stays ended. `PLUGIN_API.pluginId` names the page's plugin, `PLUGIN_API.jobs.mine()` gives the
+  `owner` labels of the signed-in person's jobs, and `jobs.hidden()` and `jobs.hide(jobIds, hidden)` read
+  and change which of the plugin's jobs the person hid from the job lists (a card's Hide), which the Hub
+  keeps in the browser. The guide's "The page lists its plugin's jobs" replaces "The job page is a
+  launcher".
 - **A job says what it did.** `ctx.output(name, value)` reports a small, named JSON result (at most
   64 KiB) that the host keeps on the job record as `outputs`. `ctx.output("summary", {"message": …,
   "details": {…}})` is what the job's card shows once it has ended, on the page's job list and in the

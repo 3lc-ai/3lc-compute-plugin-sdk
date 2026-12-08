@@ -62,6 +62,8 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `jobs.cancel(jobId)` | Cancel at once; resolves the compute's `{cancelled}` |
 | `jobs.confirmCancel(jobId)` | The Hub's stop dialog; resolves what the person chose (`{status: 'dismissed'}` when they keep the job) |
 | `jobs.mine()` | The `owner` labels the signed-in person's jobs carry, to show a job as theirs |
+| `jobs.hidden()` | The ids of the plugin's jobs the person hid from the job lists, in this browser |
+| `jobs.hide(jobIds, hidden)` | Hides the plugin's jobs from the job lists (`hidden` false: shows them again); resolves the hidden ids after |
 | `pluginId` | This page's plugin id |
 | `pickers.table()` | Host table picker; URL or null on dismissal |
 | `credentials.choose/remembered` | Select or recall a credential identifier, never a secret |

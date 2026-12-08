@@ -25,7 +25,7 @@
   // The calls every page may make, by their PLUGIN_API names (`has('http.request')`) and by the names
   // they travel under ('compute.request').
   var DEFAULT_CAPABILITIES = ['http.request', 'compute.request', 'jobs.cancel', 'jobs.confirmCancel', 'jobs.mine',
-    'ui.toast', 'ui.confirm', 'pickers.table', 'credentials.choose', 'storage.choose', 'nodes.create', 'run.plan',
+    'jobs.hidden', 'jobs.hide', 'ui.toast', 'ui.confirm', 'pickers.table', 'credentials.choose', 'storage.choose', 'nodes.create', 'run.plan',
     'run.checkTable', 'data.snapshot', 'nav.go', 'nav.open', 'sockets.ticket'];
   var TERMINAL = ['completed', 'failed', 'cancelled'];
   // How long a kept page's form waits after the last edit before it is sent to the Hub to keep.
@@ -136,6 +136,9 @@
       if (port) send(id, message);
     });
   }
+
+  // A call's answer as a list of strings: [] for anything that is not a list.
+  function strings(value) { return Array.isArray(value) ? value.map(String) : []; }
 
   function send(id, message) {
     var request = pending[id];
@@ -613,9 +616,11 @@
         cancel: function (jobId) { return call('jobs.cancel', [String(jobId)]); },
         confirmCancel: function (jobId) { return call('jobs.confirmCancel', [String(jobId)], 600000); },
         // The `owner` labels the signed-in person's jobs carry, to show "you" by.
-        mine: function () {
-          return call('jobs.mine', []).then(function (labels) { return Array.isArray(labels) ? labels.map(String) : []; });
-        },
+        mine: function () { return call('jobs.mine', []).then(strings); },
+        // The page's jobs the person hid from the job lists (the Hub keeps them, in this browser), and hiding them
+        // or showing them again; both resolve the hidden ones after.
+        hidden: function () { return call('jobs.hidden', []).then(strings); },
+        hide: function (jobIds, hidden) { return call('jobs.hide', [jobIds.map(String), hidden !== false]).then(strings); },
       },
       pickers: { table: function () { return call('pickers.table', [], 600000); } },
       credentials: {
