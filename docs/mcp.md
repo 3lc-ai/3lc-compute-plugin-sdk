@@ -57,7 +57,9 @@ job's outputs, which the host returns with the job. So a job tool has no `output
 MCP client checks a tool's immediate answer against that.
 
 The host checks a call with the plugin's `POST /check` before it asks the person to
-approve it, and the check's sentences are the answer the caller gets.
+approve it, and the check's sentences are the answer the caller gets. A call the check accepts
+is shown to the person for approval with the title its job will have (the model's `title()`)
+and what the check found (`check()`'s facts).
 
 ## Tools of other shapes
 

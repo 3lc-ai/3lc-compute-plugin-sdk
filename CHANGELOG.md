@@ -190,8 +190,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   descriptions, closed to anything else. The SDK validates every run body with it before `run_job`
   and hands the result over as `ctx.request`; a body it refuses is the job's error, one line per
   field. The host's keys (`HOST_KEYS`, and every key starting with `_`) are removed first and can't
-  be a request's fields. `POST /check` answers a body with `{"ok": true, "facts": …}` from the
-  plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}]}`, so a page
+  be a request's fields. `POST /check` answers a body with `{"ok": true, "title": …, "facts": …}`,
+  the job's title-to-be and the plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}]}`, so a page
   and the host can ask before a job runs. When a job starts, its `title` output is
   `request.title()` and its `request` output is the validated request.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document

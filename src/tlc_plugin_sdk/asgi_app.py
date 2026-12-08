@@ -98,9 +98,10 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
 def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteHandler:
     """``POST /check``: the run body through the plugin's request model, then its ``check()``.
 
-    Answers 200 either way, ``{"ok": true, "facts": {...}}`` or ``{"ok": false, "problems":
-    [{"field", "message"}]}``: a refused request is an answer, not a failure of the route. The page
-    calls it as the person types, the host before an approval and before it queues a run.
+    Answers 200 either way, ``{"ok": true, "title": "...", "facts": {...}}`` (the title the job will
+    have) or ``{"ok": false, "problems": [{"field", "message"}]}``: a refused request is an answer,
+    not a failure of the route. The page calls it as the person types, the host before an approval
+    (whose card shows the title and the facts) and before it queues a run.
     """
     from tlc_plugin_sdk.request import RequestProblems, validate_request
 
@@ -111,7 +112,7 @@ def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteH
             facts = plugin.check(request)
         except RequestProblems as problems:
             return {"ok": False, "problems": problems.problems}
-        return {"ok": True, "facts": facts or {}}
+        return {"ok": True, "title": request.title()[:200], "facts": facts or {}}
 
     return check
 

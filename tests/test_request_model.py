@@ -128,11 +128,11 @@ def test_a_body_the_model_or_the_check_refuses_is_the_jobs_error(tmp_path: Path)
     assert plugin.seen == []
 
 
-def test_check_answers_with_facts_or_problems(tmp_path: Path) -> None:
+def test_check_answers_with_the_title_and_facts_or_problems(tmp_path: Path) -> None:
     with PluginHarness(CutPlugin(), plugin_id="cut", config_root=tmp_path) as harness:
         good = harness.post("/check", json_body={"table_url": "s3://p/t", "mode": "first", "first_pct": 30})
         assert good.status_code == 200
-        assert good.json() == {"ok": True, "facts": {"rows": 10, "first": 3}}
+        assert good.json() == {"ok": True, "title": "t · 30", "facts": {"rows": 10, "first": 3}}
         assert "request_check" in harness.get("/health").json()["capabilities"]
         bad = harness.post("/check", json_body={"table_url": "s3://p/empty", "project_name": "p"}).json()
         assert bad == {"ok": False, "problems": [{"field": "table_url", "message": "The table has no rows"}]}
