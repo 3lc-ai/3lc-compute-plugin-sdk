@@ -80,7 +80,7 @@ Every request and answer is JSON. The SDK's wire types are plain dataclasses wit
   field that is `None`, and the optional keys of `CreateNodeResponse`, `NodeStateResponse` and the
   storage types.
 - One exception to "never raises": a request a provider acts on refuses an enum value it does not
-  know. In `CreateNodeRequest` (`kind`, `pricing`), `DeploymentRequest` (`mode`) and every
+  know. In `CreateNodeRequest` and `NodeCheckRequest` (`kind`, `pricing`), `DeploymentRequest` (`mode`) and every
   `StorageRoot` (`access`, `role`), a value that is set and is not one of the field's values is an
   `InvalidRequest` (400) whose remedy names the allowed values, so nothing launches on a default
   nobody chose. An unset or empty value is the field's default; case does not matter for `kind`
@@ -695,7 +695,8 @@ node's facts and rows (section 8.2).
 create (section 8.2).
 
 `NodeCheckRequest`: `node_type`, `pricing`, `location`, `storage_roots`, `kind` (`gpu`, `cpu` or
-`""` when none is chosen), `storage_id` and `options`: the node a create would ask for.
+`""` when none is chosen), `storage_id` and `options`: the node a create would ask for. Like a
+create, it refuses a `kind` or `pricing` the contract does not define.
 
 What a provider guarantees:
 
@@ -767,13 +768,15 @@ the Connection's default location). `Catalog`: `offers` (at most 500), `location
 `columns`. A failed lookup is an empty list with `error` set, never an exception.
 
 **A provider's own columns.** Every offer has the typed fields below, which a size picker sorts
-and filters on. A provider may add at most 12 columns of its own: `Catalog.columns` is a list of
+and filters on. A provider may add at most 6 columns of its own: `Catalog.columns` is a list of
 `CatalogColumn`, `{key, label, type}`, with `key` matching the field-key pattern and unique,
 `label` of 1 to 40 printable characters, and `type` `text` (the default; searched) or `num` (sorted
 as a number). Each offer fills them in `cells`, by column key: a string of at most 120 printable
 characters for a `text` column, a finite number for a `num` one. A column an offer leaves out
-shows blank. The SDK answers 502 instead of a catalog that breaks these bounds, that has a cell
-no column declares, or that prices an offer without an ISO 4217 `currency` (`catalog_problems`).
+shows blank. A catalog that breaks these bounds, or has a cell no column declares, is served
+without the provider's own columns and cells; an offer priced without an ISO 4217 `currency` is
+served without its prices. The offers and their typed fields stay, the SDK logs what it left out
+as an error, and the conformance kit fails the provider (`catalog_problems`).
 
 `Offer`:
 
@@ -809,18 +812,18 @@ never zero.
 
 | Field | Type | Meaning | Unknown |
 |---|---|---|---|
-| `pricing` | `str` | How the node is paid for: `on_demand` or `spot`. | `""`, read as on-demand |
+| `pricing` | `on_demand`, `spot` or `""` | How the node is paid for. | `""`, read as on-demand |
 | `hourly_rate` | `float` or `null` | The price per hour of the node's compute, in `currency`. Never an estimate. What is billed on top (an address, a disk) is a row. | `null` |
 | `currency` | `str` | The ISO 4217 code of `hourly_rate`, in upper case; default `USD`. Written exactly when `hourly_rate` is. Prices are added up per currency and never converted. | |
-| `location` | `str` | Where the node lives, in the provider's words. | `""` |
-| `location_id` | `str` | The `Location.id` the node went to: the one the request named, or the default the provider chose. It is what a later create like this node sends as `location`. | `""` |
+| `location` | `str` | Where the node lives, in the provider's words: one printable line of at most 120 characters. | `""` |
+| `location_id` | `str` | The `Location.id` the node went to: the one the request named, or the default the provider chose. It is what a later create like this node sends as `location`. Bounded as `location`. | `""` |
 | `size` | `NodeSize` or `null` | What the node is made of. | `null` |
 | `rows` | list of `DetailRow` | The provider's own words about the node. | `[]` |
 
 `NodeSize` carries the catalog offer's own size fields, copied when the node is created
-(`NodeSize.from_offer(offer)`): `gpu_name` (`""` when unknown or when there is none), `gpu_count`
-(`0` is a node without a GPU, `null` unknown), `gpu_memory_gb` (per GPU), `vcpus` and `memory_gb`,
-each `null` when unknown. A machine the provider cannot describe before its agent reports answers
+(`NodeSize.from_offer(offer)`): `gpu_name` (`""` when unknown or when there is none; bounded as
+`location`), `gpu_count` (`0` is a node without a GPU, `null` unknown), `gpu_memory_gb` (per GPU),
+`vcpus` and `memory_gb`, each `null` when unknown. The two counts are whole numbers. A machine the provider cannot describe before its agent reports answers
 no `size`, and the host shows what the agent's heartbeat says.
 
 `CreateNodeResponse` carries all of them. `NodeStateResponse` carries the same fields for a
@@ -836,11 +839,23 @@ anything acts on is a typed field or a declared option and never a row. Rows are
 12 on a node, a label of 1 to 40 characters and a value of at most 120, all printable and on one
 line (Python's `str.isprintable`: no line break, tab, control or formatting character).
 
-**An answer over a bound is refused, never cut.** The SDK answers 502 `provider_error` instead of
-a create or state answer whose rows break a bound, whose `hourly_rate` or size numbers are
-negative or not finite, or whose `currency` is not an ISO 4217 code (`node_facts_problems`). A
-refused create answer leaves the node the provider started, as any failed create does, so shorten
-a long value of your own (an image name) before it goes in a row.
+**What breaks a bound is left out whole, never cut, and never fails the call.** A lifecycle call
+does not fail over what a node shows: the host needs the id of a node that was started and the
+state of one that has ended. So the SDK serves a create or state answer without the part that
+breaks its bounds, and logs what it left out as an error (`node_facts_problems`,
+`without_bad_node_facts`):
+
+- Rows over a bound, without a label or not printable: the whole `rows` list is left out. In a
+  state answer that keeps the rows the host has.
+- An `hourly_rate` that is negative or not finite, or whose `currency` is not an ISO 4217 code: no
+  price.
+- A `size` with a negative or non-finite amount, a count that is not a whole number, or a
+  `gpu_name` over its bound: no size.
+- A `location`, a `location_id` or a `pricing` outside its bound or values: that field alone.
+
+The conformance kit fails a provider whose answer had a part left out. A provider that passes a
+cloud's own text on (an image name, a zone's display name) shortens it itself before it goes in a
+row or a fact.
 
 ### 8.3 Options: a provider's own choices for one node
 
@@ -852,16 +867,22 @@ values in `options`, by field key, all strings.
 The SDK checks `options` against the declaration before the provider sees the request, on
 `POST /infra/nodes` and `POST /infra/nodes/check` alike, and answers 400 `invalid_request` naming
 what is wrong (`node_option_problems`): `options` that is not an object; a key the provider does
-not declare; a value that is not a string, is longer than its field's `max_length`, is not one of
-a select's choices or does not match its field's `pattern` as a whole; a `required` field without
-a value. An empty value is an option left unset. A field's `default` is what a form starts with:
+not declare; a value that is not a string, is longer than its field's `max_length`, is not
+printable on one line, is not one of a select's choices or does not match its field's `pattern` as
+a whole; a `required` field without a value. An empty value is an option left unset. A field's `default` is what a form starts with:
 the SDK does not fill it into a request, so a provider reads `request.options.get(key)` and applies
 its own default.
 
 The host keeps a node's options on the node and gives them back, so the provider's page can start
 another node like it, and it never reads them. That is why an option is never a secret: the SDK
-refuses a declaration with an option of kind `secret`, a select without choices, or a `pattern`
-that is not a regular expression. Options are per node. A value that holds for every node of an
+refuses a declaration with an option of kind `secret`, a select without choices, a `pattern`
+that is not a regular expression, or a `default` the field itself would not accept.
+
+A `FormField` is `required` unless it says otherwise, and a required option makes every create
+and check without it a 400. A released plugin page starts nodes through the Hub without naming a
+Connection, and the Hub sends no `options` for it, so a required option breaks node creation from
+such a page. Declare an option `required=False` and apply your own default until your page sends
+`options` itself. Options are per node. A value that holds for every node of an
 account belongs in the Connection's `defaults`, and one for the whole plugin in its settings.
 
 ### 8.4 Checks before a node starts
@@ -1230,7 +1251,8 @@ Bounds: a binding 8 KiB; an identity token 8 KiB; a secret value 4 KiB; a storag
 characters, 20 per Connection; `list_deployments` 500 items, `storage_candidates` 2000 with
 `truncated`, `catalog` 500 offers, all unpaged; a DNS listing paged at 300; a DNS change 100
 records; an error `detail` 500 characters; a node's detail rows 12, a row's label 40 characters and
-its value 120; a catalog's own columns 12, a column's label 40 characters and a text cell 120.
+its value 120, which also bounds a node's `location`, `location_id` and `size.gpu_name`; a
+catalog's own columns 6, a column's label 40 characters and a text cell 120.
 
 The time a host allows each call, which a provider's method finishes within:
 
@@ -1272,7 +1294,9 @@ plugin_id=...)` drives a provider through its routes in process and reports each
 `assert_conformant` raises with the report when one fails. By default it runs only checks that
 create nothing; `create_nodes`, `create_deployments`, `dns_zone` and `live_storage` add the
 lifecycles. A node is created and checked with `node_options`, by default every declared option
-that has a `default`: give them for a provider with a required option that has none. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
+that has a `default`: give them for a provider with a required option that has none. The kit
+fails a provider when the SDK had to leave a part out of a node answer or a catalog for breaking
+its bounds. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
 for it to end itself, which takes a real account; `assert_node_script(script, ends_itself=True)`
 checks in a provider's own tests that a boot script can, a cloud machine's or a container's. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
 `storage`, `catalog`, `deployments`, `dns` and `routes`; `skip` leaves any out. It is

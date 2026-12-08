@@ -742,8 +742,8 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
   who the credential is (`identity`), the `account` your cloud's API says it is in (as your
   account fields, so the Config Service can compare it without knowing your grammar), the steps
   that succeeded (`checked`), and the installed grant as read back (`observation`). A step that
-  fails raises; a sample that could not be confirmed is a `warn` check; a refused operation is an
-  `error` check. `facts` are labelled rows the Hub shows under the check.
+  fails raises; a sample that could not be confirmed is a `warning` check; a refused operation is a
+  `blocked` check. `facts` are labelled rows the Hub shows under the check.
 - **`connection_node_access(request, apply=False)`** is how a machine on its own sign-in sets up
   a scoped node identity directly, when it has the rights to. `GET` inspects and must change
   nothing; `POST` applies the displayed setup. `ready` confirms configuration, not a live data
@@ -819,9 +819,11 @@ return CreateNodeResponse(
   them.
 - **Rows** are your own words, for display only: at most 12, a label of 1 to 40 characters and a
   value of at most 120, printable text on one line. Nothing above your plugin reads a row, so a
-  value anything acts on is a typed field or an option, never a row. The SDK refuses an answer
-  over a bound with a 502 rather than cut it, and a refused create leaves the node you started:
-  shorten a long value yourself, as above.
+  value anything acts on is a typed field or an option, never a row. The SDK never cuts a row to
+  fit and never fails a create or a state over one: it leaves the whole `rows` list out of an
+  answer that breaks a bound, logs an error, and the conformance kit fails you. A typed fact out
+  of bounds (a `location` over 120 characters, a price without a currency) is left out the same
+  way. Shorten a long value from your cloud yourself, as above.
 - **Later knowledge** goes in `node_state`: set a fact there once you know it (the datacenter a
   container landed in) and the host keeps the latest. A fact you leave unset keeps what the host
   has; `rows` there replaces the whole list.
@@ -844,9 +846,11 @@ nodes=NodeCapabilities(
 ```
 
 - **Options** are per node. The create and check requests carry the chosen values in
-  `request.options`, all strings, and the SDK has already refused (400) a key you did not
-  declare, a value that breaks its field's `max_length`, `pattern` or choices, and a missing
-  `required` one. A `default` is what your form starts with; the SDK does not fill it in, so read
+  `request.options`, all strings on one printable line, and the SDK has already refused (400) a
+  key you did not declare, a value that breaks its field's `max_length`, `pattern` or choices,
+  and a missing `required` one. A field is required unless you say `required=False`, and a
+  released page that starts nodes through the Hub without a Connection sends no options: keep an
+  option optional until your page sends it. A `default` is what your form starts with; the SDK does not fill it in, so read
   `request.options.get("disk_gb")` and apply your own. The host keeps the options on the node and
   hands them back to your page for a node like it, which is why an option is never a secret. A
   value for every node of an account is a Connection default; one for the whole plugin is a
@@ -917,8 +921,9 @@ At most 500 offers. A failed lookup is an empty list with `error` set, never an 
 
 For a column of your own beside the typed ones, declare it once in `Catalog.columns`
 (`CatalogColumn(key="family", label="Family")`, or `type="num"` for one that sorts as a number;
-at most 12) and fill it per offer in `Offer.cells` (`{"family": "NC"}`). A text cell follows the
-bounds of a node's row value: at most 120 printable characters.
+at most 6) and fill it per offer in `Offer.cells` (`{"family": "NC"}`). A text cell follows the
+bounds of a node's row value: at most 120 printable characters. A catalog that breaks them is
+served without your columns.
 
 Your own catalogue page reads these through your plugin's routes like any fragment; see *Listing
 what a provider offers* below for `TlcCatalog`.
