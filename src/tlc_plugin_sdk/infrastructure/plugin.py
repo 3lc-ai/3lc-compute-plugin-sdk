@@ -377,7 +377,7 @@ def _nodes_problems(nodes: NodeCapabilities) -> list[str]:
             problems.append(f"{where} has a pattern that is not a regular expression")
         else:
             unusable = node_option_problems([dataclasses.replace(f, required=False)], {f.key: f.default})
-            problems += [f"{where} has a default that {problem.split(' ', 1)[1]}" for problem in unusable]
+            problems += [f"{where} has a default the option does not accept: {problem}" for problem in unusable]
     intents = nodes.create_page.intents if nodes.create_page is not None else []
     problems += [
         f"nodes.create_page: intent {str(intent)[:40]!r} is not one of {', '.join(NODE_CREATE_INTENTS)}"

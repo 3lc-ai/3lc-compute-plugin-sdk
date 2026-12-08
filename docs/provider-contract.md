@@ -842,8 +842,7 @@ line (Python's `str.isprintable`: no line break, tab, control or formatting char
 **What breaks a bound is left out whole, never cut, and never fails the call.** A lifecycle call
 does not fail over what a node shows: the host needs the id of a node that was started and the
 state of one that has ended. So the SDK serves a create or state answer without the part that
-breaks its bounds, and logs what it left out as an error (`node_facts_problems`,
-`without_bad_node_facts`):
+breaks its bounds, and logs what it left out as an error, once (`node_facts_problems`):
 
 - Rows over a bound, without a label or not printable: the whole `rows` list is left out. In a
   state answer that keeps the rows the host has.

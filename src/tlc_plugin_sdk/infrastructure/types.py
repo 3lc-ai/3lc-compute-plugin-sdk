@@ -164,8 +164,6 @@ __all__ = [
     "is_node_state",
     "node_facts_problems",
     "node_option_problems",
-    "without_bad_catalog_parts",
-    "without_bad_node_facts",
 ]
 
 #: The generation of this contract. A host registers an infrastructure plugin only when its
@@ -1577,7 +1575,7 @@ def node_facts_problems(answer: CreateNodeResponse | NodeStateResponse) -> list[
     return [problem for problems in _node_fact_problems(answer).values() for problem in problems]
 
 
-def without_bad_node_facts(
+def _without_bad_node_facts(
     answer: CreateNodeResponse | NodeStateResponse,
 ) -> tuple[CreateNodeResponse | NodeStateResponse, list[str]]:
     """A node answer without the facts that break their bounds, and what was wrong with them.
@@ -1982,12 +1980,12 @@ def catalog_problems(catalog: Catalog) -> list[str]:
     return [*_column_problems(catalog), *(problem for offer in catalog.offers for problem in _price_problems(offer))]
 
 
-def without_bad_catalog_parts(catalog: Catalog) -> tuple[Catalog, list[str]]:
+def _without_bad_catalog_parts(catalog: Catalog) -> tuple[Catalog, list[str]]:
     """A catalog without the parts that break their bounds, and what was wrong with them.
 
     Nothing is cut to fit. A problem with a column or a cell leaves out the provider's own
     columns altogether, with every offer's cells; an offer priced in something that is not a
-    currency loses its prices. The offers themselves stay.
+    currency loses its prices, and its currency reads as the default. The offers themselves stay.
 
     Args:
         catalog: What the provider returned.
@@ -2009,6 +2007,7 @@ def without_bad_catalog_parts(catalog: Catalog) -> tuple[Catalog, list[str]]:
                 cells={} if no_columns else offer.cells,
                 hourly=None if unpriced else offer.hourly,
                 hourly_spot=None if unpriced else offer.hourly_spot,
+                currency="USD" if unpriced else offer.currency,
             )
         )
     return replace(catalog, offers=offers, columns=[] if no_columns else catalog.columns), problems

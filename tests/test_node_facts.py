@@ -176,7 +176,7 @@ def test_rows_over_a_bound_are_named_not_cut() -> None:
     ],
 )
 def test_a_create_answer_that_breaks_a_bound_is_served_without_that_part(
-    created: CreateNodeResponse, left_out: str
+    created: CreateNodeResponse, left_out: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert len(node_facts_problems(created)) == 1
     plugin = _Provider()
@@ -198,6 +198,7 @@ def test_a_create_answer_that_breaks_a_bound_is_served_without_that_part(
     if left_out != "hourly_rate":
         created.currency = "USD"
     plugin.created = created
+    monkeypatch.setattr(routes, "_logged_left_out", set())
     logged: list[logging.LogRecord] = []
 
     class Keep(logging.Handler):
@@ -210,6 +211,7 @@ def test_a_create_answer_that_breaks_a_bound_is_served_without_that_part(
         logger.addHandler(handler)
         try:
             r = h.post("/infra/nodes", json_body=_create())
+            again = h.post("/infra/nodes", json_body=_create())
         finally:
             logger.removeHandler(handler)
     assert r.status_code == 201, "a node that was started is always answered: the host needs its id"
@@ -217,10 +219,11 @@ def test_a_create_answer_that_breaks_a_bound_is_served_without_that_part(
     for key in (left_out, "currency" if left_out == "hourly_rate" else left_out):
         expected.pop(key, None)
     assert r.json() == expected, "the part that breaks its bounds is left out whole, and nothing else"
-    assert noted == [f"node answer: {problem}" for problem in node_facts_problems(created)]
+    assert again.json() == expected
+    assert noted == [f"node answer: {problem}" for problem in node_facts_problems(created)] * 2, "noted every time"
     assert [record.getMessage() for record in logged] == [
         f"Plugin facts: left out of its node answer for breaking the provider contract: {noted[0][13:]}"
-    ]
+    ], "and logged once: a node's state is asked for on every heartbeat"
 
 
 def test_a_state_answer_that_breaks_a_bound_still_says_the_state() -> None:
@@ -471,6 +474,7 @@ def test_a_catalog_keeps_what_is_sound_beside_what_is_left_out() -> None:
         served = Catalog.from_dict(h.post("/infra/catalog", json_body={"purpose": "gpu_node"}).json())
     assert served.columns == plugin.offers.columns and served.offers[0] == plugin.offers.offers[0]
     assert (served.offers[1].hourly, served.offers[1].hourly_spot) == (None, None), "no price in no currency"
+    assert served.offers[1].currency == "USD"
     assert served.offers[1].cells == {"family": "ND"}
     plugin.offers.offers[0].cells["undeclared"] = "x"
     with PluginHarness(plugin, plugin_id="facts") as h:

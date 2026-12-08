@@ -87,9 +87,9 @@ from tlc_plugin_sdk.infrastructure.types import (
     SweepRequest,
     TransferRequest,
     VerifyRequest,
+    _without_bad_catalog_parts,
+    _without_bad_node_facts,
     node_option_problems,
-    without_bad_catalog_parts,
-    without_bad_node_facts,
 )
 from tlc_plugin_sdk.shared.settings import SettingsUnreadable
 from tlc_plugin_sdk.shared.storage_transfer import TransferError
@@ -537,6 +537,9 @@ _log = logging.getLogger(__name__)
 
 _left_out_recorders: ContextVar[tuple[list[str], ...]] = ContextVar("left_out", default=())
 
+_logged_left_out: set[tuple[str, str, tuple[str, ...]]] = set()
+_MAX_LOGGED_LEFT_OUT = 1000
+
 
 @contextlib.contextmanager
 def left_out() -> Iterator[list[str]]:
@@ -554,15 +557,22 @@ def left_out() -> Iterator[list[str]]:
 
 
 def _note_left_out(plugin: InfrastructurePlugin, what: str, problems: list[str]) -> None:
-    """Log, as an error, the parts of an answer that were left out for breaking the contract."""
+    """Log, as an error, the parts of an answer that were left out for breaking the contract.
+
+    The same problems of the same plugin are logged once per process: a node's state is asked
+    for on every heartbeat.
+    """
     if not problems:
         return
-    _log.error(
-        "Plugin %s: left out of its %s for breaking the provider contract: %s",
-        plugin.id,
-        what,
-        scrub("; ".join(problems[:5]), plugin.secret_values()),
-    )
+    seen = (plugin.id, what, tuple(problems))
+    if seen not in _logged_left_out and len(_logged_left_out) < _MAX_LOGGED_LEFT_OUT:
+        _logged_left_out.add(seen)
+        _log.error(
+            "Plugin %s: left out of its %s for breaking the provider contract: %s",
+            plugin.id,
+            what,
+            scrub("; ".join(problems[:5]), plugin.secret_values()),
+        )
     for recorder in _left_out_recorders.get():
         recorder.extend(f"{what}: {problem}" for problem in problems)
 
@@ -584,7 +594,7 @@ def _node_answer(plugin: InfrastructurePlugin, said: CreateNodeResponse | NodeSt
     A lifecycle call does not fail over what a node shows: the host needs the id of a node that
     was started and the state of one that has ended, whatever its rows say.
     """
-    cleaned, problems = without_bad_node_facts(said)
+    cleaned, problems = _without_bad_node_facts(said)
     _note_left_out(plugin, "node answer", problems)
     return cleaned.to_dict()
 
@@ -673,7 +683,7 @@ def _catalog_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             if data.get("purpose") not in _CATALOG_PURPOSES:
                 msg = f"A catalog is asked for a purpose: one of {', '.join(_CATALOG_PURPOSES)}"
                 raise InvalidRequest(msg)
-            catalog, problems = without_bad_catalog_parts(facet.catalog(CatalogRequest.from_dict(data)))
+            catalog, problems = _without_bad_catalog_parts(facet.catalog(CatalogRequest.from_dict(data)))
             _note_left_out(plugin, "catalog", problems)
             return catalog.to_dict()
 
