@@ -523,13 +523,10 @@ def _take_request(plugin: ComputePlugin, ctx: JobContext) -> None:
     model = getattr(type(plugin), "request_model", None)
     if model is None:
         return
-    from tlc_plugin_sdk.request import RequestProblems, validate_request
+    from tlc_plugin_sdk.request import validate_request
 
-    try:
-        request = validate_request(model, ctx.params)
-        plugin.check(request)
-    except RequestProblems as problems:
-        raise JobFailed(str(problems)) from None
+    request = validate_request(model, ctx.params)
+    plugin.check(request)
     ctx.request = request
     title = request.title()
     if title:

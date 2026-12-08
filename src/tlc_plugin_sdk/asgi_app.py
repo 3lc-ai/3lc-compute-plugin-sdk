@@ -43,6 +43,9 @@ logger = logging.getLogger(__name__)
 
 def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list[BaseRouteHandler]:
     """The host-reserved generic routes, bound to ``plugin`` (served by the worker)."""
+    from tlc_plugin_sdk.contract import ComputePlugin
+
+    checks = isinstance(plugin, ComputePlugin) and plugin.request_model is not None
 
     @get("/health", sync_to_thread=False)
     def health() -> dict[str, Any]:
@@ -58,7 +61,9 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
             "plugin": getattr(plugin, "id", "?"),
             "sdk_version": SDK_CONTRACT_VERSION,
             "capabilities": ["job_credentials_by_service", "job_status_recovery"]
-            + (["isolated_job_processes"] if isolated_jobs else []),
+            + (["isolated_job_processes"] if isolated_jobs else [])
+            # The host asks POST /check before it queues a run.
+            + (["request_check"] if checks else []),
         }
 
     # def + sync_to_thread: get_ui_fragment()/compute() are synchronous and may do
@@ -85,8 +90,6 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
         return plugin.compute(params)
 
     handlers: list[BaseRouteHandler] = [health, ui, compute]
-    from tlc_plugin_sdk.contract import ComputePlugin
-
     if isinstance(plugin, ComputePlugin) and plugin.request_model is not None:
         handlers.append(_check_handler(plugin, plugin.request_model))
     return handlers

@@ -22,6 +22,8 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from tlc_plugin_sdk.job_context import JobFailed
+
 #: Run-body keys that belong to the host, never to a plugin's request: what the host stamps (the
 #: project root, the project, the job's id and title) and what it routes by (the run target, the
 #: Connections a run may use, the data prepares it waits for). Keys starting with ``_`` are the
@@ -89,11 +91,12 @@ class RunRequest(BaseModel):
         return ""
 
 
-class RequestProblems(ValueError):
+class RequestProblems(JobFailed, ValueError):
     """A run body the plugin cannot run, with one problem per field (or for the whole request).
 
     Raise it from ``check()`` with :meth:`one` to refuse a request with a sentence of your own. The
-    message is the problems' text, one per line, the way a job's error and an MCP answer show it.
+    message is the problems' text, one per line, the way a job's error and an MCP answer show it;
+    raised in ``run_job`` it fails the job with that text, as ``ctx.fail`` does.
     """
 
     def __init__(self, problems: list[dict[str, str]]) -> None:

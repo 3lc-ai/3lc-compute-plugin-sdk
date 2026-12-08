@@ -129,6 +129,7 @@ def test_check_answers_with_facts_or_problems(tmp_path: Path) -> None:
         good = harness.post("/check", json_body={"table_url": "s3://p/t", "mode": "first", "first_pct": 30})
         assert good.status_code == 200
         assert good.json() == {"ok": True, "facts": {"rows": 10, "first": 3}}
+        assert "request_check" in harness.get("/health").json()["capabilities"]
         bad = harness.post("/check", json_body={"table_url": "s3://p/empty", "project_name": "p"}).json()
         assert bad == {"ok": False, "problems": [{"field": "table_url", "message": "The table has no rows"}]}
 
