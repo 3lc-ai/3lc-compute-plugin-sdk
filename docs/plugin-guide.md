@@ -1801,12 +1801,16 @@ while the page was away. So the page keeps no running state of its own: its butt
 job and stays ready for the next.
 
 ```js
-document.getElementById('run-btn').onclick = function () {
+var runBtn = document.getElementById('run-btn');
+runBtn.onclick = function () {
+  runBtn.disabled = true;  // until the answer: one click, one job
   var body = Object.assign(API.state.values(), { title: describe() });
   PluginJobs.start('<id>', body).then(function (resp) {
-    if (resp && resp.error) API.showToast(resp.error, 'error');
-  }, function (error) { API.showToast(error.message, 'error'); });
+    // A refusal has no job_id: the service says why in `error`, or in `detail` with an HTTP status.
+    if (!resp || !resp.job_id) refused(resp && (resp.error || resp.detail));
+  }, function () { refused(''); }).then(function () { runBtn.disabled = false; });
 };
+function refused(reason) { API.showToast(reason || 'The job could not start. Try again in a moment.', 'error'); }
 ```
 
 A `title` in the parameters names the job on its card (and in the Queue), so two jobs side by side
