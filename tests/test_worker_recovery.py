@@ -93,6 +93,26 @@ def test_detached_progress_is_bounded_and_preserves_terminal_event(tmp_path: Pat
     assert status["state"] == "completed"
 
 
+def test_outputs_are_replayed_by_name_last_value_and_bounded(tmp_path: Path) -> None:
+    plugin = Training()
+    worker = _Worker(plugin, "train", tmp_path)
+    job = worker.start_job("outputs", {})
+    try:
+        assert plugin.started.wait(2)
+        job.abandon()
+        job._put_event({"event": "output", "name": "summary", "value": "first"})
+        job._put_event({"event": "output", "name": "answer", "value": 42})
+        job._put_event({"event": "output", "name": "summary", "value": "last"})
+        outputs = [e for e in job.snapshot()["events"] if e["event"] == "output"]
+        assert [(e["name"], e["value"]) for e in outputs] == [("answer", 42), ("summary", "last")]
+        for i in range(1000):
+            job._put_event({"event": "output", "name": f"o{i}", "value": i})
+        assert len(job.snapshot()["events"]) <= 256
+    finally:
+        plugin.finish.set()
+        assert job.wait(3)
+
+
 def test_status_masks_tokens_in_memory_and_on_disk(tmp_path: Path) -> None:
     from tlc_plugin_sdk.connections import CREDENTIAL_KEY
 

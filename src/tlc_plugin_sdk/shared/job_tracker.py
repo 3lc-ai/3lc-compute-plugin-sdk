@@ -20,6 +20,7 @@ a plugin UI gets a ``window.PluginJobs`` object::
     PluginJobs.cancel(jobId)                                        // -> Promise<{cancelled}>
     PluginJobs.on(namespace, event, handler)                        // -> unsubscribe(); custom ctx.emit() events
     PluginJobs.list(pluginId?)                                      // -> Promise<PluginJobUpdate[]>; seed-on-mount
+    PluginJobs.watch(pluginId, onJobs)                              // -> unwatch(); all the plugin's jobs, kept current
 
 ``onDone`` fires for ``completed`` and for ``cancelled`` (read ``job.status`` before saying the
 job finished), ``onError`` for ``failed``.
@@ -72,7 +73,13 @@ JOB_TRACKER_JS = r"""
     return API.authFetch(_computeUrl() + '/api/plugins/' + pluginId + '/run', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params)
-    }).then(function(r){ return r.json(); });
+    }).then(function(r){ return r.json(); }).then(function(resp){
+      // The plugin's watched lists read it in now: its first job_update may come before they hear it.
+      if (resp && resp.job_id){
+        _watchers.forEach(function(w){ if (w.pluginId === pluginId) { w.read(); } });
+      }
+      return resp;
+    });
   }
 
   function cancel(jobId){
@@ -132,6 +139,61 @@ JOB_TRACKER_JS = r"""
     return function(){
       _tracked = _tracked.filter(function(item){ return item !== entry; });
       if (!_tracked.length && _pollTimer !== null){ clearTimeout(_pollTimer); _pollTimer = null; }
+    };
+  }
+
+  // Every job of one plugin, kept current, for a page that lists them: onJobs(jobs) gets the whole list (the
+  // records list() gives) once it is read, on each job_update of the plugin, and when the socket connects
+  // again (it is read again then). A job start() starts for the plugin is read in at once. A job that ended
+  // stays ended: an update that arrives late never puts it back under way. Returns unwatch().
+  var WATCH_RETRY_MS = 15000;
+  var _watchers = [];
+  function watch(pluginId, onJobs){
+    var s = _socket('/' + pluginId);
+    var jobs = [];
+    var live = null;     // the job_updates heard while the list is being read: newer than it, or as new
+    var stopped = false, retry = null, reading = 0;
+    function put(job){
+      for (var i = 0; i < jobs.length; i++){
+        if (jobs[i].id === job.id){
+          if (!_terminal(jobs[i]) || _terminal(job)) { jobs[i] = job; }
+          return;
+        }
+      }
+      jobs.push(job);
+    }
+    function deliver(){ onJobs(jobs.slice()); }
+    function onUpd(job){
+      if (!job || job.plugin_id !== pluginId) { return; }
+      if (live) { live.push(job); }
+      put(job); deliver();
+    }
+    function read(){
+      if (retry !== null) { clearTimeout(retry); retry = null; }
+      var current = ++reading;
+      live = [];
+      list(pluginId).then(function(fresh){
+        if (stopped || current !== reading) { return; }
+        var heard = live; live = null;
+        jobs = [];
+        fresh.forEach(put);
+        heard.forEach(put);
+        deliver();
+      }, function(){
+        if (stopped || current !== reading) { return; }
+        live = null;
+        retry = setTimeout(read, WATCH_RETRY_MS);
+      });
+    }
+    var entry = {pluginId: pluginId, read: read};
+    _watchers.push(entry);
+    if (s) { s.on('job_update', onUpd); s.on('connect', read); }
+    read();
+    return function(){
+      stopped = true;
+      if (retry !== null) { clearTimeout(retry); retry = null; }
+      if (s) { s.off('job_update', onUpd); s.off('connect', read); }
+      _watchers = _watchers.filter(function(w){ return w !== entry; });
     };
   }
 
@@ -234,7 +296,8 @@ JOB_TRACKER_JS = r"""
     });
   }
 
-  window.PluginJobs = { start: start, track: track, run: run, cancel: cancel, on: on, list: list, connect: connect };
+  window.PluginJobs = { start: start, track: track, run: run, cancel: cancel, on: on, list: list, connect: connect,
+                        watch: watch };
 })();
 """
 # fmt: on

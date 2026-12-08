@@ -294,5 +294,49 @@ def test_main_exits_0_when_clean_1_on_findings_and_2_without_a_plugin(
     assert main([str(empty)]) == 2
 
 
+# ── keep-without-heading ─────────────────────────────────────────
+
+
+def _kept(tmp_path: Path, plugin_id: str, html: str, capabilities: str = '["keep"]') -> Path:
+    directory = _plugin(tmp_path, plugin_id, html)
+    manifest = directory / "plugin.toml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(f"{text}\n[ui]\ncapabilities = {capabilities}\n", encoding="utf-8")
+    return directory
+
+
+def test_a_kept_page_without_the_shared_heading_is_reported_at_its_manifest(tmp_path: Path) -> None:
+    directory = _kept(tmp_path, "demo", "<h1>Demo</h1>")
+    assert [(f.rule, f.path, f.line, f.text) for f in lint_plugin(directory)] == [
+        ("keep-without-heading", directory / "plugin.toml", 7, 'capabilities = ["keep"]'),
+    ]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        '<header class="plugin-page-heading"><h1>Demo</h1></header>',
+        "<div class='demo-top plugin-page-heading'><h1>Demo</h1></div>",
+    ],
+)
+def test_a_kept_page_with_the_shared_heading_passes(tmp_path: Path, heading: str) -> None:
+    assert lint_plugin(_kept(tmp_path, "demo", heading)) == []
+
+
+def test_a_capabilities_list_over_several_lines_is_found(tmp_path: Path) -> None:
+    directory = _kept(tmp_path, "demo", "<h1>Demo</h1>", '[\n  "history",\n  "keep",\n]')
+    assert [(f.line, f.text) for f in lint_plugin(directory)] == [(7, "capabilities = [")]
+
+
+def test_a_class_that_only_starts_like_the_heading_is_not_it(tmp_path: Path) -> None:
+    directory = _kept(tmp_path, "demo", '<div class="plugin-page-heading-row"></div>')
+    assert [f.rule for f in lint_plugin(directory)] == ["keep-without-heading"]
+
+
+def test_a_page_that_is_not_kept_needs_no_heading(tmp_path: Path) -> None:
+    assert lint_plugin(_kept(tmp_path, "demo", "<h1>Demo</h1>", '["history"]')) == []
+    assert lint_plugin(_plugin(tmp_path, "bare", "<h1>Bare</h1>")) == []
+
+
 def test_finding_is_a_value() -> None:
     assert Finding("important", 1, 2, "!important", "m") == Finding("important", 1, 2, "!important", "m")

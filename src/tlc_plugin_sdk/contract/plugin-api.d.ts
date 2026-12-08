@@ -348,6 +348,9 @@ export interface PluginResult {
   [key: string]: unknown;
 }
 
+/** One field's value in `PluginApi.state.values()`. */
+export type PluginFieldValue = string | number | boolean | null | Array<string | number | null>;
+
 /** Options for `PluginApi.showResult`. */
 export interface PluginResultOptions {
   /**
@@ -371,6 +374,8 @@ export interface PluginApi {
    */
   protocol?: number;
   frameVersion?: string;
+  /** This page's plugin id, as `PluginJobs` and the run route take it. Framed hosts (SDK 0.8). */
+  pluginId?: string;
   /**
    * Whether the Hub granted a capability: the default calls, and those the manifest's `[ui] capabilities`
    * asked for (`history`, `identity:name`, `calls:<id>`, `keep`). `keep`: the Hub may hide this page while the
@@ -378,6 +383,14 @@ export interface PluginApi {
    */
   has?(capability: string): boolean;
   lifecycle?: { onDispose(callback: () => void): () => void };
+  /**
+   * The page's form. `values()`: its fields that have a `name`, by name, as a run body: a number for a number or
+   * range input (null when empty), a boolean for a single checkbox, the checked values for several checkboxes of
+   * one name, the chosen value of a radio group (null when none), the selected values of a multiple select, and
+   * the text of anything else. On a kept page the runtime also keeps the form and gives it back when the page
+   * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
+   */
+  state?: { values(): Record<string, PluginFieldValue> };
   /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */
   http?: { request(url: string, options?: PluginFetchOptions): Promise<Response> };
   /**
@@ -388,6 +401,21 @@ export interface PluginApi {
   jobs?: Omit<PluginJobsApi, "cancel"> & {
     cancel(jobId: string): Promise<{ cancelled: boolean; [key: string]: unknown }>;
     confirmCancel(jobId: string): Promise<{ status?: string; deleted?: boolean; [key: string]: unknown }>;
+    /**
+     * The `owner` labels the signed-in person's jobs carry (their e-mail, their account id), to show a
+     * job as theirs; `[]` when the Hub knows neither. Framed hosts (SDK 0.8).
+     */
+    mine?(): Promise<string[]>;
+    /**
+     * The ids of this plugin's jobs that the person hid from the job lists (a job card's Hide); the Hub keeps them,
+     * in this browser. Framed hosts (SDK 0.8).
+     */
+    hidden?(): Promise<string[]>;
+    /**
+     * Hide this plugin's jobs from the job lists (`hidden` false: show them again); resolves the plugin's hidden
+     * job ids after. Ids of other plugins' jobs are ignored. Framed hosts (SDK 0.8).
+     */
+    hide?(jobIds: string[], hidden?: boolean): Promise<string[]>;
   };
   pickers?: { table(): Promise<string | null> };
   credentials?: { choose(service: string): Promise<string | null>; remembered(service: string): string | null };
@@ -663,6 +691,11 @@ export interface PluginJobUpdate {
   error?: string;
   progress?: { percent?: number; label?: string; timing?: any };
   metrics?: Array<{ label?: string; value?: any }>;
+  /**
+   * The job's named results (`ctx.output(name, value)`), on a host that keeps them. `summary`,
+   * `{message, details}`, is what the card shows when the job has ended.
+   */
+  outputs?: Record<string, unknown>;
   run_url?: string;
   [key: string]: any;
 }
@@ -743,10 +776,21 @@ export interface PluginJobsApi {
    * `GET {compute}/api/plugins/jobs` → the host's generic job records, resolved to
    * `PluginJobUpdate[]` and optionally filtered (client-side) to one plugin by id.
    * Use it to seed a freshly-mounted fragment from the durable job list — the
-   * fragment is torn down on navigation and `job_update` is live-only. See the
-   * guide's "Job page is a launcher" section.
+   * fragment is torn down on navigation and `job_update` is live-only. A page that
+   * lists its plugin's jobs uses `watch()` or `<tlc-job-list>` instead; see the
+   * guide's "The page lists its plugin's jobs" section.
    */
   list(pluginId?: string): Promise<PluginJobUpdate[]>;
+
+  /**
+   * Every job of `pluginId`, kept current, for a page that lists them (the Hub's `<tlc-job-list>`
+   * does). `onJobs` gets the whole list, the records `list()` gives, once it is read, on each
+   * `job_update` of the plugin, and after a reconnect, when it is read again; a job `start()` or
+   * `run()` starts for the plugin is read in at once. A job that ended stays ended: an update that
+   * arrives late never puts it back under way. The order is not meaningful; sort for display.
+   * Returns the function that stops it.
+   */
+  watch(pluginId: string, onJobs: (jobs: PluginJobUpdate[]) => void): () => void;
 
   /**
    * Subscribe to a CUSTOM `ctx.emit()` event (not the generic `job_update`) on the
@@ -857,6 +901,11 @@ export interface TlcPickerApi {
  * label (or the `label` attribute), without a trailing "URL", in the lists the plugin's other table
  * fields open. Attributes: `placeholder`, `value` (the first value), `required`, `disabled`, `label`.
  *
+ * From Hub 1.3 it checks that its table still exists when a script sets its value (a kept page's form coming back, a
+ * table from the address) and when a kept page is shown again: when the Hub's table index covers the table's location
+ * and does not list it, a line under the field says the table is gone, the field is invalid and it fires `change`, so
+ * a gate that reads `checkValidity()` runs again. Typing or a pick clears it.
+ *
  * A Hub before 1.2 does not define it: a plugin that uses it sets `min_frontend_version = "1.2.0"`.
  */
 export interface TlcTableFieldElement extends HTMLElement {
@@ -873,7 +922,30 @@ export interface TlcTableFieldElement extends HTMLElement {
    * a new list to change it.
    */
   tagged: Array<{ url: string; label?: string }>;
+  /** False while its table is gone, firing `invalid` as an `<input>` does (Hub 1.3 and later). */
+  checkValidity?(): boolean;
+  /** Why it is invalid; '' unless its table is gone (Hub 1.3 and later). */
+  readonly validationMessage?: string;
 }
+
+// ── The job list (Hub 1.3 and later) ────────────────────────────────────────────
+
+/**
+ * `<tlc-job-list>` — this page's plugin's jobs, as the Hub's Queue shows them (job-list.js in the Hub):
+ * the ones under way first, then the most recent that ended, each a Queue card (title, who started it,
+ * progress, metrics, Details for the summary's details, Open, Stop; once it has ended, its summary's message
+ * with Details for the rest, and Hide), and a link to the Queue for the rest. It keeps itself current
+ * (`PluginJobs.watch`): a job the page starts shows at once, and so do the plugin's jobs started elsewhere and
+ * those that ended while the page was away. Write it where the page lists its jobs; its one attribute,
+ * `heading`, is the card's title in place of "Jobs":
+ * `<tlc-job-list heading="Split table jobs"></tlc-job-list>`.
+ *
+ * Open opens the job's result (`ctx.result`); a job that failed or was cancelled has Open only when it
+ * reported one, so report the result as soon as it exists.
+ *
+ * A Hub before 1.3 does not define it: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
+ */
+export type TlcJobListElement = HTMLElement;
 
 // ── The preset bar (`shared.preset_ui`) ─────────────────────────────────────────
 
@@ -943,6 +1015,7 @@ export interface TlcPresetControl {
 declare global {
   interface HTMLElementTagNameMap {
     'tlc-table-field': TlcTableFieldElement;
+    'tlc-job-list': TlcJobListElement;
   }
 
   /** Injected by the frontend when a plugin fragment is mounted. */

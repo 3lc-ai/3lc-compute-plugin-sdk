@@ -76,6 +76,34 @@ def test_a_kept_page_sees_the_hub_hiding_it_as_page_visibility(tmp_path: Path) -
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_page_back_from_the_back_forward_cache_asks_the_hub_for_a_new_port(tmp_path: Path) -> None:
+    """Left for the back/forward cache, the page lets its port and sockets go, and gets them back when shown."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_resume.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_page_form_is_a_run_body_and_a_kept_page_form_comes_back(tmp_path: Path) -> None:
+    """`state.values()` on any page; on a kept page the form is kept, given back and Reset."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_state.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_hub_path_links_go_to_the_hub(tmp_path: Path) -> None:
     """A relative Hub link in the page (e.g. Open in Project) navigates the Hub, not the frame's compute origin."""
     script = tmp_path / "frame.js"
