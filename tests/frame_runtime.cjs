@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 async function main() {
-  let nextTimer = 0, disconnected = 0, observerClosed = 0, apiCalls = [], ready = [], addresses = [];
+  let nextTimer = 0, disconnected = 0, observerClosed = 0, apiCalls = [], ready = [], addresses = [], mine = ['me@x.test', 7];
   const timers = new Map(), events = {}, sockets = [], root = {
     querySelector: () => null, querySelectorAll: () => [], innerHTML: '', style: {}
   };
@@ -40,6 +40,7 @@ async function main() {
     if (message.method === 'data.snapshot') value = {};
     else if (message.method === 'jobs.cancel') value = {cancelled: true};
     else if (message.method === 'ui.confirm') value = true;
+    else if (message.method === 'jobs.mine') value = mine;
     else if (message.method === 'compute.request' && message.args[0].endsWith('/run')) {
       sockets[0].onevent({data: ['job_update', {id:'early', status:'completed'}]});
       value = {status:200, body:JSON.stringify({job_id:'early', namespace:'/one'}), headers:{}};
@@ -47,7 +48,8 @@ async function main() {
     queueMicrotask(() => this.onmessage({data:{v:1,type:'reply',id:message.id,ok:true,value}}));
   }};
   const init = {data: {v:1,type:'init',pluginId:'one',config:{compute_service_url:'https://compute.test'},html:'hello',
-    components:{nodeList:'var TlcNodeList = {mount: function (el, opts) { globalThis.nodeListOptions = opts; return {refresh: function () {}, destroy: function () {}}; }};'}},
+    components:{nodeList:'var TlcNodeList = {mount: function (el, opts) { globalThis.nodeListOptions = opts; return {refresh: function () {}, destroy: function () {}}; }};',
+      jobList:'globalThis.jobListRuns = (globalThis.jobListRuns || 0) + 1;'}},
     source:parent,origin:'https://hub.test',ports:[port]};
   events.message({...init, origin:'https://evil.test'}); assert(!context.PLUGIN_API);
   events.message({...init, source:{}}); assert(!context.PLUGIN_API);
@@ -56,6 +58,13 @@ async function main() {
   const API = context.PLUGIN_API;
   assert.equal(API.protocol, 1); assert(!API.frameVersion.includes('__'));
   assert.equal(typeof API.jobs.run, 'function');
+  // The job list's needs: the page's plugin, its jobs kept current, and who "you" is.
+  assert.equal(context.jobListRuns, 1, 'the Hub job list runs in the frame');
+  assert.equal(API.pluginId, 'one');
+  assert.equal(API.jobs.watch, context.PluginJobs.watch);
+  assert(API.has('jobs.mine'));
+  assert.deepEqual([...await API.jobs.mine()], ['me@x.test', '7']);
+  mine = null; assert.deepEqual([...await API.jobs.mine()], []);
   assert.throws(() => API.libs.io('https://evil.test/one'));
   let updates = 0, done = 0;
   await API.jobs.run('one', {}, {onUpdate: () => updates++, onDone: () => done++});

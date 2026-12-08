@@ -123,6 +123,13 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 - **Back from another site, a plugin page is connected again.** A page the browser shows from its
   back/forward cache asks the Hub for a new port; its sockets close while it is away and connect when
   it is back, refreshing its jobs.
+- **A page can list its plugin's jobs.** The Hub's `<tlc-job-list>` (Hub 1.3) runs in the frame
+  and shows the plugin's jobs as the Queue does, kept current. For a list of a page's own,
+  `PluginJobs.watch(pluginId, onJobs)` gives all the plugin's jobs once they are read, on each
+  update and after a reconnect; a job `start()` starts is read in at once, and a job that ended
+  stays ended. `PLUGIN_API.pluginId` names the page's plugin, and `PLUGIN_API.jobs.mine()` gives the
+  `owner` labels of the signed-in person's jobs. The guide's "The page lists its plugin's jobs"
+  replaces "The job page is a launcher".
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`

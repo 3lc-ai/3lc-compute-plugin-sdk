@@ -58,9 +58,11 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | Surface | Purpose |
 | --- | --- |
 | `http.request(url, options)` | Authenticated, host-mediated request to an allowed Compute route; returns a Response |
-| `jobs.start/run/track/list/on/connect` | Shared job lifecycle and subscriptions; automatically installed |
+| `jobs.start/run/track/list/watch/on/connect` | Shared job lifecycle and subscriptions; automatically installed |
 | `jobs.cancel(jobId)` | Cancel at once; resolves the compute's `{cancelled}` |
 | `jobs.confirmCancel(jobId)` | The Hub's stop dialog; resolves what the person chose (`{status: 'dismissed'}` when they keep the job) |
+| `jobs.mine()` | The `owner` labels the signed-in person's jobs carry, to show a job as theirs |
+| `pluginId` | This page's plugin id |
 | `pickers.table()` | Host table picker; URL or null on dismissal |
 | `credentials.choose/remembered` | Select or recall a credential identifier, never a secret |
 | `storage.choose/remembered` | Select or recall the keyless Connection jobs reach project storage through (`[runtime] storage_connections`) |
@@ -159,6 +161,10 @@ await API.jobs.run('my-plugin', parameters, {
 // In an explicit Cancel button handler only:
 await API.jobs.cancel(jobId);
 ```
+
+A page that lists its plugin's jobs writes the Hub's `<tlc-job-list>`, or keeps its own list
+with `watch(pluginId, onJobs)`, which reads the jobs, follows their updates and reads them again
+after a reconnect (the author guide, "The page lists its plugin's jobs").
 
 `run` subscribes before starting and buffers events that arrive before the start
 response. `track` and `on` return unsubscribe functions. Render by job ID and make

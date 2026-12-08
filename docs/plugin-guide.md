@@ -1778,35 +1778,52 @@ var off = PluginJobs.on('/my-plugin', 'epoch_metrics', function (d) { lossChart.
 
 ---
 
-## The job page is a launcher — the Queue is the durable view
+## The page lists its plugin's jobs
 
-A plugin fragment is **torn down on navigation**: the host remounts it via `innerHTML`, so
-its JS state and any live SocketIO subscription are gone the moment the user leaves and comes
-back. The generic **Queue & Progress** panel is the opposite — it is host-owned, polls
-`GET /api/plugins/jobs`, and survives navigation. So treat your fragment as the place a job is
-*launched and configured*, and the generic Queue card as the place a job is *watched*.
+A plugin page loads again whenever the person comes back to it (unless the Hub keeps it), so its
+script state and live subscriptions are gone, while the jobs it started run on. Let the page show
+them with the Hub's job list: write `<tlc-job-list></tlc-job-list>` where they belong, usually under
+the form.
 
-Two obligations follow:
-
-**1. Seed on mount from the durable job list.** `job_update` is live-only — a long job already
-running when the fragment remounts has no event to catch until it next progresses, so the
-fragment would show an empty form over a job that is very much alive. On mount, ask the host
-what's running and render a compact running-state instead:
-
-```js
-PluginJobs.list('<id>').then(function (jobs) {
-  var live = jobs.filter(function (j) { return j.status === 'queued' || j.status === 'running'; });
-  if (live.length) renderRunningState(live[0]);   // compact "job running — watch it in the Queue"
-});
+```html
+<div class="form-actions">
+  <button class="btn btn-primary" id="run-btn">Run</button>
+</div>
+<tlc-job-list></tlc-job-list>
 ```
 
-**2. Keep the generic card meaningful.** If you emit custom progress for your own rich UI
-(`ctx.emit`), keep `ctx.progress(percent, label, timing)` current *too* — the generic card is
-the durable view, and a job that only drives a custom channel looks stalled there. Report the
-one result the Open button opens with **`ctx.result(url)`** (a run or a table URL), and report
-failures by **raising** (or `ctx.fail("message")` for a clean, user-facing message — it lands
-on the card's `error`, without a `TypeError:`-style prefix). That is all the generic Queue
-needs to render a good, navigation-proof view.
+It lists this plugin's jobs as the Queue does: the ones under way first, then the most recent that
+ended, each a Queue card with its progress, metrics, Open and Stop, and a link to the Queue for the
+rest. It keeps itself current: a job the page starts shows at once, and so do the plugin's jobs
+started elsewhere (another tab, someone else on the same Compute Service) and the ones that ended
+while the page was away. So the page keeps no running state of its own: its button starts a
+job and stays ready for the next.
+
+```js
+document.getElementById('run-btn').onclick = function () {
+  var body = Object.assign(API.state.values(), { title: describe() });
+  PluginJobs.start('<id>', body).then(function (resp) {
+    if (resp && resp.error) API.showToast(resp.error, 'error');
+  }, function (error) { API.showToast(error.message, 'error'); });
+};
+```
+
+A `title` in the parameters names the job on its card (and in the Queue), so two jobs side by side
+are told apart: the table's name and what the run does to it, say. A Hub before 1.3 does not define the
+element: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
+
+For a list of your own, `PluginJobs.watch('<id>', onJobs)` calls `onJobs` with all the plugin's jobs
+(the records `PluginJobs.list` gives) once they are read, on each update, and after a reconnect, and
+returns the function that stops it. A page that only needs to know whether a job is under way when it
+loads reads `PluginJobs.list('<id>')` once.
+
+**Keep the card meaningful.** If you emit custom progress for your own rich UI
+(`ctx.emit`), keep `ctx.progress(percent, label, timing)` current *too* — the card is what the
+page's job list and the Queue show, and a job that only drives a custom channel looks stalled
+there. Report the one result the Open button opens with **`ctx.result(url)`** (a run or a table
+URL), and report failures by **raising** (or `ctx.fail("message")` for a clean, user-facing
+message — it lands on the card's `error`, without a `TypeError:`-style prefix). That is all the
+card needs to show a job well, on the page and in the Queue.
 
 ---
 

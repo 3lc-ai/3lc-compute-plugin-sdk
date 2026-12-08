@@ -24,9 +24,9 @@
   var CALL_TIMEOUT_MS = 30000;
   // The calls every page may make, by their PLUGIN_API names (`has('http.request')`) and by the names
   // they travel under ('compute.request').
-  var DEFAULT_CAPABILITIES = ['http.request', 'compute.request', 'jobs.cancel', 'jobs.confirmCancel', 'ui.toast',
-    'ui.confirm', 'pickers.table', 'credentials.choose', 'storage.choose', 'nodes.create', 'run.plan', 'run.checkTable',
-    'data.snapshot', 'nav.go', 'nav.open', 'sockets.ticket'];
+  var DEFAULT_CAPABILITIES = ['http.request', 'compute.request', 'jobs.cancel', 'jobs.confirmCancel', 'jobs.mine',
+    'ui.toast', 'ui.confirm', 'pickers.table', 'credentials.choose', 'storage.choose', 'nodes.create', 'run.plan',
+    'run.checkTable', 'data.snapshot', 'nav.go', 'nav.open', 'sockets.ticket'];
   var TERMINAL = ['completed', 'failed', 'cancelled'];
   // How long a kept page's form waits after the last edit before it is sent to the Hub to keep.
   var STATE_SAVE_DELAY_MS = 300;
@@ -596,6 +596,7 @@
       lifecycle: { onDispose: onDispose },
       protocol: PROTOCOL,
       frameVersion: FRAME_VERSION,
+      pluginId: String(init.pluginId || ''),
       context: init.context,
       contractVersion: init.contractVersion || '',
       has: has,
@@ -609,6 +610,10 @@
       jobs: {
         cancel: function (jobId) { return call('jobs.cancel', [String(jobId)]); },
         confirmCancel: function (jobId) { return call('jobs.confirmCancel', [String(jobId)], 600000); },
+        // The `owner` labels the signed-in person's jobs carry, to show "you" by.
+        mine: function () {
+          return call('jobs.mine', []).then(function (labels) { return Array.isArray(labels) ? labels.map(String) : []; });
+        },
       },
       pickers: { table: function () { return call('pickers.table', [], 600000); } },
       credentials: {
@@ -1136,10 +1141,11 @@
       var api = buildApi(init);
       window.PLUGIN_API = api;
       /* SDK_JOB_TRACKER */
-      ['start', 'track', 'run', 'on', 'list', 'connect'].forEach(function (name) { api.jobs[name] = window.PluginJobs[name]; });
+      ['start', 'track', 'run', 'on', 'list', 'connect', 'watch'].forEach(function (name) { api.jobs[name] = window.PluginJobs[name]; });
       installGlobals(api);
       routeHubLinks(api);
       register(init.components && init.components.tableField, '<tlc-table-field>');
+      register(init.components && init.components.jobList, '<tlc-job-list>');
       var root = document.getElementById('tlc-plugin-root');
       root.innerHTML = init.html;
       placeIcon(root, init.icon);
