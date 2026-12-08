@@ -8,8 +8,7 @@
     "checks": [
       {
         "name": "quota",
-        "ok": true,
-        "level": "info",
+        "level": "ok",
         "detail": "1 of 10 fake machines in use"
       }
     ]

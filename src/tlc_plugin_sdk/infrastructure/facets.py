@@ -88,6 +88,13 @@ class NodeProvider(ABC):
         for that long, with no host needed: removed where the provider can do that from the node,
         stopped otherwise.
 
+        ``request.options`` holds the values chosen for the options the capabilities declare, already
+        checked against them. The answer says what is known about the node: its typed facts
+        (``pricing``, ``hourly_rate`` and ``currency``, ``location`` and ``location_id``, ``size``)
+        and the provider's own words as ``rows``. An answer whose rows or facts break their bounds
+        (:func:`~tlc_plugin_sdk.infrastructure.types.node_facts_problems`) is refused with a 502,
+        never cut.
+
         Args:
             request: The node asked for.
 
@@ -107,7 +114,9 @@ class NodeProvider(ABC):
 
         Returns:
             ``running`` if the agent is alive, ``pending`` while it starts, ``exited``,
-            ``terminated`` or ``gone`` if it is not, ``unknown`` if the provider cannot tell.
+            ``terminated`` or ``gone`` if it is not, ``unknown`` if the provider cannot tell. A
+            fact or the rows the provider has learned since the create may be set as well; the
+            host keeps the latest.
         """
 
     @abstractmethod
@@ -127,10 +136,12 @@ class NodeProvider(ABC):
         """``POST /infra/nodes/check``: whether a node of this shape could start now (funds, stock, quota).
 
         Args:
-            request: The node type, pricing, location and storage roots to check.
+            request: The node a create would ask for: type, kind, pricing, location, storage
+                roots, ``storage_id`` and ``options``.
 
         Returns:
-            The checks and whether they pass.
+            The checks, each ``ok``, ``warning`` or ``blocked`` with a ``remedy`` when blocked,
+            and ``ok`` false exactly when one is blocked.
 
         Raises:
             NotSupported: By default (the route is then not mounted).
@@ -338,6 +349,7 @@ class CatalogFacet(ABC):
 
         Returns:
             At most 500 offers; a failed lookup is an empty list with ``error`` set, never an exception.
+            A provider's own columns are declared in ``columns`` and filled per offer in ``cells``.
         """
 
     def locations(self, *, node_type: str = "") -> Locations:

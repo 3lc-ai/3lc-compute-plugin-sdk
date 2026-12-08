@@ -96,7 +96,8 @@
         "spot"
       ],
       "storage_access": [],
-      "type_connections": {}
+      "type_connections": {},
+      "options": []
     },
     "storage": {
       "kind": "volume",

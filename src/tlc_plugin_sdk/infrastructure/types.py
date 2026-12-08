@@ -14,13 +14,15 @@ one of them follows:
   ``None``, and a few answers omit a key that is empty where their docstring says so.
 - A provider value a person must see comes with its display text from the provider. Nothing above
   the plugin parses a provider identifier.
-- There is no untyped ``extra`` and no free-form display map. A value only the plugin's own page
-  needs is served by the plugin's own routes.
+- There is no untyped ``extra``. The one free-form display a node carries is its bounded
+  :class:`DetailRow` list, which is shown and never read. A value only the plugin's own page needs
+  is served by the plugin's own routes.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal, Self, cast
@@ -45,10 +47,16 @@ from tlc_plugin_sdk.infrastructure._wire import (
 from tlc_plugin_sdk.infrastructure.errors import error_body
 
 __all__ = [
+    "CHECK_LEVELS",
     "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
+    "CURRENCY_PATTERN",
     "DEPLOYMENT_NODES_OPTION",
     "FIELD_KEY_PATTERN",
+    "MAX_DETAIL_ROWS",
+    "MAX_ROW_LABEL",
+    "MAX_ROW_VALUE",
+    "NODE_CREATE_INTENTS",
     "NODE_OPERATIONS",
     "OPERATIONS",
     "PROVIDER_PATTERN",
@@ -58,9 +66,12 @@ __all__ = [
     "BundleRequest",
     "CapabilitiesResponse",
     "Catalog",
+    "CatalogColumn",
     "CatalogPurpose",
     "CatalogRequest",
+    "CheckLevel",
     "Choice",
+    "ColumnType",
     "ConnectionKind",
     "ConnectionNodeAccess",
     "ConnectionPermissions",
@@ -68,6 +79,7 @@ __all__ = [
     "CostNote",
     "CreateNodeRequest",
     "CreateNodeResponse",
+    "CreatePage",
     "CreateStorageRequest",
     "DeleteObjectsRequest",
     "DeploymentBootstrap",
@@ -84,6 +96,7 @@ __all__ = [
     "DeploymentRequest",
     "DeploymentResponse",
     "DeploymentStorage",
+    "DetailRow",
     "DnsChange",
     "DnsRecord",
     "DnsRecords",
@@ -105,8 +118,10 @@ __all__ = [
     "NodeAccessRequest",
     "NodeCapabilities",
     "NodeCheckRequest",
+    "NodeCreateIntent",
     "NodeKind",
     "NodeProviderState",
+    "NodeSize",
     "NodeStateResponse",
     "NodeStorageAccess",
     "NodeStorageInheritance",
@@ -143,7 +158,11 @@ __all__ = [
     "TokenIdentity",
     "TransferRequest",
     "VerifyRequest",
+    "catalog_problems",
+    "detail_row_problems",
     "is_node_state",
+    "node_facts_problems",
+    "node_option_problems",
 ]
 
 #: The generation of this contract. A host registers an infrastructure plugin only when its
@@ -191,6 +210,22 @@ StorageKind = Literal["bucket", "volume"]
 #: ``volume`` is mounted on a node. A provider's own word for one goes in ``StorageCapabilities.label``.
 STORAGE_KINDS: tuple[StorageKind, ...] = ("bucket", "volume")
 Pricing = Literal["on_demand", "spot"]
+#: What a check found: nothing in the way, something a person should know that stops nothing, or
+#: something that stops the start until a person acts.
+CheckLevel = Literal["ok", "warning", "blocked"]
+CHECK_LEVELS: tuple[CheckLevel, ...] = ("ok", "warning", "blocked")
+#: What a currency matches: an ISO 4217 code in upper case.
+CURRENCY_PATTERN = r"^[A-Z]{3}$"
+#: The bounds of a node's detail rows, and of a catalog's extra columns and their text cells.
+MAX_DETAIL_ROWS = 12
+MAX_ROW_LABEL = 40
+MAX_ROW_VALUE = 120
+#: What a provider's create page can be opened for besides a plain new node: a copy of an existing
+#: node (``like_node``), and a node for a plugin that is waiting to run on it (``for_plugin``).
+NodeCreateIntent = Literal["like_node", "for_plugin"]
+NODE_CREATE_INTENTS: tuple[NodeCreateIntent, ...] = ("like_node", "for_plugin")
+#: How a catalog's extra column reads: ``text`` is searched, ``num`` is sorted as a number.
+ColumnType = Literal["text", "num"]
 #: How a node reaches storage: through the identity attached to it, with what the machine already
 #: has, or not at all.
 NodeStorageAccess = Literal["identity", "ambient", "none"]
@@ -540,6 +575,21 @@ class PermissionSchema(Wire):
 
 
 @dataclass
+class CreatePage(Wire):
+    """The provider's own page creates its nodes. The Hub links to the plugin's page by this declaration.
+
+    A declared page always handles a plain new node.
+
+    Attributes:
+        intents: What else the page can be opened for (:data:`NODE_CREATE_INTENTS`): ``like_node``
+            when it prefills itself from a node to copy, ``for_plugin`` when it starts a node for a
+            plugin that is waiting and hands the node back.
+    """
+
+    intents: list[NodeCreateIntent] = field(default_factory=list)
+
+
+@dataclass
 class NodeCapabilities(Wire):
     """What nodes this provider starts.
 
@@ -554,6 +604,12 @@ class NodeCapabilities(Wire):
             have a credential of their own (a machine and its ssh key). The host creates and
             checks a node of that type on the named Connection when the request names none,
             under a grant for the person asking.
+        options: The provider's own choices for one node (a subnet, an image, a volume), as form
+            fields. A create or check request carries the chosen values in ``options``, which the
+            SDK checks against these fields before the provider sees them. The host keeps the
+            values on the node and shows them again, so a field is never a ``secret``.
+        create_page: Set when the plugin's page creates this provider's nodes; ``None`` when it
+            has no create page.
     """
 
     kinds: list[NodeKind] = field(default_factory=lambda: ["gpu"])
@@ -563,6 +619,8 @@ class NodeCapabilities(Wire):
     pricing: list[Pricing] = field(default_factory=lambda: ["on_demand"])
     storage_access: list[Literal["identity", "ambient"]] = field(default_factory=list)
     type_connections: dict[str, str] = field(default_factory=dict)
+    options: list[FormField] = field(default_factory=list)
+    create_page: CreatePage | None = None
 
     @classmethod
     def from_dict(cls, data: Any) -> Self:
@@ -1051,6 +1109,8 @@ class CreateNodeRequest:
             requirement (``3lc-compute==1.3.0``), or ``""``.
         storage_roots: What the node's identity should at least reach. A hint, never a boundary.
         storage_id: Provider storage to attach (a network volume), or ``""``.
+        options: The values chosen for the provider's ``capabilities.nodes.options``, by field
+            key. The SDK has checked them against the declaration.
     """
 
     node_id: str
@@ -1068,6 +1128,7 @@ class CreateNodeRequest:
     compute_spec: str = ""
     storage_roots: list[StorageRoot] = field(default_factory=list)
     storage_id: str = ""
+    options: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeRequest:
@@ -1093,6 +1154,7 @@ class CreateNodeRequest:
             compute_spec=_stripped(d.get("compute_spec")),
             storage_roots=_roots(d.get("storage_roots")),
             storage_id=_str(d.get("storage_id")),
+            options=_str_dict(d.get("options")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1113,8 +1175,78 @@ class CreateNodeRequest:
             "compute_spec": self.compute_spec,
             "storage_roots": [root.to_dict() for root in self.storage_roots],
             "storage_id": self.storage_id,
+            "options": dict(self.options),
         }
         return d
+
+
+@dataclass
+class DetailRow(Wire):
+    """One labelled row of a node's details, in the provider's words (an image, a billed extra, an address).
+
+    Rows are shown as plain text and nothing above the plugin reads them. A node has at most
+    :data:`MAX_DETAIL_ROWS`; a label is 1 to :data:`MAX_ROW_LABEL` characters and a value at most
+    :data:`MAX_ROW_VALUE`, all printable, on one line. An answer over a bound is refused, never cut
+    (:func:`detail_row_problems`).
+
+    Attributes:
+        label: What the row is.
+        value: What it says.
+    """
+
+    label: str
+    value: str = ""
+
+
+@dataclass
+class NodeSize(Wire):
+    """What a node is made of: the typed fields of the catalog :class:`Offer` it was created from.
+
+    Every field may be unknown, for a machine the provider cannot describe before its agent reports.
+
+    Attributes:
+        gpu_name: The GPU model; ``""`` when unknown or when there is none.
+        gpu_count: How many GPUs; ``0`` is a node without one, ``None`` unknown.
+        gpu_memory_gb: Memory per GPU, or ``None``.
+        vcpus: Virtual CPUs, or ``None``.
+        memory_gb: Memory, or ``None``.
+    """
+
+    gpu_name: str = ""
+    gpu_count: int | None = None
+    gpu_memory_gb: float | None = None
+    vcpus: int | None = None
+    memory_gb: float | None = None
+
+    @classmethod
+    def from_offer(cls, offer: Offer) -> NodeSize:
+        """The size of a node created from ``offer``.
+
+        Args:
+            offer: The catalog offer the node type was chosen from.
+
+        Returns:
+            The offer's size fields.
+        """
+        return cls(
+            gpu_name=offer.gpu_name,
+            gpu_count=offer.gpu_count,
+            gpu_memory_gb=offer.gpu_memory_gb,
+            vcpus=offer.vcpus,
+            memory_gb=offer.memory_gb,
+        )
+
+
+def _currency(value: Any) -> str:
+    return _stripped(value) or "USD"
+
+
+def _size(value: Any) -> NodeSize | None:
+    return NodeSize.from_dict(value) if isinstance(value, Mapping) else None
+
+
+def _rows(value: Any) -> list[DetailRow]:
+    return [DetailRow.from_dict(v) for v in value if isinstance(v, Mapping)] if isinstance(value, (list, tuple)) else []
 
 
 @dataclass
@@ -1128,10 +1260,16 @@ class CreateNodeResponse:
         token: The agent token in force, when the provider changed it.
         pricing: How the node is paid for.
         detail: A sentence about the create.
-        hourly_rate: The provider's hourly quote in USD, or ``None`` for no quote.
+        hourly_rate: The provider's price per hour for the node's compute, in ``currency``, or
+            ``None`` when it has none. Never an estimate; what is billed on top is a row.
+        currency: The ISO 4217 code of ``hourly_rate`` (:data:`CURRENCY_PATTERN`), written with it.
         location: Where the node lives, in the provider's words.
+        location_id: The ``Location.id`` the node went to: the one the request named, or the
+            default the provider chose; ``""`` for a provider without locations.
         identity: The node identity attached, for display.
         storage_access: How the node reaches the request's storage roots.
+        size: What the node is made of, or ``None`` when the provider cannot say.
+        rows: The provider's own words about the node, shown as labelled rows.
     """
 
     provider_id: str
@@ -1143,6 +1281,10 @@ class CreateNodeResponse:
     location: str = ""
     identity: str = ""
     storage_access: NodeStorageAccess = "none"
+    currency: str = "USD"
+    location_id: str = ""
+    size: NodeSize | None = None
+    rows: list[DetailRow] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeResponse:
@@ -1158,6 +1300,10 @@ class CreateNodeResponse:
             location=_str(d.get("location")),
             identity=_str(d.get("identity")),
             storage_access=_storage_access(d.get("storage_access")),
+            currency=_currency(d.get("currency")),
+            location_id=_str(d.get("location_id")),
+            size=_size(d.get("size")),
+            rows=_rows(d.get("rows")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1173,10 +1319,17 @@ class CreateNodeResponse:
             d["detail"] = self.detail
         if self.hourly_rate is not None:
             d["hourly_rate"] = float(self.hourly_rate)
+            d["currency"] = self.currency
         if self.location:
             d["location"] = self.location
+        if self.location_id:
+            d["location_id"] = self.location_id
         if self.identity:
             d["identity"] = self.identity
+        if self.size is not None:
+            d["size"] = self.size.to_dict()
+        if self.rows:
+            d["rows"] = [row.to_dict() for row in self.rows]
         return d
 
 
@@ -1216,6 +1369,12 @@ class NodeStateResponse:
     could be started but that nothing starts is ``False``. A host deletes an ``exited`` node it
     cannot reach at once only on ``False``; ``None``, a provider that does not say, is kept as a node that
     may come back.
+
+    A node's state may also say what the provider has learned about the node since it was created:
+    ``pricing``, ``hourly_rate`` with its ``currency``, ``location``, ``location_id``, ``size`` and
+    ``rows``, each as in :class:`CreateNodeResponse`. A fact left unset says nothing and the host
+    keeps what it has; one that is set replaces it. ``rows`` replaces the whole list, and ``None``
+    keeps it.
     """
 
     state: NodeProviderState
@@ -1226,6 +1385,13 @@ class NodeStateResponse:
     bootstrap_failed: bool | None = None
     bootstrap_stage: str = ""
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
+    pricing: str = ""
+    hourly_rate: float | None = None
+    currency: str = "USD"
+    location: str = ""
+    location_id: str = ""
+    size: NodeSize | None = None
+    rows: list[DetailRow] | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NodeStateResponse:
@@ -1239,10 +1405,17 @@ class NodeStateResponse:
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
             bootstrap_stage=_str(data.get("bootstrap_stage")),
             diagnostics=_dict_list(data.get("diagnostics")),
+            pricing=_str(data.get("pricing")),
+            hourly_rate=_opt_float(data.get("hourly_rate")),
+            currency=_currency(data.get("currency")),
+            location=_str(data.get("location")),
+            location_id=_str(data.get("location_id")),
+            size=_size(data.get("size")),
+            rows=_rows(data["rows"]) if isinstance(data.get("rows"), (list, tuple)) else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to the JSON body the host expects; diagnostics keys only when set."""
+        """Serialize to the JSON body the host expects; every key but ``state`` only when set."""
         d: dict[str, Any] = {"state": self.state}
         if self.detail:
             d["detail"] = self.detail
@@ -1258,37 +1431,176 @@ class NodeStateResponse:
             d["bootstrap_failed"] = self.bootstrap_failed
         if self.restartable is not None:
             d["restartable"] = self.restartable
+        if self.pricing:
+            d["pricing"] = self.pricing
+        if self.hourly_rate is not None:
+            d["hourly_rate"] = float(self.hourly_rate)
+            d["currency"] = self.currency
+        if self.location:
+            d["location"] = self.location
+        if self.location_id:
+            d["location_id"] = self.location_id
+        if self.size is not None:
+            d["size"] = self.size.to_dict()
+        if self.rows is not None:
+            d["rows"] = [row.to_dict() for row in self.rows]
         return d
+
+
+def _printable(text: str) -> bool:
+    """Whether ``text`` is plain text on one line: no line break, tab, control or formatting character."""
+    return text.isprintable()
+
+
+def detail_row_problems(rows: list[DetailRow]) -> list[str]:
+    """What is wrong with a node's detail rows, one sentence each; ``[]`` when they keep the bounds.
+
+    Args:
+        rows: The rows of a create or state answer.
+
+    Returns:
+        The problems: more than :data:`MAX_DETAIL_ROWS` rows, a blank label, a label over
+        :data:`MAX_ROW_LABEL` or a value over :data:`MAX_ROW_VALUE` characters, or text that is
+        not printable on one line.
+    """
+    problems: list[str] = []
+    if len(rows) > MAX_DETAIL_ROWS:
+        problems.append(f"{len(rows)} rows is over the {MAX_DETAIL_ROWS} a node may have")
+    for index, row in enumerate(rows[:MAX_DETAIL_ROWS]):
+        where = f"rows[{index}]"
+        if not row.label.strip():
+            problems.append(f"{where} has no label")
+        if len(row.label) > MAX_ROW_LABEL:
+            problems.append(f"{where}: the label is over {MAX_ROW_LABEL} characters")
+        if len(row.value) > MAX_ROW_VALUE:
+            problems.append(f"{where}: the value is over {MAX_ROW_VALUE} characters")
+        if not (_printable(row.label) and _printable(row.value)):
+            problems.append(f"{where} is not plain text on one line")
+    return problems
+
+
+def _amount_problem(name: str, value: float | None) -> list[str]:
+    if value is None or (math.isfinite(value) and value >= 0):
+        return []
+    return [f"{name} is not a finite number of zero or more"]
+
+
+def node_facts_problems(answer: CreateNodeResponse | NodeStateResponse) -> list[str]:
+    """What is wrong with the facts and rows of a node answer, one sentence each; ``[]`` when valid.
+
+    The SDK refuses a create or state answer with a problem instead of sending it.
+
+    Args:
+        answer: What ``create_node``, ``node_state`` or ``node_diagnostics`` returned.
+
+    Returns:
+        The problems: an ``hourly_rate`` or a size number that is negative or not finite, an
+        ``hourly_rate`` whose ``currency`` does not match :data:`CURRENCY_PATTERN`, or rows that
+        break their bounds (:func:`detail_row_problems`).
+    """
+    problems = _amount_problem("hourly_rate", answer.hourly_rate)
+    if answer.hourly_rate is not None and not re.fullmatch(CURRENCY_PATTERN, answer.currency):
+        problems.append(f"currency {answer.currency[:8]!r} does not match {CURRENCY_PATTERN}")
+    size = answer.size
+    if size is not None:
+        problems += _amount_problem("size.gpu_count", size.gpu_count)
+        problems += _amount_problem("size.gpu_memory_gb", size.gpu_memory_gb)
+        problems += _amount_problem("size.vcpus", size.vcpus)
+        problems += _amount_problem("size.memory_gb", size.memory_gb)
+    return problems + detail_row_problems(answer.rows or [])
+
+
+def node_option_problems(declared: list[FormField], options: Any) -> list[str]:
+    """What is wrong with a request's ``options``, one sentence each; ``[]`` when they can be used.
+
+    Args:
+        declared: The provider's ``capabilities.nodes.options``.
+        options: The request's ``options`` as parsed from JSON; ``None`` is none.
+
+    Returns:
+        The problems: ``options`` is not an object; a key the provider does not declare; a value
+        that is not a string, is longer than its field's ``max_length``, is not one of a select's
+        choices or does not match its field's ``pattern``; a required field without a value. An
+        empty value is an option left unset.
+    """
+    if options is None:
+        options = {}
+    if not isinstance(options, Mapping):
+        return ["options must be an object"]
+    fields = {f.key: f for f in declared}
+    problems: list[str] = []
+    for key, value in options.items():
+        name = repr(str(key)[:40])
+        declared_field = fields.get(key) if isinstance(key, str) else None
+        if declared_field is None:
+            problems.append(f"{name} is not an option of this provider")
+        elif not isinstance(value, str):
+            problems.append(f"{name} must be a string")
+        elif not value:
+            continue
+        elif len(value) > declared_field.max_length:
+            problems.append(f"{name} is longer than {declared_field.max_length} characters")
+        elif declared_field.kind == "select" and value not in {choice.id for choice in declared_field.choices}:
+            problems.append(f"{name} is not one of its choices")
+        elif declared_field.pattern and not re.fullmatch(declared_field.pattern, value):
+            problems.append(f"{name} does not match {declared_field.pattern[:80]}")
+    problems += [f"{f.key!r} is required" for f in declared if f.required and not options.get(f.key)]
+    return problems
+
+
+def _check_level(value: Any) -> CheckLevel:
+    """A check's level; unset is ``ok``, and one the contract does not define reads as ``blocked``."""
+    text = _stripped(value).lower()
+    if not text or text == "ok":
+        return "ok"
+    return "warning" if text == "warning" else "blocked"
 
 
 @dataclass
 class PreflightCheck:
-    """One check in a preflight response."""
+    """One thing a provider checked.
+
+    Attributes:
+        name: What was checked.
+        level: ``ok``; ``warning`` for something a person should know that stops nothing; or
+            ``blocked`` for something that stops the start until a person acts.
+        detail: What was found, in a sentence.
+        remedy: What to do about it, in a sentence. Set on every ``blocked`` check.
+    """
 
     name: str
-    ok: bool
-    level: str = "info"
+    level: CheckLevel = "ok"
     detail: str = ""
+    remedy: str = ""
 
     @classmethod
     def from_dict(cls, data: Any) -> PreflightCheck:
-        """Parse one check."""
+        """Parse one check; a level the contract does not define reads as ``blocked``."""
         d = _mapping(data)
         return cls(
             name=_str(d.get("name")),
-            ok=_bool(d.get("ok")),
-            level=_str(d.get("level")) or "info",
+            level=_check_level(d.get("level")),
             detail=_str(d.get("detail")),
+            remedy=_str(d.get("remedy")),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to JSON."""
-        return {"name": self.name, "ok": self.ok, "level": self.level, "detail": self.detail}
+        """Serialize to JSON; ``remedy`` only when set."""
+        d: dict[str, Any] = {"name": self.name, "level": self.level, "detail": self.detail}
+        if self.remedy:
+            d["remedy"] = self.remedy
+        return d
 
 
 @dataclass
 class PreflightResponse:
-    """The result of a preflight check on a provider."""
+    """What a provider's checks found.
+
+    Attributes:
+        ok: Whether nothing is in the way: false exactly when a check is ``blocked``.
+        checks: The checks.
+        summary: The outcome in a sentence.
+    """
 
     ok: bool
     checks: list[PreflightCheck] = field(default_factory=list)
@@ -1370,12 +1682,19 @@ class NodeCheckRequest(Wire):
         pricing: ``on_demand``, ``spot`` or ``""``.
         location: A location to check stock in, or ``""``.
         storage_roots: The host's storage roots, for a check of what the node would reach.
+        kind: ``gpu``, ``cpu``, or ``""`` when none is chosen.
+        storage_id: Provider storage the node would attach, or ``""``.
+        options: The values chosen for the provider's ``capabilities.nodes.options``, by field
+            key. The SDK has checked them against the declaration.
     """
 
     node_type: str = ""
     pricing: str = ""
     location: str = ""
     storage_roots: list[StorageRoot] = field(default_factory=list)
+    kind: Literal["", "gpu", "cpu"] = ""
+    storage_id: str = ""
+    options: dict[str, str] = field(default_factory=dict)
 
 
 # ── Catalog ────────────────────────────────────────────────────────────────────
@@ -1401,6 +1720,8 @@ class Offer(Wire):
         unavailable_reason: Why not (quota, not offered here).
         capacity: The provider's words for stock, ``""`` when unknown.
         recommended: Whether the provider suggests it.
+        cells: The offer's values for the catalog's extra ``columns``, by column key: a string
+            for a ``text`` column, a number for a ``num`` one. A column left out shows blank.
     """
 
     id: str
@@ -1418,6 +1739,40 @@ class Offer(Wire):
     unavailable_reason: str = ""
     capacity: str = ""
     recommended: bool = False
+    cells: dict[str, str | float] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Self:
+        """Read an offer; ``cells`` keeps only strings and finite numbers."""
+        offer = super().from_dict(data)
+        raw = _mapping(data).get("cells")
+        offer.cells = (
+            {
+                str(key): value
+                for key, value in raw.items()
+                if isinstance(value, str)
+                or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value))
+            }
+            if isinstance(raw, Mapping)
+            else {}
+        )
+        return offer
+
+
+@dataclass
+class CatalogColumn(Wire):
+    """A column of the provider's own beside the typed ones every offer has.
+
+    Attributes:
+        key: The key offers fill in ``cells`` (:data:`FIELD_KEY_PATTERN`), unique in the catalog.
+        label: The column's heading, 1 to :data:`MAX_ROW_LABEL` printable characters.
+        type: ``text`` (searched; a cell is at most :data:`MAX_ROW_VALUE` printable characters) or
+            ``num`` (sorted as a number).
+    """
+
+    key: str
+    label: str
+    type: ColumnType = "text"
 
 
 @dataclass
@@ -1441,11 +1796,69 @@ class Catalog(Wire):
         offers: At most 500.
         location: Where the offers were priced.
         error: Why the list is short: a failed lookup is an empty list with the reason.
+        columns: The provider's own columns, at most :data:`MAX_DETAIL_ROWS`, which the offers
+            fill in ``cells``.
     """
 
     offers: list[Offer] = field(default_factory=list)
     location: str = ""
     error: str = ""
+    columns: list[CatalogColumn] = field(default_factory=list)
+
+
+def _cell_problem(column: CatalogColumn, value: str | float) -> str:
+    if column.type == "num":
+        number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        return "" if number else "is not a finite number"
+    if not isinstance(value, str):
+        return "is not a string"
+    if len(value) > MAX_ROW_VALUE:
+        return f"is over {MAX_ROW_VALUE} characters"
+    return "" if _printable(value) else "is not plain text on one line"
+
+
+def catalog_problems(catalog: Catalog) -> list[str]:
+    """What is wrong with a catalog's prices and extra columns, one sentence each; ``[]`` when valid.
+
+    The SDK refuses a catalog with a problem instead of sending it.
+
+    Args:
+        catalog: What ``catalog`` returned.
+
+    Returns:
+        The problems: more than :data:`MAX_DETAIL_ROWS` columns; a column key that does not match
+        :data:`FIELD_KEY_PATTERN` or is listed twice; a label that is blank, over
+        :data:`MAX_ROW_LABEL` characters or not printable; a type that is not ``text`` or ``num``;
+        a cell under a key no column declares, or of the wrong type for its column, or a text cell
+        over :data:`MAX_ROW_VALUE` characters or not printable; a priced offer whose ``currency``
+        does not match :data:`CURRENCY_PATTERN`.
+    """
+    problems: list[str] = []
+    if len(catalog.columns) > MAX_DETAIL_ROWS:
+        problems.append(f"{len(catalog.columns)} columns is over the {MAX_DETAIL_ROWS} a catalog may have")
+    columns: dict[str, CatalogColumn] = {}
+    for column in catalog.columns:
+        where = f"column {column.key[:40]!r}"
+        if not re.fullmatch(FIELD_KEY_PATTERN, column.key):
+            problems.append(f"{where}: the key does not match {FIELD_KEY_PATTERN}")
+        if column.key in columns:
+            problems.append(f"{where} is listed twice")
+        columns[column.key] = column
+        if not column.label.strip() or len(column.label) > MAX_ROW_LABEL or not _printable(column.label):
+            problems.append(f"{where}: the label is not 1 to {MAX_ROW_LABEL} printable characters")
+        if column.type not in ("text", "num"):
+            problems.append(f"{where}: the type is not text or num")
+    for offer in catalog.offers:
+        where = f"offer {offer.id[:40]!r}"
+        priced = offer.hourly is not None or offer.hourly_spot is not None
+        if priced and not re.fullmatch(CURRENCY_PATTERN, offer.currency):
+            problems.append(f"{where}: currency {offer.currency[:8]!r} does not match {CURRENCY_PATTERN}")
+        for key, value in offer.cells.items():
+            declared = columns.get(key)
+            problem = "has no column" if declared is None else _cell_problem(declared, value)
+            if problem:
+                problems.append(f"{where}: cell {key[:40]!r} {problem}")
+    return problems
 
 
 @dataclass

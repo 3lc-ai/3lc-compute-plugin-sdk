@@ -77,6 +77,7 @@ def test_every_wire_type_has_a_fixture_that_carries_each_of_its_fields(name: str
 _MAY_BE_ABSENT: dict[str, set[str]] = {
     "CreateNodeResponse": {"token", "detail"},
     "NodeStateResponse": {"detail", "bootstrap_stage", "diagnostics", "restartable"},
+    "PreflightCheck": {"remedy"},
     "ObjectListing": {"next_token"},
     "PresignResponse": {"cors"},
     "Region": {"location"},

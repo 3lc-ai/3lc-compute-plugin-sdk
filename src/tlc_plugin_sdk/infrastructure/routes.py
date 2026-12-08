@@ -63,6 +63,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     BundleRequest,
     CatalogRequest,
     CreateNodeRequest,
+    CreateNodeResponse,
     CreateStorageRequest,
     DeleteObjectsRequest,
     DeploymentCheckRequest,
@@ -75,6 +76,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     GrantUpdateRequest,
     NodeAccessRequest,
     NodeCheckRequest,
+    NodeStateResponse,
     PresignRequest,
     StorageItem,
     StorageKind,
@@ -82,6 +84,9 @@ from tlc_plugin_sdk.infrastructure.types import (
     SweepRequest,
     TransferRequest,
     VerifyRequest,
+    catalog_problems,
+    node_facts_problems,
+    node_option_problems,
 )
 from tlc_plugin_sdk.shared.settings import SettingsUnreadable
 from tlc_plugin_sdk.shared.storage_transfer import TransferError
@@ -524,6 +529,29 @@ def _candidates_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 # ── Nodes ──────────────────────────────────────────────────────────────────────
 
 
+def _refuse_answer(what: str, problems: list[str]) -> None:
+    """Refuse an answer of the plugin's that breaks the contract, naming the first few rules it breaks."""
+    if problems:
+        msg = f"This plugin's {what} breaks the provider contract: " + "; ".join(problems[:5])
+        raise ProviderError(msg, remedy="Update the plugin.")
+
+
+def _check_options(plugin: InfrastructurePlugin, data: Any) -> None:
+    """Refuse a node request whose ``options`` are not what the provider's capabilities declare."""
+    nodes = plugin.capabilities().nodes
+    problems = node_option_problems(
+        nodes.options if nodes is not None else [], data.get("options") if isinstance(data, dict) else None
+    )
+    if problems:
+        msg = "These options cannot be used: " + ", ".join(problems[:5])
+        raise InvalidRequest(msg, remedy="Send the options this provider declares, each within its field's rules.")
+
+
+def _node_answer(said: CreateNodeResponse | NodeStateResponse) -> dict[str, Any]:
+    _refuse_answer("node answer", node_facts_problems(said))
+    return said.to_dict()
+
+
 def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     provider = _node_provider(plugin)
 
@@ -534,8 +562,9 @@ def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         req = answer(plugin, lambda: CreateNodeRequest.from_dict(data))
         if not req.node_id or not req.token:
             raise ProviderHTTPError(400, "The create call needs both a node_id and a token", "invalid_request")
+        answer(plugin, lambda: _check_options(plugin, data), secrets=[req.token])
         # The provider only receives a node request; deployment tokens use the deployment route.
-        return answer(plugin, lambda: provider.create_node(req).to_dict(), secrets=[req.token])
+        return answer(plugin, lambda: _node_answer(provider.create_node(req)), secrets=[req.token])
 
     return [_create_node]
 
@@ -553,8 +582,8 @@ def _node_state_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_get("/infra/nodes/{provider_id:str}", sync_to_thread=True, exception_handlers=_ERRORS)
     def _node_state(provider_id: str, diagnostics: bool = False) -> dict[str, Any]:
         if diagnostics:
-            return answer(plugin, lambda: provider.node_diagnostics(provider_id).to_dict())
-        return answer(plugin, lambda: provider.node_state(provider_id).to_dict())
+            return answer(plugin, lambda: _node_answer(provider.node_diagnostics(provider_id)))
+        return answer(plugin, lambda: _node_answer(provider.node_state(provider_id)))
 
     return [_node_state]
 
@@ -574,7 +603,11 @@ def _node_check_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
     @http_post("/infra/nodes/check", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _check_node(data: dict[str, Any] | None = None) -> dict[str, Any]:
-        return answer(plugin, lambda: provider.check_node(NodeCheckRequest.from_dict(data)).to_dict())
+        def run() -> dict[str, Any]:
+            _check_options(plugin, data)
+            return provider.check_node(NodeCheckRequest.from_dict(data)).to_dict()
+
+        return answer(plugin, run)
 
     return [_check_node]
 
@@ -603,7 +636,9 @@ def _catalog_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             if data.get("purpose") not in _CATALOG_PURPOSES:
                 msg = f"A catalog is asked for a purpose: one of {', '.join(_CATALOG_PURPOSES)}"
                 raise InvalidRequest(msg)
-            return facet.catalog(CatalogRequest.from_dict(data)).to_dict()
+            catalog = facet.catalog(CatalogRequest.from_dict(data))
+            _refuse_answer("catalog", catalog_problems(catalog))
+            return catalog.to_dict()
 
         return answer(plugin, run)
 
