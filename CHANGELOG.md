@@ -112,6 +112,17 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   `visibilityState` say hidden while the Hub hides the page or the tab is hidden, and
   `visibilitychange` fires exactly when that changes (`docs/browser-runtime.md`, "Kept pages").
   Needs a Compute Service 1.3 or later, which passes the request on, and a Hub that keeps pages.
+- **A kept page's form comes back.** When a kept page loads again all the same (a reload, the Hub
+  ending it while hidden), the runtime fills its form in as the person left it, from what the Hub
+  keeps for the browser tab: every field with a `name` or an `id`, except passwords, files, hidden
+  inputs, buttons and fields marked `autocomplete="off"`. Each field it changes fires `input` and
+  `change`, so the page's own logic follows. A Reset button in the page's shared heading
+  (`.plugin-page-heading`), the same on every kept page, shows while the form differs from how the
+  page started and starts it over. `PLUGIN_API.state.values()` gives any page's named fields as a
+  run body, typed. The lint reports a kept page without the shared heading (`keep-without-heading`).
+- **Back from another site, a plugin page is connected again.** A page the browser shows from its
+  back/forward cache asks the Hub for a new port; its sockets close while it is away and connect when
+  it is back, refreshing its jobs.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`

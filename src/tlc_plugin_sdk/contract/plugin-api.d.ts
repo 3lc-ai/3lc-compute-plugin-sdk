@@ -348,6 +348,9 @@ export interface PluginResult {
   [key: string]: unknown;
 }
 
+/** One field's value in `PluginApi.state.values()`. */
+export type PluginFieldValue = string | number | boolean | null | Array<string | number | null>;
+
 /** Options for `PluginApi.showResult`. */
 export interface PluginResultOptions {
   /**
@@ -378,6 +381,14 @@ export interface PluginApi {
    */
   has?(capability: string): boolean;
   lifecycle?: { onDispose(callback: () => void): () => void };
+  /**
+   * The page's form. `values()`: its fields that have a `name`, by name, as a run body: a number for a number or
+   * range input (null when empty), a boolean for a single checkbox, the checked values for several checkboxes of
+   * one name, the chosen value of a radio group (null when none), the selected values of a multiple select, and
+   * the text of anything else. On a kept page the runtime also keeps the form and gives it back when the page
+   * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
+   */
+  state?: { values(): Record<string, PluginFieldValue> };
   /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */
   http?: { request(url: string, options?: PluginFetchOptions): Promise<Response> };
   /**

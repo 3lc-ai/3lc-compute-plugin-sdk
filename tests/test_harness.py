@@ -183,6 +183,13 @@ def test_the_manifest_declares_its_data_keys(tmp_path: Path) -> None:
     assert bare.data_inputs == () and bare.data_outputs == ()
 
 
+def test_the_manifest_says_what_its_page_asks_for(tmp_path: Path) -> None:
+    kept = read_manifest(_data_manifest(tmp_path, '[ui]\ncapabilities = ["keep", 1, "history"]\n'))
+    assert kept.ui_capabilities == ("keep", "history")
+    assert read_manifest(_data_manifest(tmp_path, '[ui]\ncapabilities = "keep"\n')).ui_capabilities == ()
+    assert read_manifest(_data_manifest(tmp_path, "")).ui_capabilities == ()
+
+
 @pytest.mark.parametrize(
     ("runtime", "match"),
     [

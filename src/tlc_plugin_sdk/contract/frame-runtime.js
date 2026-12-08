@@ -9,6 +9,12 @@
 // `ready` says `inlineAssets: 1`: `init.styles` and `init.scripts` may then carry the Hub's own files as text
 // ({css} / {js}) instead of URLs, so the frame never fetches from the Hub's address (Chrome blocks a public
 // frame from loading a private-network Hub's files).
+// Back from another site, the browser may bring the tab back from its back/forward cache, this frame with it. The
+// frame let its port go when the tab was left (`pagehide`), so when it is shown again (`pageshow`) it asks the Hub's
+// window for another: {tlc: 'plugin-frame', v, type: 'resume'}, answered with {v, type: 'resume', theme, runTarget,
+// search, hash, hidden?} and the new port. The page itself, its listeners and its timers were kept by the browser.
+// A kept page (the `keep` capability) also tells the Hub its form, {v, type: 'state', fields, search}, which the Hub
+// keeps for this tab and hands back in `init.state` when the page loads again; the call `state.reset` drops it.
 // Canonical SDK-owned runtime. Compute serves the assembled package asset.
 (function () {
   'use strict';
@@ -22,6 +28,12 @@
     'ui.confirm', 'pickers.table', 'credentials.choose', 'storage.choose', 'nodes.create', 'run.plan', 'run.checkTable',
     'data.snapshot', 'nav.go', 'nav.open', 'sockets.ticket'];
   var TERMINAL = ['completed', 'failed', 'cancelled'];
+  // How long a kept page's form waits after the last edit before it is sent to the Hub to keep.
+  var STATE_SAVE_DELAY_MS = 300;
+  // Inputs whose value is never kept: secrets, files, and the ones that are not values a person chose.
+  var UNKEPT_INPUT_TYPES = ['password', 'file', 'hidden', 'submit', 'button', 'reset', 'image'];
+  var RESET_LABEL = 'Reset';
+  var RESET_TITLE = 'Clear this form and start again';
 
   var hubOrigin = new URLSearchParams(location.search).get('hub') || '';
   var port = null;
@@ -36,6 +48,15 @@
     if (disposed) { callback(); return function () {}; }
     disposers.push(callback);
     return function () { disposers = disposers.filter(function (fn) { return fn !== callback; }); };
+  }
+  // Left for the back/forward cache: no port until the Hub answers `resume`. What has to let go of the network while
+  // the page waits there (its sockets) says how to stop and how to start again.
+  var started = false;
+  var suspended = false;
+  var suspenders = [];
+  function onSuspend(handlers) {
+    suspenders.push(handlers);
+    return function () { suspenders = suspenders.filter(function (h) { return h !== handlers; }); };
   }
   // A kept page. A Hub that keeps this page (the `keep` capability) hides it, instead of unloading it, while the
   // person is elsewhere in the Hub, and shows it again later. The page sees that as page visibility, the web's own
@@ -67,6 +88,7 @@
   function hideByHub(hidden) {
     installVisibility();
     hiddenByHub = hidden;
+    if (hidden) saveState();
     if (document.hidden === announcedHidden) return;
     announcedHidden = document.hidden;
     document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
@@ -85,11 +107,14 @@
     return error;
   }
 
+  // A call made while the page waits for the Hub after a back/forward restore waits too, under its own deadline, and
+  // goes out on the new port.
   function call(method, args, timeoutMs, signal) {
     if (signal && signal.aborted) return Promise.reject(failure('aborted', 'The request was aborted.'));
-    if (!port) return Promise.reject(failure('closed', 'The Hub is not connected to this page.'));
+    if (!port && !suspended) return Promise.reject(failure('closed', 'The Hub is not connected to this page.'));
     return new Promise(function (resolve, reject) {
       var id = nextId++;
+      var message = { v: PROTOCOL, type: 'call', id: id, method: method, args: args || [] };
       var timer = setTimeout(function () {
         if (!pending[id]) return;
         pending[id].cleanup();
@@ -106,32 +131,82 @@
         if (port) port.postMessage({ v: PROTOCOL, type: 'cancel', id: id });
         reject(failure('aborted', 'The request was aborted.'));
       }
-      pending[id] = { resolve: resolve, reject: reject, timer: timer, cleanup: cleanup };
+      pending[id] = { resolve: resolve, reject: reject, timer: timer, cleanup: cleanup, unsent: port ? null : message };
       if (signal) signal.addEventListener('abort', abort, { once: true });
-      try {
-        port.postMessage({ v: PROTOCOL, type: 'call', id: id, method: method, args: args || [] });
-      } catch (error) {
-        clearTimeout(timer);
-        cleanup();
-        delete pending[id];
-        reject(error);
-      }
+      if (port) send(id, message);
     });
   }
 
-  function closePort(reason) {
-    if (disposed) return;
-    disposed = true;
-    disposers.splice(0).forEach(function (fn) { try { fn(); } catch (error) { console.error(error); } });
-    listeners = { runTarget: [], nav: [] };
+  function send(id, message) {
+    var request = pending[id];
+    try {
+      port.postMessage(message);
+    } catch (error) {
+      clearTimeout(request.timer);
+      request.cleanup();
+      delete pending[id];
+      request.reject(error);
+    }
+  }
+
+  function rejectPending(reason) {
     Object.keys(pending).forEach(function (id) {
       clearTimeout(pending[id].timer);
       pending[id].cleanup();
       pending[id].reject(failure('closed', reason));
     });
     pending = {};
+  }
+
+  function closePort(reason) {
+    if (disposed) return;
+    disposed = true;
+    suspended = false;
+    disposers.splice(0).forEach(function (fn) { try { fn(); } catch (error) { console.error(error); } });
+    listeners = { runTarget: [], nav: [] };
+    rejectPending(reason);
     if (port) port.close();
     port = null;
+  }
+
+  // The tab went into the back/forward cache: its port goes, as on any unload, but the page stays as it is. Calls the
+  // Hub had not answered fail, as their answers would go to the old port.
+  function suspend() {
+    if (!port) return;
+    suspended = true;
+    rejectPending('The page was left before the Hub answered.');
+    port.close();
+    port = null;
+    suspenders.slice().forEach(function (h) { try { h.suspend(); } catch (error) { console.error(error); } });
+  }
+
+  // The Hub's answer to `resume`: the new port, and what may have changed while the page was away.
+  function resume(data, newPort) {
+    port = newPort;
+    port.onmessage = onPortMessage;
+    suspended = false;
+    if (typeof data.theme === 'string') switchTheme(data.theme);
+    if (typeof data.hidden === 'boolean') hideByHub(data.hidden);
+    if (data.runTarget && JSON.stringify(data.runTarget) !== JSON.stringify(runTarget)) {
+      runTarget = data.runTarget;
+      notify('runTarget', runTarget);
+    }
+    var now = { search: data.search, hash: data.hash };
+    if (!sameAddress(now)) {
+      mirrorAddress(now);
+      notify('nav', now);
+    }
+    Object.keys(pending).forEach(function (id) {
+      var message = pending[id].unsent;
+      if (!message) return;
+      pending[id].unsent = null;
+      send(id, message);
+    });
+    suspenders.slice().forEach(function (h) { try { h.resume(); } catch (error) { console.error(error); } });
+  }
+
+  function notify(name, value) {
+    listeners[name].forEach(function (listener) { try { listener(value); } catch (e) { console.error(e); } });
   }
 
   function deprecated(name, replacement) {
@@ -459,16 +534,24 @@
         if (!closed && !socket.active) schedule(function () { socket.connect(); }, 15000 + Math.random() * 15000);
       });
       var disconnect = socket.disconnect;
-      var unregister = function () {};
+      var unregister = function () {}, unsuspend = function () {};
       socket.disconnect = socket.close = function () {
         closed = true;
         unregister();
+        unsuspend();
         generation++;
         clearSnapshot();
         clearTimer();
         return disconnect.call(socket);
       };
       unregister = onDispose(function () { socket.disconnect(); });
+      // Left for the back/forward cache: an open socket can keep the tab out of it, so it closes, and connects again
+      // when the page is back (its `connect` refreshes the jobs, and replays one that ended meanwhile).
+      var paused = false;
+      unsuspend = onSuspend({
+        suspend: function () { paused = true; disconnect.call(socket); },
+        resume: function () { if (paused) { paused = false; socket.connect(); } },
+      });
       return socket;
     }
     Object.keys(io).forEach(function (key) { connect[key] = io[key]; });
@@ -571,6 +654,8 @@
       layout: { mode: init.layout === 'fill' ? 'fill' : 'flow' },
       format: { date: formatLocalDate },
       ui: { toast: toast, confirm: confirm },
+      // The page's named fields as a run body (their names are the body's keys).
+      state: { values: function () { return formValues(root); } },
       data: data,
       location: null,
       guide: null,
@@ -733,11 +818,18 @@
 
   // The page reads its address as it did inside the Hub: the frame's own address carries the Hub
   // page's query and hash, kept in step as the page or Back/Forward change them.
+  var address = { search: '', hash: '' };
+  function addressOf(state) {
+    return { search: String((state && state.search) || '').replace(/^\?/, ''), hash: String((state && state.hash) || '').replace(/^#/, '') };
+  }
+  function sameAddress(state) {
+    var other = addressOf(state);
+    return other.search === address.search && other.hash === address.hash;
+  }
   function mirrorAddress(state) {
-    var search = String((state && state.search) || '').replace(/^\?/, '');
-    var hash = String((state && state.hash) || '').replace(/^#/, '');
+    address = addressOf(state);
     history.replaceState(null, '', location.pathname + '?hub=' + encodeURIComponent(hubOrigin)
-      + (search ? '&' + search : '') + (hash ? '#' + hash : ''));
+      + (address.search ? '&' + address.search : '') + (address.hash ? '#' + address.hash : ''));
   }
 
   // A link written as a Hub path ("/projects/p?…#datasets") resolves against the frame's own address,
@@ -791,6 +883,184 @@
     onDispose(function () { observer.disconnect(); });
   }
 
+  // ── A kept page's form ──
+  // A page the Hub keeps (the `keep` capability) is hidden instead of closed while the person is elsewhere. Where it
+  // has to load again all the same (a reload, the Hub ending a hidden page, Back to it), its form comes back as the
+  // person left it: the Hub keeps it for this tab. A field is kept by its `name`, else its `id`. After the page's
+  // scripts ran, the saved values go back into the fields that still take them, and then each field they changed
+  // fires `input` and `change`, in the form's order, so what the page works out from its fields follows. The page's Reset, in
+  // its shared heading, shows while the form differs from how the page started, and asks the Hub to start it over.
+  var form = null;
+
+  function fieldKind(el) {
+    var tag = String(el.tagName || '').toLowerCase();
+    if (tag === 'select') return el.multiple ? 'select-multiple' : 'select';
+    if (tag === 'input') return String(el.type || 'text').toLowerCase();
+    return tag;
+  }
+
+  function isField(el) {
+    var tag = String(el.tagName || '').toLowerCase();
+    if (tag === 'input') return UNKEPT_INPUT_TYPES.indexOf(fieldKind(el)) < 0;
+    if (tag === 'select' || tag === 'textarea') return true;
+    var registry = window.customElements, defined = tag.indexOf('-') > 0 && registry ? registry.get(tag) : null;
+    return !!(defined && defined.formAssociated);
+  }
+
+  function fieldsIn(root) {
+    return Array.prototype.filter.call(root.querySelectorAll('*'), function (el) {
+      return isField(el) && String(el.getAttribute('autocomplete') || '').toLowerCase() !== 'off';
+    });
+  }
+
+  // The page's fields by key, in document order: [{key, els}]. `named`: only those with a `name`, the run body's keys.
+  function formGroups(root, named) {
+    var groups = [], byKey = {};
+    fieldsIn(root).forEach(function (el) {
+      var key = el.getAttribute('name') || (named ? '' : el.id);
+      if (!key) return;
+      if (!byKey[key]) { byKey[key] = { key: key, els: [] }; groups.push(byKey[key]); }
+      byKey[key].els.push(el);
+    });
+    return groups;
+  }
+
+  function selectedValues(el) {
+    return Array.prototype.filter.call(el.options || [], function (o) { return o.selected; }).map(function (o) { return String(o.value); });
+  }
+
+  // A radio group: the checked one's value, or null. A checkbox: whether it is checked; several of one name: the
+  // checked ones' values. A multiple select: its selected values. Anything else: its value; several of one name: a list.
+  function readGroup(els) {
+    var kind = fieldKind(els[0]);
+    var checked = els.filter(function (el) { return el.checked === true; });
+    if (kind === 'radio') return checked.length ? String(checked[0].value) : null;
+    if (kind === 'checkbox') return els.length === 1 ? checked.length === 1 : checked.map(function (el) { return String(el.value); });
+    var values = els.map(function (el) {
+      return fieldKind(el) === 'select-multiple' ? selectedValues(el) : String(el.value == null ? '' : el.value);
+    });
+    return values.length === 1 ? values[0] : values;
+  }
+
+  // Puts a saved value back; the fields it changed. A value a field no longer takes (an option gone, a number past
+  // its range) leaves the page's own.
+  function writeGroup(els, saved) {
+    var kind = fieldKind(els[0]), changed = [];
+    if (kind === 'radio') {
+      var match = els.filter(function (el) { return String(el.value) === saved; })[0];
+      if (match && !match.checked) { match.checked = true; changed.push(match); }
+      return changed;
+    }
+    if (kind === 'checkbox') {
+      els.forEach(function (el) {
+        var on = els.length === 1 ? saved === true : Array.isArray(saved) && saved.indexOf(String(el.value)) >= 0;
+        if (el.checked !== on) { el.checked = on; changed.push(el); }
+      });
+      return changed;
+    }
+    var values = els.length === 1 ? [saved] : (Array.isArray(saved) ? saved : []);
+    els.forEach(function (el, i) {
+      var value = values[i];
+      if (fieldKind(el) === 'select-multiple') {
+        if (!Array.isArray(value)) return;
+        var before = selectedValues(el).join('\n');
+        Array.prototype.forEach.call(el.options || [], function (o) { o.selected = value.indexOf(String(o.value)) >= 0; });
+        if (selectedValues(el).join('\n') !== before) changed.push(el);
+        return;
+      }
+      var was = String(el.value == null ? '' : el.value);
+      if (typeof value !== 'string' || value === was) return;
+      el.value = value;
+      if (String(el.value) !== value) el.value = was;
+      else changed.push(el);
+    });
+    return changed;
+  }
+
+  function formSnapshot(root) {
+    var out = {};
+    formGroups(root, false).forEach(function (group) { out[group.key] = readGroup(group.els); });
+    return out;
+  }
+
+  // The named fields as a run body: numbers for number and range inputs (null when empty), the rest as kept.
+  function formValues(root) {
+    var out = {};
+    formGroups(root, true).forEach(function (group) {
+      var value = readGroup(group.els), kind = fieldKind(group.els[0]);
+      if (kind === 'number' || kind === 'range') value = Array.isArray(value) ? value.map(toNumber) : toNumber(value);
+      out[group.key] = value;
+    });
+    return out;
+  }
+
+  function toNumber(text) { return text === '' || text === null ? null : Number(text); }
+
+  function keepForm(root, init) {
+    if ((init.capabilities || []).indexOf('keep') < 0) return;
+    form = { root: root, defaults: JSON.stringify(formSnapshot(root)), timer: null, button: null, resetting: false };
+    var saved = init.state && init.state.fields;
+    if (saved) {
+      var changed = [];
+      formGroups(root, false).forEach(function (group) {
+        if (Object.prototype.hasOwnProperty.call(saved, group.key)) changed = changed.concat(writeGroup(group.els, saved[group.key]));
+      });
+      changed.forEach(function (el) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    form.button = resetButton(root);
+    function onEdit() {
+      refreshReset();
+      clearTimeout(form.timer);
+      form.timer = setTimeout(saveState, STATE_SAVE_DELAY_MS);
+    }
+    root.addEventListener('input', onEdit, true);
+    root.addEventListener('change', onEdit, true);
+    refreshReset();
+    onDispose(function () {
+      clearTimeout(form.timer);
+      root.removeEventListener('input', onEdit, true);
+      root.removeEventListener('change', onEdit, true);
+    });
+  }
+
+  // The form to the Hub, now: after the last edit, and when the page is hidden or left.
+  function saveState() {
+    if (!form || form.resetting || !port) return;
+    clearTimeout(form.timer);
+    form.timer = null;
+    port.postMessage({ v: PROTOCOL, type: 'state', fields: formSnapshot(form.root), search: address.search });
+  }
+
+  // The same Reset on every kept page, in its shared heading (its look is the Hub's: plugin-common.css).
+  function resetButton(root) {
+    var heading = root.querySelector('.plugin-page-heading');
+    if (!heading) return null;
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-ghost btn-sm plugin-page-reset';
+    button.textContent = RESET_LABEL;
+    button.title = RESET_TITLE;
+    button.addEventListener('click', function () {
+      form.resetting = true;
+      clearTimeout(form.timer);
+      call('state.reset', []).catch(function (error) {
+        form.resetting = false;
+        console.error('[3LC] The Hub could not start this page over:', error);
+      });
+    });
+    heading.appendChild(button);
+    return button;
+  }
+
+  // Shown while the form differs from how the page started; kept in its place otherwise, so the heading never moves.
+  function refreshReset() {
+    if (!form || !form.button) return;
+    form.button.style.visibility = JSON.stringify(formSnapshot(form.root)) === form.defaults ? 'hidden' : '';
+  }
+
   function onPortMessage(event) {
     var data = event.data;
     if (!data || data.v !== PROTOCOL) return;
@@ -804,10 +1074,10 @@
     } else if (data.type === 'event') {
       if (data.name === 'runTarget') {
         runTarget = data.value;
-        listeners.runTarget.forEach(function (listener) { try { listener(runTarget); } catch (e) { console.error(e); } });
+        notify('runTarget', runTarget);
       } else if (data.name === 'nav') {
         mirrorAddress(data.value);
-        listeners.nav.forEach(function (listener) { try { listener(data.value); } catch (e) { console.error(e); } });
+        notify('nav', data.value);
       } else if (data.name === 'theme') {
         switchTheme(String(data.value || ''));
       } else if (data.name === 'visibility') {
@@ -874,20 +1144,39 @@
       root.innerHTML = init.html;
       placeIcon(root, init.icon);
       if (init.layout !== 'fill') reportHeight(root);
-      return runScripts(root);
+      return runScripts(root).then(function () { if (!disposed) keepForm(root, init); });
     });
   }
 
   window.addEventListener('message', function (event) {
     var data = event.data;
     if (disposed || port || !hubOrigin || event.source !== window.parent || event.origin !== hubOrigin) return;
-    if (!data || data.v !== PROTOCOL || data.type !== 'init' || !event.ports || !event.ports[0]) return;
+    if (!data || data.v !== PROTOCOL || !event.ports || !event.ports[0]) return;
+    if (data.type === 'resume' && suspended) { resume(data, event.ports[0]); return; }
+    if (data.type !== 'init' || started) return;
+    started = true;
     port = event.ports[0];
     port.onmessage = onPortMessage;
     start(data).catch(showFailure);
   });
 
-  window.addEventListener('pagehide', function () { closePort('The plugin page was unloaded.'); });
+  // Left: the form goes to the Hub first. Into the back/forward cache (`persisted`), the page waits for the Hub
+  // again; otherwise it is gone.
+  window.addEventListener('pagehide', function (event) {
+    saveState();
+    if (event && event.persisted) suspend();
+    else closePort('The plugin page was unloaded.');
+  });
+  // Back from the cache: a page that was talking to the Hub asks for a new port; one the Hub had not started yet
+  // says it is ready again.
+  window.addEventListener('pageshow', function (event) {
+    if (!event || !event.persisted || !hubOrigin) return;
+    if (suspended) window.parent.postMessage({ tlc: 'plugin-frame', v: PROTOCOL, type: 'resume' }, hubOrigin);
+    else if (!started) postReady();
+  });
 
-  if (hubOrigin) window.parent.postMessage({ tlc: 'plugin-frame', v: PROTOCOL, type: 'ready', frameVersion: FRAME_VERSION, inlineAssets: 1 }, hubOrigin);
+  function postReady() {
+    window.parent.postMessage({ tlc: 'plugin-frame', v: PROTOCOL, type: 'ready', frameVersion: FRAME_VERSION, inlineAssets: 1 }, hubOrigin);
+  }
+  if (hubOrigin) postReady();
 })();
