@@ -58,6 +58,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     CURRENCY_PATTERN,
     DEPLOYMENT_NODES_OPTION,
     FIELD_KEY_PATTERN,
+    MAX_CATALOG_COLUMNS,
     MAX_DETAIL_ROWS,
     MAX_ROW_LABEL,
     MAX_ROW_VALUE,
@@ -170,6 +171,8 @@ from tlc_plugin_sdk.infrastructure.types import (
     is_node_state,
     node_facts_problems,
     node_option_problems,
+    without_bad_catalog_parts,
+    without_bad_node_facts,
 )
 from tlc_plugin_sdk.shared.settings import (
     PluginSettings,
@@ -186,6 +189,7 @@ __all__ = [
     "DEPLOYMENT_NODES_OPTION",
     "ERROR_CODES",
     "FIELD_KEY_PATTERN",
+    "MAX_CATALOG_COLUMNS",
     "MAX_DETAIL_ROWS",
     "MAX_ROW_LABEL",
     "MAX_ROW_VALUE",
@@ -323,4 +327,6 @@ __all__ = [
     "provided_operations",
     "scrub",
     "secret",
+    "without_bad_catalog_parts",
+    "without_bad_node_facts",
 ]

@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, cast
 
 import pytest
 
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
+    MAX_CATALOG_COLUMNS,
     MAX_DETAIL_ROWS,
     MAX_ROW_LABEL,
     MAX_ROW_VALUE,
@@ -38,11 +40,13 @@ from tlc_plugin_sdk.infrastructure import (
     detail_row_problems,
     node_facts_problems,
     node_option_problems,
+    routes,
 )
 from tlc_plugin_sdk.infrastructure.testing import check_provider
 
 _OPTIONS = [
     FormField(key="subnet", label="Subnet", pattern=r"subnet-[0-9a-f]{4}", max_length=16),
+    FormField(key="note", label="Note", required=False),
     FormField(
         key="image",
         label="Image",
@@ -154,34 +158,109 @@ def test_rows_over_a_bound_are_named_not_cut() -> None:
 
 
 @pytest.mark.parametrize(
-    "created",
+    ("created", "left_out"),
     [
-        CreateNodeResponse(provider_id="p-1", rows=[DetailRow(label="Image", value="x" * 121)]),
-        CreateNodeResponse(provider_id="p-1", hourly_rate=1.0, currency="dollars"),
-        CreateNodeResponse(provider_id="p-1", hourly_rate=1.0, currency="usd"),
-        CreateNodeResponse(provider_id="p-1", hourly_rate=-1.0),
-        CreateNodeResponse(provider_id="p-1", hourly_rate=float("nan")),
-        CreateNodeResponse(provider_id="p-1", size=NodeSize(gpu_count=-1)),
+        (CreateNodeResponse(provider_id="p-1", rows=[DetailRow(label="Image", value="x" * 121)]), "rows"),
+        (CreateNodeResponse(provider_id="p-1", rows=[DetailRow(label="A", value="tab\there")]), "rows"),
+        (CreateNodeResponse(provider_id="p-1", hourly_rate=1.0, currency="dollars"), "hourly_rate"),
+        (CreateNodeResponse(provider_id="p-1", hourly_rate=1.0, currency="usd"), "hourly_rate"),
+        (CreateNodeResponse(provider_id="p-1", hourly_rate=-1.0), "hourly_rate"),
+        (CreateNodeResponse(provider_id="p-1", hourly_rate=float("nan")), "hourly_rate"),
+        (CreateNodeResponse(provider_id="p-1", size=NodeSize(gpu_count=-1)), "size"),
+        (CreateNodeResponse(provider_id="p-1", size=NodeSize(gpu_count=True)), "size"),
+        (CreateNodeResponse(provider_id="p-1", size=NodeSize(vcpus=cast(Any, 1.7))), "size"),
+        (CreateNodeResponse(provider_id="p-1", size=NodeSize(gpu_name="T\n1000")), "size"),
+        (CreateNodeResponse(provider_id="p-1", location="x" * 121), "location"),
+        (CreateNodeResponse(provider_id="p-1", location_id="west\u00a0europe"), "location_id"),
+        (CreateNodeResponse(provider_id="p-1", pricing=cast(Any, "reserved")), "pricing"),
     ],
 )
-def test_a_create_answer_that_breaks_a_bound_is_refused(created: CreateNodeResponse) -> None:
+def test_a_create_answer_that_breaks_a_bound_is_served_without_that_part(
+    created: CreateNodeResponse, left_out: str
+) -> None:
+    assert len(node_facts_problems(created)) == 1
     plugin = _Provider()
+    created.agent_url, created.identity = "http://x:8800", "node-identity"
+    whole = CreateNodeResponse(
+        provider_id="p-1",
+        agent_url="http://x:8800",
+        identity="node-identity",
+        pricing="spot",
+        hourly_rate=0.5,
+        location="West Europe",
+        location_id="westeurope",
+        size=NodeSize(vcpus=4),
+        rows=[DetailRow(label="Image", value="ubuntu")],
+    )
+    for name in ("pricing", "hourly_rate", "location", "location_id", "size", "rows"):
+        if name != left_out:
+            setattr(created, name, getattr(whole, name))
+    if left_out != "hourly_rate":
+        created.currency = "USD"
     plugin.created = created
-    with PluginHarness(plugin, plugin_id="facts") as h:
-        r = h.post("/infra/nodes", json_body=_create())
-    assert r.status_code == 502 and r.json()["code"] == "provider_error", r.text
-    assert "breaks the provider contract" in r.json()["detail"] and r.json()["remedy"] == "Update the plugin."
+    logged: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logged.append(record)
+
+    handler = Keep(level=logging.ERROR)
+    logger = logging.getLogger("tlc_plugin_sdk.infrastructure.routes")
+    with PluginHarness(plugin, plugin_id="facts") as h, routes.left_out() as noted:
+        logger.addHandler(handler)
+        try:
+            r = h.post("/infra/nodes", json_body=_create())
+        finally:
+            logger.removeHandler(handler)
+    assert r.status_code == 201, "a node that was started is always answered: the host needs its id"
+    expected = whole.to_dict()
+    for key in (left_out, "currency" if left_out == "hourly_rate" else left_out):
+        expected.pop(key, None)
+    assert r.json() == expected, "the part that breaks its bounds is left out whole, and nothing else"
+    assert noted == [f"node answer: {problem}" for problem in node_facts_problems(created)]
+    assert [record.getMessage() for record in logged] == [
+        f"Plugin facts: left out of its node answer for breaking the provider contract: {noted[0][13:]}"
+    ]
 
 
-def test_a_state_answer_that_breaks_a_bound_is_refused_and_a_delete_answer_is_not_read_for_facts() -> None:
+def test_a_state_answer_that_breaks_a_bound_still_says_the_state() -> None:
     plugin = _Provider()
-    plugin.state = NodeStateResponse(state="running", rows=[DetailRow(label="", value="v")])
     with PluginHarness(plugin, plugin_id="facts") as h:
-        assert h.get("/infra/nodes/p-1").status_code == 502
-        assert h.get("/infra/nodes/p-1?diagnostics=true").status_code == 502
-        assert h.call("DELETE", "/infra/nodes/p-1").json() == {"state": "terminated"}
+        plugin.state = NodeStateResponse(state="exited", restartable=False, rows=[DetailRow(label="", value="v")])
+        said = {"state": "exited", "restartable": False}
+        assert h.get("/infra/nodes/p-1").json() == said, "no rows key: the host keeps the rows it has"
+        assert h.get("/infra/nodes/p-1?diagnostics=true").json() == said
+        plugin.state = NodeStateResponse(state="gone", location="x" * 121, location_id="eu-2")
+        assert h.get("/infra/nodes/p-1").json() == {"state": "gone", "location_id": "eu-2"}
         plugin.state = NodeStateResponse(state="running", rows=[DetailRow(label="Address", value="10.0.0.4")])
         assert h.get("/infra/nodes/p-1").json()["rows"] == [{"label": "Address", "value": "10.0.0.4"}]
+        assert h.call("DELETE", "/infra/nodes/p-1").json() == {"state": "terminated"}
+
+
+def test_a_size_count_that_is_not_a_whole_number_reads_as_unknown() -> None:
+    size = NodeSize.from_dict({"gpu_count": 1.7, "vcpus": 8.0, "memory_gb": 1.5})
+    assert (size.gpu_count, size.vcpus, size.memory_gb) == (None, 8, 1.5)
+    assert NodeSize.from_dict({"gpu_count": True, "vcpus": "4"}) == NodeSize()
+    assert CreateNodeResponse.from_dict({"provider_id": "p", "pricing": "Reserved"}).pricing == ""
+    assert NodeStateResponse.from_dict({"state": "running", "pricing": "SPOT"}).pricing == "spot"
+
+
+def test_conformance_fails_a_provider_whose_answer_had_a_part_left_out() -> None:
+    name = "facts: no node answer or catalog had a part left out for breaking its bounds"
+    options = {"subnet": "subnet-00ff"}
+    plugin = _Provider()
+    report = check_provider(plugin, plugin_id="facts", create_nodes=True, node_options=options, skip=["routes"])
+    assert name in {c.name for c in report.checks} - {c.name for c in report.failures()}
+    plugin = _Provider()
+    plugin.created = CreateNodeResponse(
+        provider_id="p-1", agent_url="http://x:8800", rows=[DetailRow(label="Image", value="x" * 121)]
+    )
+    report = check_provider(plugin, plugin_id="facts", create_nodes=True, node_options=options, skip=["routes"])
+    failed = next(c for c in report.failures() if c.name == name)
+    assert "rows[0]: the value is over 120 characters" in failed.detail
+    plugin = _Provider()
+    plugin.offers = Catalog(offers=[Offer(id="o", cells={"a": "x"})])
+    assert name in {c.name for c in check_provider(plugin, plugin_id="facts", skip=["routes"]).failures()}
 
 
 # ── Per-create options ───────────────────────────────────────────────────────
@@ -191,6 +270,7 @@ def test_options_are_checked_against_the_declaration() -> None:
     assert node_option_problems(_OPTIONS, {"subnet": "subnet-00ff"}) == []
     assert node_option_problems(_OPTIONS, {"subnet": "subnet-00ff", "image": "b"}) == []
     assert node_option_problems(_OPTIONS, {"subnet": "subnet-00ff", "image": ""}) == [], "an empty value is unset"
+    assert node_option_problems(_OPTIONS, {"subnet": "subnet-00ff", "note": "Blåbær 1"}) == []
     assert node_option_problems([], None) == [] and node_option_problems([], {}) == []
     for options in (
         None,
@@ -204,6 +284,8 @@ def test_options_are_checked_against_the_declaration() -> None:
         {"subnet": "subnet-00ff-and-more"},
         {"subnet": "subnet-00ff", "image": "c"},
         {"subnet": "subnet-00ff", 3: "x"},
+        {"subnet": "subnet-00ff", "note": "two\nlines"},
+        {"subnet": "subnet-00ff", "note": "right\u202eleft"},
     ):
         assert len(node_option_problems(_OPTIONS, options)) == 1, options
 
@@ -219,8 +301,11 @@ def test_a_create_and_a_check_reach_the_provider_only_with_declared_options() ->
             assert h.post(path, json_body=body(options="subnet-00ff")).status_code == 400
         assert plugin.requests == [], "a refused request never reaches the provider"
         assert h.post("/infra/nodes", json_body=_create()).status_code == 201
-        check = {"kind": "cpu", "storage_id": "vol-1", "options": {"subnet": "subnet-00ff", "image": "b"}}
+        check = {"kind": "CPU", "storage_id": "vol-1", "options": {"subnet": "subnet-00ff", "image": "b"}}
         assert h.post("/infra/nodes/check", json_body=check).status_code == 200
+        for unknown in ({"kind": "tpu"}, {"pricing": "reserved"}):
+            r = h.post("/infra/nodes/check", json_body={**check, **unknown})
+            assert r.status_code == 400 and r.json()["code"] == "invalid_request", "as a create refuses it"
     created, checked = plugin.requests
     assert created.options == {"subnet": "subnet-00ff"}
     assert isinstance(checked, NodeCheckRequest)
@@ -250,6 +335,11 @@ def test_the_declaration_refuses_options_and_intents_the_contract_does_not_defin
     assert len(problems(NodeCapabilities(options=[FormField(key="image", label="Image", kind="select")]))) == 1
     assert len(problems(NodeCapabilities(options=[FormField(key="a", label="A", pattern="(")]))) == 1
     assert len(problems(NodeCapabilities(options=[_OPTIONS[0], _OPTIONS[0]]))) == 1
+    for default in ("net-1", "subnet-00ff-and-more", "subnet-00f\n"):
+        option = FormField(key="subnet", label="Subnet", pattern=r"subnet-[0-9a-f]{4}", max_length=16, default=default)
+        assert len(problems(NodeCapabilities(options=[option]))) == 1, default
+    stale = FormField(key="image", label="Image", kind="select", choices=[Choice(id="a")], default="b")
+    assert len(problems(NodeCapabilities(options=[stale]))) == 1, "a default that is not one of the choices"
     twice = CreatePage(intents=["like_node", "like_node"])
     assert len(problems(NodeCapabilities(create_page=twice))) == 1
     assert len(problems(NodeCapabilities(create_page=CreatePage.from_dict({"intents": ["like_node"]})))) == 0
@@ -320,8 +410,7 @@ def test_conformance_creates_a_node_with_the_declared_defaults_or_the_options_gi
         plugin, plugin_id="facts", create_nodes=True, node_options={"subnet": "subnet-00ff"}, skip=["routes"]
     )
     names = {c.name for c in report.checks if c.name.startswith("lifecycle")} - {c.name for c in report.failures()}
-    assert "lifecycle: the create answer keeps the bounds of its facts and rows" in names
-    assert "lifecycle: POST /infra/nodes with an option the provider does not declare answers 400" in names
+    assert "lifecycle: the create answer round-trips through CreateNodeResponse" in names
     created = next(r for r in plugin.requests if isinstance(r, CreateNodeRequest))
     assert created.options == {"subnet": "subnet-00ff"}
 
@@ -344,7 +433,7 @@ def test_a_catalog_declares_its_own_columns_and_each_offer_fills_them() -> None:
 @pytest.mark.parametrize(
     "catalog",
     [
-        Catalog(columns=[CatalogColumn(key=f"c{i}", label="C") for i in range(MAX_DETAIL_ROWS + 1)]),
+        Catalog(columns=[CatalogColumn(key=f"c{i}", label="C") for i in range(MAX_CATALOG_COLUMNS + 1)]),
         Catalog(columns=[CatalogColumn(key="Family", label="Family")]),
         Catalog(columns=[CatalogColumn(key="a", label="A"), CatalogColumn(key="a", label="A")]),
         Catalog(columns=[CatalogColumn(key="a", label="L" * (MAX_ROW_LABEL + 1))]),
@@ -358,13 +447,36 @@ def test_a_catalog_declares_its_own_columns_and_each_offer_fills_them() -> None:
         Catalog(offers=[Offer(id="o", hourly_spot=1.0, currency="")]),
     ],
 )
-def test_a_catalog_that_breaks_a_bound_is_refused(catalog: Catalog) -> None:
+def test_a_catalog_that_breaks_a_bound_is_served_without_that_part(catalog: Catalog) -> None:
     assert len(catalog_problems(catalog)) == 1
     plugin = _Provider()
     plugin.offers = catalog
     with PluginHarness(plugin, plugin_id="facts") as h:
         r = h.post("/infra/catalog", json_body={"purpose": "gpu_node"})
-    assert r.status_code == 502 and "breaks the provider contract" in r.json()["detail"], r.text
+    assert r.status_code == 200, r.text
+    served = Catalog.from_dict(r.json())
+    assert catalog_problems(served) == [] and [o.id for o in served.offers] == [o.id for o in catalog.offers]
+
+
+def test_a_catalog_keeps_what_is_sound_beside_what_is_left_out() -> None:
+    plugin = _Provider()
+    plugin.offers = Catalog(
+        columns=[CatalogColumn(key="family", label="Family")],
+        offers=[
+            Offer(id="a", hourly=1.0, cells={"family": "NC"}),
+            Offer(id="b", hourly=2.0, hourly_spot=1.0, currency="$", cells={"family": "ND"}),
+        ],
+    )
+    with PluginHarness(plugin, plugin_id="facts") as h:
+        served = Catalog.from_dict(h.post("/infra/catalog", json_body={"purpose": "gpu_node"}).json())
+    assert served.columns == plugin.offers.columns and served.offers[0] == plugin.offers.offers[0]
+    assert (served.offers[1].hourly, served.offers[1].hourly_spot) == (None, None), "no price in no currency"
+    assert served.offers[1].cells == {"family": "ND"}
+    plugin.offers.offers[0].cells["undeclared"] = "x"
+    with PluginHarness(plugin, plugin_id="facts") as h:
+        served = Catalog.from_dict(h.post("/infra/catalog", json_body={"purpose": "gpu_node"}).json())
+    assert served.columns == [] and [o.cells for o in served.offers] == [{}, {}]
+    assert served.offers[0].hourly == 1.0, "the typed fields of every offer stay"
 
 
 def test_an_unpriced_offer_needs_no_currency() -> None:

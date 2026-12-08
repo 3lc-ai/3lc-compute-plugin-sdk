@@ -91,9 +91,9 @@ class NodeProvider(ABC):
         ``request.options`` holds the values chosen for the options the capabilities declare, already
         checked against them. The answer says what is known about the node: its typed facts
         (``pricing``, ``hourly_rate`` and ``currency``, ``location`` and ``location_id``, ``size``)
-        and the provider's own words as ``rows``. An answer whose rows or facts break their bounds
-        (:func:`~tlc_plugin_sdk.infrastructure.types.node_facts_problems`) is refused with a 502,
-        never cut.
+        and the provider's own words as ``rows``. A fact or a row list that breaks its bounds
+        (:func:`~tlc_plugin_sdk.infrastructure.types.node_facts_problems`) is left out of the
+        answer whole and logged, never cut; the create itself still answers.
 
         Args:
             request: The node asked for.
@@ -349,7 +349,8 @@ class CatalogFacet(ABC):
 
         Returns:
             At most 500 offers; a failed lookup is an empty list with ``error`` set, never an exception.
-            A provider's own columns are declared in ``columns`` and filled per offer in ``cells``.
+            A provider's own columns are declared in ``columns`` and filled per offer in ``cells``;
+            columns or cells that break their bounds are left out and logged.
         """
 
     def locations(self, *, node_type: str = "") -> Locations:

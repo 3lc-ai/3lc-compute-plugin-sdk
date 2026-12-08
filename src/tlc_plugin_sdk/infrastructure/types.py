@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Literal, Self, cast
 
 from tlc_plugin_sdk.connections import ConnectionKind, ConnectionPermissions, StorageAccessMode, StorageRule
@@ -53,6 +53,7 @@ __all__ = [
     "CURRENCY_PATTERN",
     "DEPLOYMENT_NODES_OPTION",
     "FIELD_KEY_PATTERN",
+    "MAX_CATALOG_COLUMNS",
     "MAX_DETAIL_ROWS",
     "MAX_ROW_LABEL",
     "MAX_ROW_VALUE",
@@ -163,6 +164,8 @@ __all__ = [
     "is_node_state",
     "node_facts_problems",
     "node_option_problems",
+    "without_bad_catalog_parts",
+    "without_bad_node_facts",
 ]
 
 #: The generation of this contract. A host registers an infrastructure plugin only when its
@@ -216,10 +219,13 @@ CheckLevel = Literal["ok", "warning", "blocked"]
 CHECK_LEVELS: tuple[CheckLevel, ...] = ("ok", "warning", "blocked")
 #: What a currency matches: an ISO 4217 code in upper case.
 CURRENCY_PATTERN = r"^[A-Z]{3}$"
-#: The bounds of a node's detail rows, and of a catalog's extra columns and their text cells.
+#: The bounds of a node's detail rows. A label's bound is also a catalog column label's, and a
+#: value's bound that of every other text a node answer or a catalog cell carries.
 MAX_DETAIL_ROWS = 12
 MAX_ROW_LABEL = 40
 MAX_ROW_VALUE = 120
+#: How many columns of its own a catalog may declare.
+MAX_CATALOG_COLUMNS = 6
 #: What a provider's create page can be opened for besides a plain new node: a copy of an existing
 #: node (``like_node``), and a node for a plugin that is waiting to run on it (``for_plugin``).
 NodeCreateIntent = Literal["like_node", "for_plugin"]
@@ -1186,8 +1192,8 @@ class DetailRow(Wire):
 
     Rows are shown as plain text and nothing above the plugin reads them. A node has at most
     :data:`MAX_DETAIL_ROWS`; a label is 1 to :data:`MAX_ROW_LABEL` characters and a value at most
-    :data:`MAX_ROW_VALUE`, all printable, on one line. An answer over a bound is refused, never cut
-    (:func:`detail_row_problems`).
+    :data:`MAX_ROW_VALUE`, all printable, on one line. Rows over a bound are left out of the answer as
+    a list, never cut (:func:`detail_row_problems`).
 
     Attributes:
         label: What the row is.
@@ -1219,6 +1225,14 @@ class NodeSize(Wire):
     memory_gb: float | None = None
 
     @classmethod
+    def from_dict(cls, data: Any) -> Self:
+        """Read a size; a count that is not a whole number reads as unknown."""
+        size = super().from_dict(data)
+        size.gpu_count = _whole(_mapping(data).get("gpu_count"))
+        size.vcpus = _whole(_mapping(data).get("vcpus"))
+        return size
+
+    @classmethod
     def from_offer(cls, offer: Offer) -> NodeSize:
         """The size of a node created from ``offer``.
 
@@ -1237,8 +1251,25 @@ class NodeSize(Wire):
         )
 
 
+def _whole(value: Any) -> int | None:
+    """A count: an integer, or a number without a fraction; anything else is unknown."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, float) and value.is_integer() else None
+
+
 def _currency(value: Any) -> str:
     return _stripped(value) or "USD"
+
+
+def _answer_pricing(value: Any) -> Literal["", "on_demand", "spot"]:
+    """An answer's pricing; anything the contract does not define reads as unknown."""
+    text = _stripped(value).lower()
+    if text == "on_demand":
+        return "on_demand"
+    return "spot" if text == "spot" else ""
 
 
 def _size(value: Any) -> NodeSize | None:
@@ -1258,24 +1289,30 @@ class CreateNodeResponse:
         agent_url: The one address the host needs: it talks to the node agent there and reaches
             the node's workers through the agent's proxy.
         token: The agent token in force, when the provider changed it.
-        pricing: How the node is paid for.
+        pricing: How the node is paid for: ``on_demand``, ``spot``, or ``""`` when the provider
+            does not say.
         detail: A sentence about the create.
         hourly_rate: The provider's price per hour for the node's compute, in ``currency``, or
             ``None`` when it has none. Never an estimate; what is billed on top is a row.
         currency: The ISO 4217 code of ``hourly_rate`` (:data:`CURRENCY_PATTERN`), written with it.
-        location: Where the node lives, in the provider's words.
+        location: Where the node lives, in the provider's words: one printable line of at most
+            :data:`MAX_ROW_VALUE` characters.
         location_id: The ``Location.id`` the node went to: the one the request named, or the
-            default the provider chose; ``""`` for a provider without locations.
+            default the provider chose; ``""`` for a provider without locations. Bounded as
+            ``location``.
         identity: The node identity attached, for display.
         storage_access: How the node reaches the request's storage roots.
         size: What the node is made of, or ``None`` when the provider cannot say.
         rows: The provider's own words about the node, shown as labelled rows.
+
+    A fact or a row list that breaks its bounds (:func:`node_facts_problems`) is left out of the
+    answer whole and logged: the node is created either way.
     """
 
     provider_id: str
     agent_url: str = ""
     token: str = field(default="", repr=False)
-    pricing: str = ""
+    pricing: Literal["", "on_demand", "spot"] = ""
     detail: str = ""
     hourly_rate: float | None = None
     location: str = ""
@@ -1294,7 +1331,7 @@ class CreateNodeResponse:
             provider_id=_str(d.get("provider_id")),
             agent_url=_str(d.get("agent_url")),
             token=_str(d.get("token")),
-            pricing=_str(d.get("pricing")),
+            pricing=_answer_pricing(d.get("pricing")),
             detail=_str(d.get("detail")),
             hourly_rate=_opt_float(d.get("hourly_rate")),
             location=_str(d.get("location")),
@@ -1385,7 +1422,7 @@ class NodeStateResponse:
     bootstrap_failed: bool | None = None
     bootstrap_stage: str = ""
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
-    pricing: str = ""
+    pricing: Literal["", "on_demand", "spot"] = ""
     hourly_rate: float | None = None
     currency: str = "USD"
     location: str = ""
@@ -1405,7 +1442,7 @@ class NodeStateResponse:
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
             bootstrap_stage=_str(data.get("bootstrap_stage")),
             diagnostics=_dict_list(data.get("diagnostics")),
-            pricing=_str(data.get("pricing")),
+            pricing=_answer_pricing(data.get("pricing")),
             hourly_rate=_opt_float(data.get("hourly_rate")),
             currency=_currency(data.get("currency")),
             location=_str(data.get("location")),
@@ -1480,34 +1517,96 @@ def detail_row_problems(rows: list[DetailRow]) -> list[str]:
 
 
 def _amount_problem(name: str, value: float | None) -> list[str]:
-    if value is None or (math.isfinite(value) and value >= 0):
+    if value is None:
         return []
-    return [f"{name} is not a finite number of zero or more"]
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return [] if number and math.isfinite(value) and value >= 0 else [f"{name} is not a finite number of zero or more"]
+
+
+def _count_problem(name: str, value: int | None) -> list[str]:
+    if value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 0):
+        return []
+    return [f"{name} is not a whole number of zero or more"]
+
+
+def _text_problem(name: str, value: str) -> list[str]:
+    if len(value) > MAX_ROW_VALUE:
+        return [f"{name} is over {MAX_ROW_VALUE} characters"]
+    return [] if _printable(value) else [f"{name} is not plain text on one line"]
+
+
+def _node_fact_problems(answer: CreateNodeResponse | NodeStateResponse) -> dict[str, list[str]]:
+    """The problems of a node answer by the field they are in; a field without one is left out."""
+    rate = _amount_problem("hourly_rate", answer.hourly_rate)
+    if answer.hourly_rate is not None and not re.fullmatch(CURRENCY_PATTERN, answer.currency):
+        rate.append(f"currency {answer.currency[:8]!r} does not match {CURRENCY_PATTERN}")
+    size = answer.size
+    parts = {
+        "pricing": [] if answer.pricing in ("", "on_demand", "spot") else ["pricing is not on_demand or spot"],
+        "hourly_rate": rate,
+        "location": _text_problem("location", answer.location),
+        "location_id": _text_problem("location_id", answer.location_id),
+        "size": []
+        if size is None
+        else [
+            *_text_problem("size.gpu_name", size.gpu_name),
+            *_count_problem("size.gpu_count", size.gpu_count),
+            *_amount_problem("size.gpu_memory_gb", size.gpu_memory_gb),
+            *_count_problem("size.vcpus", size.vcpus),
+            *_amount_problem("size.memory_gb", size.memory_gb),
+        ],
+        "rows": detail_row_problems(answer.rows or []),
+    }
+    return {name: problems for name, problems in parts.items() if problems}
 
 
 def node_facts_problems(answer: CreateNodeResponse | NodeStateResponse) -> list[str]:
     """What is wrong with the facts and rows of a node answer, one sentence each; ``[]`` when valid.
 
-    The SDK refuses a create or state answer with a problem instead of sending it.
-
     Args:
         answer: What ``create_node``, ``node_state`` or ``node_diagnostics`` returned.
 
     Returns:
-        The problems: an ``hourly_rate`` or a size number that is negative or not finite, an
-        ``hourly_rate`` whose ``currency`` does not match :data:`CURRENCY_PATTERN`, or rows that
-        break their bounds (:func:`detail_row_problems`).
+        The problems: a ``pricing`` that is not ``on_demand`` or ``spot``; an ``hourly_rate`` or a
+        size amount that is negative or not finite; a size count that is not a whole number of
+        zero or more; an ``hourly_rate`` whose ``currency`` does not match
+        :data:`CURRENCY_PATTERN`; a ``location``, ``location_id`` or ``size.gpu_name`` over
+        :data:`MAX_ROW_VALUE` characters or not printable on one line; rows that break their
+        bounds (:func:`detail_row_problems`).
     """
-    problems = _amount_problem("hourly_rate", answer.hourly_rate)
-    if answer.hourly_rate is not None and not re.fullmatch(CURRENCY_PATTERN, answer.currency):
-        problems.append(f"currency {answer.currency[:8]!r} does not match {CURRENCY_PATTERN}")
-    size = answer.size
-    if size is not None:
-        problems += _amount_problem("size.gpu_count", size.gpu_count)
-        problems += _amount_problem("size.gpu_memory_gb", size.gpu_memory_gb)
-        problems += _amount_problem("size.vcpus", size.vcpus)
-        problems += _amount_problem("size.memory_gb", size.memory_gb)
-    return problems + detail_row_problems(answer.rows or [])
+    return [problem for problems in _node_fact_problems(answer).values() for problem in problems]
+
+
+def without_bad_node_facts(
+    answer: CreateNodeResponse | NodeStateResponse,
+) -> tuple[CreateNodeResponse | NodeStateResponse, list[str]]:
+    """A node answer without the facts that break their bounds, and what was wrong with them.
+
+    Nothing is cut to fit: a fact with a problem reads as unknown (``size`` whole, ``hourly_rate``
+    with its ``currency``), and rows with a problem are left out as a list, which in a state
+    answer means the host keeps the rows it has. What a host needs to run the node (its id, its
+    address, its state) is never touched.
+
+    Args:
+        answer: What the provider returned.
+
+    Returns:
+        The answer to send, which is ``answer`` itself when nothing is wrong, and the problems
+        (:func:`node_facts_problems`).
+    """
+    parts = _node_fact_problems(answer)
+    if not parts:
+        return answer, []
+    unknown: dict[str, Any] = {
+        "pricing": "",
+        "hourly_rate": None,
+        "location": "",
+        "location_id": "",
+        "size": None,
+        "rows": [] if isinstance(answer, CreateNodeResponse) else None,
+    }
+    cleaned = replace(answer, **{name: unknown[name] for name in parts})
+    return cleaned, [problem for problems in parts.values() for problem in problems]
 
 
 def node_option_problems(declared: list[FormField], options: Any) -> list[str]:
@@ -1519,9 +1618,9 @@ def node_option_problems(declared: list[FormField], options: Any) -> list[str]:
 
     Returns:
         The problems: ``options`` is not an object; a key the provider does not declare; a value
-        that is not a string, is longer than its field's ``max_length``, is not one of a select's
-        choices or does not match its field's ``pattern``; a required field without a value. An
-        empty value is an option left unset.
+        that is not a string, is longer than its field's ``max_length``, is not printable on one
+        line, is not one of a select's choices or does not match its field's ``pattern``; a
+        required field without a value. An empty value is an option left unset.
     """
     if options is None:
         options = {}
@@ -1540,6 +1639,8 @@ def node_option_problems(declared: list[FormField], options: Any) -> list[str]:
             continue
         elif len(value) > declared_field.max_length:
             problems.append(f"{name} is longer than {declared_field.max_length} characters")
+        elif not _printable(value):
+            problems.append(f"{name} is not plain text on one line")
         elif declared_field.kind == "select" and value not in {choice.id for choice in declared_field.choices}:
             problems.append(f"{name} is not one of its choices")
         elif declared_field.pattern and not re.fullmatch(declared_field.pattern, value):
@@ -1677,6 +1778,9 @@ class ConnectionNodeAccess:
 class NodeCheckRequest(Wire):
     """What ``check_node`` is asked: whether a node of this shape could start now.
 
+    Like :class:`CreateNodeRequest`, it refuses a ``kind`` or ``pricing`` the contract does not
+    define, whatever its case.
+
     Attributes:
         node_type: The node type to check, or ``""`` for the provider's default.
         pricing: ``on_demand``, ``spot`` or ``""``.
@@ -1689,12 +1793,24 @@ class NodeCheckRequest(Wire):
     """
 
     node_type: str = ""
-    pricing: str = ""
+    pricing: Literal["", "on_demand", "spot"] = ""
     location: str = ""
     storage_roots: list[StorageRoot] = field(default_factory=list)
     kind: Literal["", "gpu", "cpu"] = ""
     storage_id: str = ""
     options: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Self:
+        """Read the body the host sends.
+
+        Raises:
+            InvalidRequest: ``kind`` or ``pricing`` holds a value the contract does not define.
+        """
+        d = _mapping(data)
+        kind = _stripped(d.get("kind")).lower()
+        refuse_unknown("kind", kind, ("gpu", "cpu"))
+        return super().from_dict({**d, "kind": kind, "pricing": _pricing(d.get("pricing"))})
 
 
 # ── Catalog ────────────────────────────────────────────────────────────────────
@@ -1796,8 +1912,8 @@ class Catalog(Wire):
         offers: At most 500.
         location: Where the offers were priced.
         error: Why the list is short: a failed lookup is an empty list with the reason.
-        columns: The provider's own columns, at most :data:`MAX_DETAIL_ROWS`, which the offers
-            fill in ``cells``.
+        columns: The provider's own columns, at most :data:`MAX_CATALOG_COLUMNS`, which the
+            offers fill in ``cells``.
     """
 
     offers: list[Offer] = field(default_factory=list)
@@ -1817,25 +1933,10 @@ def _cell_problem(column: CatalogColumn, value: str | float) -> str:
     return "" if _printable(value) else "is not plain text on one line"
 
 
-def catalog_problems(catalog: Catalog) -> list[str]:
-    """What is wrong with a catalog's prices and extra columns, one sentence each; ``[]`` when valid.
-
-    The SDK refuses a catalog with a problem instead of sending it.
-
-    Args:
-        catalog: What ``catalog`` returned.
-
-    Returns:
-        The problems: more than :data:`MAX_DETAIL_ROWS` columns; a column key that does not match
-        :data:`FIELD_KEY_PATTERN` or is listed twice; a label that is blank, over
-        :data:`MAX_ROW_LABEL` characters or not printable; a type that is not ``text`` or ``num``;
-        a cell under a key no column declares, or of the wrong type for its column, or a text cell
-        over :data:`MAX_ROW_VALUE` characters or not printable; a priced offer whose ``currency``
-        does not match :data:`CURRENCY_PATTERN`.
-    """
+def _column_problems(catalog: Catalog) -> list[str]:
     problems: list[str] = []
-    if len(catalog.columns) > MAX_DETAIL_ROWS:
-        problems.append(f"{len(catalog.columns)} columns is over the {MAX_DETAIL_ROWS} a catalog may have")
+    if len(catalog.columns) > MAX_CATALOG_COLUMNS:
+        problems.append(f"{len(catalog.columns)} columns is over the {MAX_CATALOG_COLUMNS} a catalog may have")
     columns: dict[str, CatalogColumn] = {}
     for column in catalog.columns:
         where = f"column {column.key[:40]!r}"
@@ -1849,16 +1950,68 @@ def catalog_problems(catalog: Catalog) -> list[str]:
         if column.type not in ("text", "num"):
             problems.append(f"{where}: the type is not text or num")
     for offer in catalog.offers:
-        where = f"offer {offer.id[:40]!r}"
-        priced = offer.hourly is not None or offer.hourly_spot is not None
-        if priced and not re.fullmatch(CURRENCY_PATTERN, offer.currency):
-            problems.append(f"{where}: currency {offer.currency[:8]!r} does not match {CURRENCY_PATTERN}")
         for key, value in offer.cells.items():
             declared = columns.get(key)
             problem = "has no column" if declared is None else _cell_problem(declared, value)
             if problem:
-                problems.append(f"{where}: cell {key[:40]!r} {problem}")
+                problems.append(f"offer {offer.id[:40]!r}: cell {key[:40]!r} {problem}")
     return problems
+
+
+def _price_problems(offer: Offer) -> list[str]:
+    priced = offer.hourly is not None or offer.hourly_spot is not None
+    if not priced or re.fullmatch(CURRENCY_PATTERN, offer.currency):
+        return []
+    return [f"offer {offer.id[:40]!r}: currency {offer.currency[:8]!r} does not match {CURRENCY_PATTERN}"]
+
+
+def catalog_problems(catalog: Catalog) -> list[str]:
+    """What is wrong with a catalog's prices and extra columns, one sentence each; ``[]`` when valid.
+
+    Args:
+        catalog: What ``catalog`` returned.
+
+    Returns:
+        The problems: more than :data:`MAX_CATALOG_COLUMNS` columns; a column key that does not
+        match :data:`FIELD_KEY_PATTERN` or is listed twice; a label that is blank, over
+        :data:`MAX_ROW_LABEL` characters or not printable; a type that is not ``text`` or ``num``;
+        a cell under a key no column declares, or of the wrong type for its column, or a text cell
+        over :data:`MAX_ROW_VALUE` characters or not printable; a priced offer whose ``currency``
+        does not match :data:`CURRENCY_PATTERN`.
+    """
+    return [*_column_problems(catalog), *(problem for offer in catalog.offers for problem in _price_problems(offer))]
+
+
+def without_bad_catalog_parts(catalog: Catalog) -> tuple[Catalog, list[str]]:
+    """A catalog without the parts that break their bounds, and what was wrong with them.
+
+    Nothing is cut to fit. A problem with a column or a cell leaves out the provider's own
+    columns altogether, with every offer's cells; an offer priced in something that is not a
+    currency loses its prices. The offers themselves stay.
+
+    Args:
+        catalog: What the provider returned.
+
+    Returns:
+        The catalog to send, which is ``catalog`` itself when nothing is wrong, and the problems
+        (:func:`catalog_problems`).
+    """
+    problems = catalog_problems(catalog)
+    if not problems:
+        return catalog, []
+    no_columns = bool(_column_problems(catalog))
+    offers = []
+    for offer in catalog.offers:
+        unpriced = bool(_price_problems(offer))
+        offers.append(
+            replace(
+                offer,
+                cells={} if no_columns else offer.cells,
+                hourly=None if unpriced else offer.hourly,
+                hourly_spot=None if unpriced else offer.hourly_spot,
+            )
+        )
+    return replace(catalog, offers=offers, columns=[] if no_columns else catalog.columns), problems
 
 
 @dataclass

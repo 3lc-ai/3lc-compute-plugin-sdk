@@ -55,6 +55,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     StorageCandidates,
     StorageLocationSchema,
     VerifyRequest,
+    node_option_problems,
 )
 
 if TYPE_CHECKING:
@@ -374,6 +375,9 @@ def _nodes_problems(nodes: NodeCapabilities) -> list[str]:
             re.compile(f.pattern)
         except re.error:
             problems.append(f"{where} has a pattern that is not a regular expression")
+        else:
+            unusable = node_option_problems([dataclasses.replace(f, required=False)], {f.key: f.default})
+            problems += [f"{where} has a default that {problem.split(' ', 1)[1]}" for problem in unusable]
     intents = nodes.create_page.intents if nodes.create_page is not None else []
     problems += [
         f"nodes.create_page: intent {str(intent)[:40]!r} is not one of {', '.join(NODE_CREATE_INTENTS)}"
@@ -562,8 +566,9 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     ``node.create``; a ``node_storage`` other than ``never`` needs a storage schema and a
     ``NodeProvider``; a storage schema allows 1 to 20 rules; the storage a ``StorageFacet``
     declares is of a kind in :data:`~tlc_plugin_sdk.infrastructure.types.STORAGE_KINDS`; a node's
-    ``options`` follow the field rules, none is a ``secret``, a select lists choices and a
-    ``pattern`` compiles; a ``create_page`` lists each of its intents once, all of
+    ``options`` follow the field rules, none is a ``secret``, a select lists choices, a
+    ``pattern`` compiles and a ``default`` is a value the field itself accepts; a ``create_page``
+    lists each of its intents once, all of
     :data:`~tlc_plugin_sdk.infrastructure.types.NODE_CREATE_INTENTS`; ``nodes``
     is set exactly when the class is a ``NodeProvider`` and ``deployments`` exactly when it is a
     ``DeploymentProvider``.

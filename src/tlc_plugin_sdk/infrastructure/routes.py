@@ -20,9 +20,12 @@ without it; the routes that read this host's own identity are refused a Connecti
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 from litestar import MediaType, Request, Response
@@ -84,9 +87,9 @@ from tlc_plugin_sdk.infrastructure.types import (
     SweepRequest,
     TransferRequest,
     VerifyRequest,
-    catalog_problems,
-    node_facts_problems,
     node_option_problems,
+    without_bad_catalog_parts,
+    without_bad_node_facts,
 )
 from tlc_plugin_sdk.shared.settings import SettingsUnreadable
 from tlc_plugin_sdk.shared.storage_transfer import TransferError
@@ -98,6 +101,7 @@ __all__ = [
     "build_infra_handlers",
     "describe_unexpected",
     "error_handlers",
+    "left_out",
     "scrub",
     "settings_handlers",
     "storage_handlers",
@@ -529,11 +533,38 @@ def _candidates_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 # ── Nodes ──────────────────────────────────────────────────────────────────────
 
 
-def _refuse_answer(what: str, problems: list[str]) -> None:
-    """Refuse an answer of the plugin's that breaks the contract, naming the first few rules it breaks."""
-    if problems:
-        msg = f"This plugin's {what} breaks the provider contract: " + "; ".join(problems[:5])
-        raise ProviderError(msg, remedy="Update the plugin.")
+_log = logging.getLogger(__name__)
+
+_left_out_recorders: ContextVar[tuple[list[str], ...]] = ContextVar("left_out", default=())
+
+
+@contextlib.contextmanager
+def left_out() -> Iterator[list[str]]:
+    """Collect what the routes leave out of a provider's answers inside the block, one sentence each.
+
+    The conformance kit reads it: a node answer or a catalog that breaks a bound is still served,
+    without the part that breaks it, so the answer alone does not show the problem.
+    """
+    problems: list[str] = []
+    token = _left_out_recorders.set((*_left_out_recorders.get(), problems))
+    try:
+        yield problems
+    finally:
+        _left_out_recorders.reset(token)
+
+
+def _note_left_out(plugin: InfrastructurePlugin, what: str, problems: list[str]) -> None:
+    """Log, as an error, the parts of an answer that were left out for breaking the contract."""
+    if not problems:
+        return
+    _log.error(
+        "Plugin %s: left out of its %s for breaking the provider contract: %s",
+        plugin.id,
+        what,
+        scrub("; ".join(problems[:5]), plugin.secret_values()),
+    )
+    for recorder in _left_out_recorders.get():
+        recorder.extend(f"{what}: {problem}" for problem in problems)
 
 
 def _check_options(plugin: InfrastructurePlugin, data: Any) -> None:
@@ -547,9 +578,15 @@ def _check_options(plugin: InfrastructurePlugin, data: Any) -> None:
         raise InvalidRequest(msg, remedy="Send the options this provider declares, each within its field's rules.")
 
 
-def _node_answer(said: CreateNodeResponse | NodeStateResponse) -> dict[str, Any]:
-    _refuse_answer("node answer", node_facts_problems(said))
-    return said.to_dict()
+def _node_answer(plugin: InfrastructurePlugin, said: CreateNodeResponse | NodeStateResponse) -> dict[str, Any]:
+    """A node answer as sent: a fact or row list that breaks its bounds is left out, never the answer.
+
+    A lifecycle call does not fail over what a node shows: the host needs the id of a node that
+    was started and the state of one that has ended, whatever its rows say.
+    """
+    cleaned, problems = without_bad_node_facts(said)
+    _note_left_out(plugin, "node answer", problems)
+    return cleaned.to_dict()
 
 
 def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
@@ -564,7 +601,7 @@ def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             raise ProviderHTTPError(400, "The create call needs both a node_id and a token", "invalid_request")
         answer(plugin, lambda: _check_options(plugin, data), secrets=[req.token])
         # The provider only receives a node request; deployment tokens use the deployment route.
-        return answer(plugin, lambda: _node_answer(provider.create_node(req)), secrets=[req.token])
+        return answer(plugin, lambda: _node_answer(plugin, provider.create_node(req)), secrets=[req.token])
 
     return [_create_node]
 
@@ -582,8 +619,8 @@ def _node_state_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_get("/infra/nodes/{provider_id:str}", sync_to_thread=True, exception_handlers=_ERRORS)
     def _node_state(provider_id: str, diagnostics: bool = False) -> dict[str, Any]:
         if diagnostics:
-            return answer(plugin, lambda: _node_answer(provider.node_diagnostics(provider_id)))
-        return answer(plugin, lambda: _node_answer(provider.node_state(provider_id)))
+            return answer(plugin, lambda: _node_answer(plugin, provider.node_diagnostics(provider_id)))
+        return answer(plugin, lambda: _node_answer(plugin, provider.node_state(provider_id)))
 
     return [_node_state]
 
@@ -636,8 +673,8 @@ def _catalog_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             if data.get("purpose") not in _CATALOG_PURPOSES:
                 msg = f"A catalog is asked for a purpose: one of {', '.join(_CATALOG_PURPOSES)}"
                 raise InvalidRequest(msg)
-            catalog = facet.catalog(CatalogRequest.from_dict(data))
-            _refuse_answer("catalog", catalog_problems(catalog))
+            catalog, problems = without_bad_catalog_parts(facet.catalog(CatalogRequest.from_dict(data)))
+            _note_left_out(plugin, "catalog", problems)
             return catalog.to_dict()
 
         return answer(plugin, run)

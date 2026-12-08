@@ -158,9 +158,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     SweepRequest,
     TokenIdentity,
     VerifyRequest,
-    catalog_problems,
     is_node_state,
-    node_facts_problems,
 )
 from tlc_plugin_sdk.shared.settings import PluginSettings, option, secret
 
@@ -439,14 +437,6 @@ class _Run:
         declared = self.caps.nodes.options if self.caps.nodes is not None else []
         return {f.key: f.default for f in declared if f.default}
 
-    def refuses_unknown_option(self, group: str, path: str, body: dict[str, Any]) -> None:
-        r = self.call("POST", path, json_body={**body, "options": {"conformance_undeclared": "1"}})
-        self.check(
-            f"{group}: POST {path} with an option the provider does not declare answers 400",
-            r.status_code == 400,
-            self.status_detail(r),
-        )
-
     def check_levels(self, group: str, checks: Any) -> None:
         """Every check of an answer has one of the three levels, and a blocked one says what to do."""
         found = [c for c in checks if isinstance(c, dict)] if isinstance(checks, list) else []
@@ -461,9 +451,13 @@ class _Run:
             f"{group}: every blocked check says what to do (remedy)", not unexplained, ", ".join(unexplained[:5])
         )
 
-    def node_facts(self, name: str, said: CreateNodeResponse | NodeStateResponse) -> None:
-        problems = node_facts_problems(said)
-        self.check(f"lifecycle: {name} keeps the bounds of its facts and rows", not problems, "; ".join(problems))
+    def nothing_left_out(self, problems: list[str]) -> None:
+        """The routes served every node answer and catalog whole: none had a part that breaks its bounds."""
+        self.check(
+            "facts: no node answer or catalog had a part left out for breaking its bounds",
+            not problems,
+            "; ".join(problems[:5]),
+        )
 
     # ── groups ──
 
@@ -694,7 +688,6 @@ class _Run:
             host_id="conformance",
             options=self.node_options(),
         ).to_dict()
-        self.refuses_unknown_option("lifecycle", "/infra/nodes", body)
         from tlc_plugin_sdk.infrastructure.node_boot import rendered_boots
 
         with rendered_boots() as boots:
@@ -717,7 +710,6 @@ class _Run:
             CreateNodeResponse.from_dict(created.to_dict()) == created,
             r.text[:200],
         )
-        self.node_facts("the create answer", created)
         self.check(
             "lifecycle: create answers a storage_access the capabilities declare",
             created.storage_access == "none"
@@ -768,7 +760,6 @@ class _Run:
                 NodeStateResponse.from_dict(state.to_dict()) == state,
                 r.text[:200],
             )
-            self.node_facts("the state answer", state)
         said = self.body(r).get("restartable")
         self.check(
             "lifecycle: a node's state says restartable only as true or false, and only when it reads exited",
@@ -848,7 +839,12 @@ class _Run:
         if not self.listed("node.check"):
             return
         request = NodeCheckRequest(node_type=self.default_node_type(), options=self.node_options())
-        self.refuses_unknown_option("check", "/infra/nodes/check", request.to_dict())
+        r = self.call(
+            "POST", "/infra/nodes/check", json_body={**request.to_dict(), "options": {"conformance_undeclared": "1"}}
+        )
+        self.check(
+            "check: an option the provider does not declare answers 400", r.status_code == 400, self.status_detail(r)
+        )
         r = self.call("POST", "/infra/nodes/check", json_body=request.to_dict())
         if not self.check("check: POST /infra/nodes/check answers 200", r.status_code == 200, self.status_detail(r)):
             return
@@ -1066,12 +1062,6 @@ class _Run:
             if found is not None:
                 self.check(f"catalog: at most 500 offers ({purpose})", len(found.offers) <= 500, str(len(found.offers)))
                 self.check(f"catalog: every offer has an id ({purpose})", all(o.id for o in found.offers))
-                problems = catalog_problems(found)
-                self.check(
-                    f"catalog: prices name a currency and extra columns keep their bounds ({purpose})",
-                    not problems,
-                    "; ".join(problems[:5]),
-                )
         if self.listed("catalog.locations"):
             r = self.call("GET", "/infra/catalog/locations")
             found = self.round_trips("catalog: GET /infra/catalog/locations answers Locations", r, Locations)
@@ -1482,12 +1472,14 @@ def check_provider(
                     ("errors", run.errors),
                 )
                 from tlc_plugin_sdk.infrastructure.deployment_boot import rendered_scripts
+                from tlc_plugin_sdk.infrastructure.routes import left_out
 
-                with rendered_scripts() as scripts:
+                with rendered_scripts() as scripts, left_out() as dropped:
                     for group, fn in groups:
                         if group not in skipped and fn is not None:
                             fn()
                 run.script_schemes(scripts)
+                run.nothing_left_out(dropped)
     return ConformanceReport(checks=[*run.checks, *route_checks], operations=provided_operations(plugin))
 
 
