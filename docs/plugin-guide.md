@@ -1834,8 +1834,12 @@ so one that fails after making its run or table still opens it. Report failures 
 `ctx.fail("message")` for a clean, user-facing message — it lands on the card's `error`, without a
 `TypeError:`-style prefix).
 
-**Say what the job did.** When it has done its work, report a summary, and the card shows it once the
-job has ended, in place of its progress bar: the message, then each detail as `name: value`.
+**Say what the job did.** When it has done its work, report a summary. Once the job has ended, its card
+shows the message in place of its progress bar, and Details opens the rest: each detail as
+`name: value`, the timing and the metrics. So the message is the one line that says what happened.
+Details known before the work is done, such as the settings it runs with, can be reported at once
+(`ctx.output("summary", {"details": {...}})`): while the job runs, Details after its progress label
+opens them, and the message waits for the end.
 
 ```python
 ctx.output("summary", {

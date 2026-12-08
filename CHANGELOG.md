@@ -137,7 +137,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 - **A job says what it did.** `ctx.output(name, value)` reports a small, named JSON result (at most
   64 KiB) that the host keeps on the job record as `outputs`. `ctx.output("summary", {"message": …,
   "details": {…}})` is what the job's card shows once it has ended, on the page's job list and in the
-  Queue. A worker keeps each output's last value for a host that reconnects, as it does metrics.
+  Queue: the message, with Details opening the details, the timing and the metrics. Details reported
+  while the job runs open from Details after its progress label. A worker keeps each output's last value
+  for a host that reconnects, as it does metrics.
   Needs a Compute Service 1.3 or later, which keeps the outputs.
 - **A table field says when its table is gone.** The Hub's `<tlc-table-field>` (Hub 1.3) checks its
   table when a script sets its value (a kept page's form coming back, a table from the address) and
