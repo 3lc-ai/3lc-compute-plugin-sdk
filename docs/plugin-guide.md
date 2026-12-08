@@ -886,9 +886,16 @@ const places = TlcNodePickers.locations(document.getElementById('location'), {
 - **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
   Connection's default (the answer's `default`) selected and the places the size is not offered
   disabled. A provider that answers no default gets a first entry that leaves the choice to it.
-- Both wait while `connectionId` is `null`, say that they are loading, and show a failed lookup
-  with Retry. Each lookup takes out a grant for the Connection, so answers are kept per
-  Connection for the page's life; `reload()` asks again.
+- A size that cannot start now (`available` false) is listed with your reason and cannot be
+  chosen.
+- Both wait, and look nothing up, while `connectionId` is `null` or `''`, say that they are
+  loading, and show a failed lookup with Retry. Each lookup takes out a grant for the Connection,
+  so answers are kept per Connection for the page's life. Stock and quota words age with them:
+  give the page a refresh control that calls `reload()` on both pickers, which forgets everything
+  kept for the Connection and asks again.
+- `API.nodes.catalog`, `API.nodes.locations` and `API.nodes.check` are requests to the compute's
+  node routes, sent through `http.request` under its rules and timeouts, not bridge calls of
+  their own; the Hub allows them to an infrastructure plugin's page and names the plugin itself.
 - **Check and start** are the page's own: `API.nodes.check(request)` answers your `check_node`
   list, and `API.intent.get()` / `API.intent.done(node)` read what the Hub opened the page for and
   hand the started node back. Feature-detect each call (`API.has('nodes.check')`).

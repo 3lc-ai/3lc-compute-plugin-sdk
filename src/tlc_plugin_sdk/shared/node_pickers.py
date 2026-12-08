@@ -19,6 +19,7 @@ available::
     var sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
       connectionId: connectionId,
       kinds: ['gpu', 'cpu'],                 // more than one shows the GPU / CPU switch
+      kind: 'gpu',                           // the kind to start with; the first of `kinds` when left out
       pricing: 'on_demand',                  // or 'spot': which of a size's two prices the table shows
       value: 'Standard_NC4as_T4_v3',         // a size to start with (a node being copied)
       onSelect: function(offer) { places.setNodeType(offer ? offer.id : ''); },
@@ -31,38 +32,44 @@ available::
 
 **The size picker** lists the catalog's offers in a table: name, GPU model, count and memory (for
 GPU sizes), vCPUs, RAM, the provider's own declared columns, the price per hour and whether the
-size can start now. A click on a row, or its radio button, chooses it. Every column sorts except a
+size can start now. A click on a row, or its radio button, chooses it; a size that cannot start
+now (``available`` false) is listed with the provider's reason and cannot be chosen, and a
+``value`` that names one stays unchosen. Every column sorts except a
 provider's ``text`` column, which the search box reads instead; a ``num`` column sorts as a
 number. Above the table are the search box and the filters: least GPUs, GPU memory, vCPUs and
 RAM, a highest price and "Available only", each shown when the offers carry that fact. A size
-whose fact is unknown does not pass a filter on it.
+whose fact is unknown does not pass a filter on it; the chosen size stays listed whatever the
+filters say.
 
 Prices print in the size's own currency and are never converted: an unknown price is "—", a
 catalog in several currencies sorts each currency apart, and the price filter is offered only
 when every price is in one currency. A price is quoted for one location, so ``setLocation(id)``
-fetches the catalog again; the choice is kept when the size is still offered. A lookup that
-fails takes the list away, and Retry chooses the same size again when it is back.
+fetches the catalog again; the choice is kept when the size is still offered. While a new answer
+is on its way the list can be read but not used; another Connection, or a lookup that fails, takes
+the list away, and Retry chooses the same size again when it is back.
 
 ``onSelect(offer)`` is called with the chosen size (an ``Offer`` as the catalog answers it)
 when the person chooses one, again when a new catalog reprices it, and with ``null`` when the
 chosen size is no longer listed. The handle: ``getSelected()``, ``setConnection(id)``,
-``setLocation(id)``, ``setKind(kind)``, ``setPricing(pricing)``, ``reload()`` (ask the provider
-again) and ``destroy()``.
+``setLocation(id)``, ``setKind(kind)``, ``setPricing(pricing)``, ``reload()`` and ``destroy()``.
 
 **The location picker** is a labelled list of the places the provider answers for the chosen size
 (``setNodeType(id)``; every place before a size is chosen). A place where the size is not offered
 cannot be chosen. The Connection's default location starts selected, and stays the fallback when
-a new size is not offered where the person had chosen. A provider that places each node itself
+a new size is not offered where the person had chosen, which the picker then says. A failed
+lookup, or another Connection, empties the list and reports ``''``. A provider that places each node itself
 (no default) gets a first entry that leaves the choice to it. ``onChange(id, location)`` is
 called whenever the chosen place changes, the first answer included. The handle: ``getValue()``,
 ``setValue(id)`` (false for a place that cannot be chosen), ``setConnection(id)``,
 ``setNodeType(id)``, ``reload()`` and ``destroy()``.
 
-Both pickers wait while ``connectionId`` is ``null`` (no Connection chosen yet), say that they
-are loading, and show a failed lookup with a Retry button. Each lookup takes out a grant for the
-Connection, so answers are kept per Connection for the page's life
-(``TlcNodePickers.lookups(connectionId)``: ``catalog(kind, location)``, ``locations(nodeType)``,
-``forget()``); a failed lookup is not kept. Everything a provider answers is written as text.
+Both pickers wait, and look nothing up, while ``connectionId`` is ``null``, ``undefined`` or
+``''`` (no Connection chosen yet); they say that they are loading, and show a failed lookup with a
+Retry button. Each lookup takes out a grant for the Connection, so answers are kept per Connection
+for the page's life and shared by the pickers on it; a failed lookup is not kept. ``reload()`` on
+either picker forgets everything kept for its Connection, the other picker's answers included, and
+asks again: stock and quota words age, so give the page a refresh control that calls it on both.
+Everything a provider answers is written as text.
 """
 
 from __future__ import annotations
@@ -74,8 +81,10 @@ NODE_PICKERS_MARKER = "tlc-node-pickers"
 MAX_EXTRA_COLUMNS = 6
 
 NODE_PICKERS_CSS = r"""
-.tnp-status { font-size: 12.5px; color: var(--text-muted, #7a8290); margin: 0 0 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.tnp-status:empty { display: none; }
+.tnp-status { font-size: 12.5px; color: var(--text-muted, #7a8290); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tnp-status.tnp-on { margin: 0 0 8px; }
+.tnp-place .tnp-status.tnp-on { margin: 4px 0 0; }
+.tnp-retry[hidden] { display: none; }
 .tnp-status.tnp-bad { color: var(--bad, #d05353); }
 .tnp-retry, .tnp-kinds label {
   font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 8px; cursor: pointer;
@@ -136,9 +145,13 @@ NODE_PICKERS_JS = (
 
   // ── What a provider answered, kept per Connection for the page's life ──
 
+  // The Connection a picker asks as, or null while there is none: nothing is looked up without one.
+  function connection(id) { return id === undefined || id === null || id === '' ? null : String(id); }
+
   var kept = {};
   function lookups(connectionId) {
-    var id = String(connectionId || '');
+    var id = connection(connectionId);
+    if (id === null) throw new Error('A lookup names the Connection it acts as.');
     if (kept[id]) return kept[id];
     var answers = {};
     // One request per question. A failed lookup, or an answer that says why it is short, is asked again next time.
@@ -176,21 +189,21 @@ NODE_PICKERS_JS = (
     return kept[id];
   }
 
-  // The line above a picker that says it is waiting, loading or failed. A failure is announced at once.
+  // The line beside a picker that says it is waiting, loading or failed: one live region that is always there,
+  // which announces a failure at once, and a Retry button beside it.
   function statusLine(retry) {
     var line = el('div', 'tnp-status');
-    line.setAttribute('role', 'status');
-    return {
-      el: line,
-      say: function(message) { line.className = 'tnp-status'; line.setAttribute('role', 'status'); line.textContent = message || ''; },
-      fail: function(message) {
-        line.className = 'tnp-status tnp-bad'; line.setAttribute('role', 'alert'); line.textContent = '';
-        line.appendChild(el('span', null, message));
-        var again = el('button', 'tnp-retry', 'Retry'); again.type = 'button';
-        again.addEventListener('click', retry);
-        line.appendChild(again);
-      },
-    };
+    var words = el('span'); words.setAttribute('role', 'status');
+    var again = el('button', 'tnp-retry', 'Retry'); again.type = 'button'; again.hidden = true;
+    again.addEventListener('click', retry);
+    line.appendChild(words); line.appendChild(again);
+    function set(message, failed) {
+      line.className = 'tnp-status' + (message ? ' tnp-on' : '') + (failed ? ' tnp-bad' : '');
+      words.setAttribute('aria-live', failed ? 'assertive' : 'polite');
+      words.textContent = message || '';
+      again.hidden = !failed;
+    }
+    return { el: line, words: words, say: function(message) { set(message, false); }, fail: function(message) { set(message, true); } };
   }
 
   // ── Sizes ──
@@ -209,7 +222,7 @@ NODE_PICKERS_JS = (
     opts = opts || {};
     var kinds = (opts.kinds && opts.kinds.length ? opts.kinds : [opts.kind || 'gpu']).map(String);
     var state = {
-      connectionId: opts.connectionId === undefined ? null : opts.connectionId,
+      connectionId: connection(opts.connectionId),
       kind: String(opts.kind || kinds[0]),
       location: String(opts.location || ''),
       pricing: opts.pricing === 'spot' ? 'spot' : 'on_demand',
@@ -261,6 +274,7 @@ NODE_PICKERS_JS = (
     }
     function canHideUnavailable() { return state.offers.some(function(o) { return o.available === false; }); }
     function passes(offer) {
+      if (state.selected && offer.id === state.selected.id) return true;   // the chosen size stays in view
       if (state.availableOnly && canHideUnavailable() && offer.available === false) return false;
       return activeFilters().every(function(f) {
         var limit = state.limits[f.key];
@@ -312,11 +326,13 @@ NODE_PICKERS_JS = (
       });
       columns.push({ key: 'price', label: 'Price', type: 'price', value: price, currency: function(o) { return text(o.currency) || 'USD'; } });
       if (state.offers.some(function(o) { return typeof o.available === 'boolean' || text(o.capacity); })) {
-        columns.push({ key: 'available', label: 'Availability', type: 'status', status: function(o) {
+        var availability = function(o) {
           if (o.available === false) return { level: 'bad', text: text(o.unavailable_reason) || 'Not available' };
           if (o.available === true) return { level: 'ok', text: text(o.capacity) || 'Available' };
           return { level: 'muted', text: text(o.capacity) || 'Not known' };
-        } });
+        };
+        // `value` is what the search box reads.
+        columns.push({ key: 'available', label: 'Availability', type: 'status', status: availability, value: function(o) { return availability(o).text; } });
       }
       return columns;
     }
@@ -342,6 +358,7 @@ NODE_PICKERS_JS = (
           search: { placeholder: 'Search sizes' }, searchText: function(o) { return o.id + ' ' + text(o.description); },
           empty: 'The provider lists no sizes here.', filter: passes,
           unavailable: function(o) { return o.available === false; },
+          disabled: function(o) { return o.available === false ? (text(o.unavailable_reason) || 'Not available') : false; },
           selectHeader: 'Use', selectTitle: 'The size of the new node',
           selectLabel: function(o) { return 'Choose ' + name(o); },
           onSelect: function(o) { select(o, true); },
@@ -350,35 +367,43 @@ NODE_PICKERS_JS = (
       filterBox.hidden = body.hidden = false;
       drawFilters();
       table.update(state.offers);
-      var again = state.wanted ? state.offers.filter(function(o) { return o.id === state.wanted; })[0] : null;
+      // A size that cannot start here is listed but not chosen.
+      var again = state.wanted ? state.offers.filter(function(o) { return o.id === state.wanted && o.available !== false; })[0] : null;
       select(again || null, true);
       if (catalog.error) status.fail(text(catalog.error)); else status.say('');
     }
 
+    // Nothing is listed and nothing is chosen: what was listed was answered for another Connection, kind or location.
+    function clear() {
+      state.offers = [];
+      if (table) table.update([]);
+      filterBox.hidden = body.hidden = true;
+      select(null, true);
+    }
+    function busy(on) {
+      if (on) container.setAttribute('aria-busy', 'true'); else container.removeAttribute('aria-busy');
+      // While a new answer is on its way, what is still listed can be read but not chosen or filtered.
+      filterBox.inert = body.inert = on;
+    }
     function load() {
       var request = ++state.request;
       if (state.connectionId === null) {
-        container.removeAttribute('aria-busy');
-        state.offers = [];
-        if (table) table.update([]);
-        select(null, true);
+        busy(false);
+        clear();
         status.say('Choose a Connection to see its sizes.');
         return;
       }
       status.say('Loading sizes…');
-      container.setAttribute('aria-busy', 'true');
+      busy(true);
       var cache = lookups(state.connectionId);
       new Promise(function(resolve) { resolve(cache.catalog(state.kind, state.location)); }).then(function(catalog) {
         if (!state.alive || request !== state.request) return;
-        container.removeAttribute('aria-busy');
+        busy(false);
         show(catalog);
       }, function(error) {
         if (!state.alive || request !== state.request) return;
-        container.removeAttribute('aria-busy');
-        // What is listed was answered for another Connection, kind or location: it is not shown beside the failure.
-        state.offers = [];
-        filterBox.hidden = body.hidden = true;
-        select(null, true);
+        busy(false);
+        clear();
         status.fail(reason(error));
       });
     }
@@ -386,9 +411,10 @@ NODE_PICKERS_JS = (
     var handle = {
       getSelected: function() { return state.selected; },
       setConnection: function(id) {
-        id = id === undefined ? null : id;
+        id = connection(id);
         if (id === state.connectionId) return;
-        state.connectionId = id; load();
+        // Another Connection's sizes are not this one's: they go before the new ones are asked for.
+        state.connectionId = id; clear(); load();
       },
       setLocation: function(id) { id = String(id || ''); if (id === state.location) return; state.location = id; load(); },
       setKind: function(kind) {
@@ -418,7 +444,7 @@ NODE_PICKERS_JS = (
     ensureCss();
     opts = opts || {};
     var state = {
-      connectionId: opts.connectionId === undefined ? null : opts.connectionId,
+      connectionId: connection(opts.connectionId),
       nodeType: String(opts.nodeType || ''),
       value: String(opts.value || ''),
       told: undefined,                    // the value onChange last heard
@@ -433,7 +459,7 @@ NODE_PICKERS_JS = (
     var label = el('label', null, opts.label || 'Location'); label.htmlFor = selectId;
     var select = el('select'); select.id = selectId; select.disabled = true;
     var status = statusLine(function() { handle.reload(); });
-    select.setAttribute('aria-describedby', selectId + '-status'); status.el.id = selectId + '-status';
+    select.setAttribute('aria-describedby', selectId + '-status'); status.words.id = selectId + '-status';
     container.appendChild(label); container.appendChild(select); container.appendChild(status.el);
 
     function tell() {
@@ -461,28 +487,41 @@ NODE_PICKERS_JS = (
         select.appendChild(option);
       });
       var first = state.places.filter(function(p) { return open[p.id]; })[0];
+      function named(id) { var p = state.places.filter(function(q) { return q.id === id; })[0]; return p ? (text(p.label) || p.id) : id; }
       // The person's choice while the size is offered there, else the Connection's default, else the first place it is.
+      var before = state.value, moved = '';
       if (!open[state.value]) state.value = open[fallback] || !fallback ? fallback : (first ? first.id : '');
+      if (before && before !== state.value) {
+        moved = named(before) + (state.nodeType ? ' does not offer this size. ' : ' is not offered. ') + (state.value ? 'Moved to ' + named(state.value) + '.' : 'The provider chooses the place.');
+      }
       select.value = state.value;
       select.disabled = !select.options.length;
       state.loaded = true;
       if (answer.error) status.fail(text(answer.error));
       else if (state.places.length && !first) status.say('This size is not offered in any location.');
-      else status.say('');
+      else status.say(moved);
       tell();
     }
 
+    // No place is listed and none is chosen: what was listed was answered for another Connection or size.
+    function clear() {
+      state.places = [];
+      select.textContent = ''; select.disabled = true;
+      state.value = '';
+      if (state.told) tell();   // a page that was told of a place hears that there is none now
+    }
     function load() {
       var request = ++state.request;
       state.loaded = false;
       if (state.connectionId === null) {
         container.removeAttribute('aria-busy');
-        select.textContent = ''; select.disabled = true;
+        clear();
         status.say('Choose a Connection to see its locations.');
         return;
       }
       status.say('Loading locations…');
       container.setAttribute('aria-busy', 'true');
+      select.disabled = true;   // the places still listed can be read, not chosen, until the new answer
       var cache = lookups(state.connectionId);
       new Promise(function(resolve) { resolve(cache.locations(state.nodeType)); }).then(function(answer) {
         if (!state.alive || request !== state.request) return;
@@ -491,6 +530,7 @@ NODE_PICKERS_JS = (
       }, function(error) {
         if (!state.alive || request !== state.request) return;
         container.removeAttribute('aria-busy');
+        clear();
         status.fail(reason(error));
       });
     }
@@ -507,10 +547,10 @@ NODE_PICKERS_JS = (
         return true;
       },
       setConnection: function(id) {
-        id = id === undefined ? null : id;
+        id = connection(id);
         if (id === state.connectionId) return;
         // Another Connection has its own places and its own default.
-        state.connectionId = id; state.value = ''; load();
+        state.connectionId = id; clear(); load();
       },
       setNodeType: function(id) { id = String(id || ''); if (id === state.nodeType) return; state.nodeType = id; load(); },
       reload: function() { if (state.connectionId !== null) lookups(state.connectionId).forget(); load(); },
@@ -520,7 +560,7 @@ NODE_PICKERS_JS = (
     return handle;
   }
 
-  window.TlcNodePickers = { sizes: sizes, locations: locations, lookups: lookups };
+  window.TlcNodePickers = { sizes: sizes, locations: locations };
 })();
 """
 )

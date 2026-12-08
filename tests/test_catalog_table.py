@@ -56,7 +56,6 @@ def test_catalog_script_exports_the_documented_surface() -> None:
         "mount:",
         "update:",
         "refresh:",
-        "bar:",
         "setSelected:",
         "getSelected:",
         "setQuery:",

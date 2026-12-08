@@ -95,6 +95,9 @@ def test_a_num_column_sorts_and_a_text_column_is_searched(page: Any) -> None:
     assert disk.get_attribute("aria-sort") == "descending"
     page.fill("#sizes input[type=search]", "ncads")
     assert _shown(page) == ["NC48ads_A100_v4", "NC24ads_A10_v4"]
+    # The search reads what the Availability column says.
+    page.fill("#sizes input[type=search]", "quota")
+    assert _shown(page) == ["NC48ads_A100_v4"]
     # Prices sort cheapest first, with the unknown price last.
     page.fill("#sizes input[type=search]", "")
     page.locator("#sizes th", has_text="Price").click()
@@ -128,6 +131,12 @@ def test_filters_on_the_typed_facts(page: Any) -> None:
     assert page.locator("#sizes .tcl-count").inner_text() == "1 of 4 sizes"
     page.get_by_label("Min vCPUs").fill("500")
     assert page.locator("#sizes .tcl-empty").inner_text() == "Nothing matches the filters."
+    # The chosen size stays listed whatever the filters say.
+    page.get_by_label("Min vCPUs").fill("")
+    page.get_by_label("Choose NC24ads A10 v4").check()
+    page.wait_for_function("!document.querySelector('[aria-busy]')")
+    page.get_by_label("Min vCPUs").fill("500")
+    assert _shown(page) == ["NC24ads_A10_v4"]
 
 
 def test_the_kind_switch_asks_for_the_other_kind_and_currencies_are_never_mixed(page: Any) -> None:
@@ -203,6 +212,7 @@ def test_a_size_not_offered_where_chosen_falls_back_to_the_default_location(page
     page.wait_for_function("!document.querySelector('[aria-busy]')")
     assert page.get_by_label("Region").input_value() == "westeurope"
     assert page.get_by_label("Region").locator("option:disabled").count() == 2
+    assert page.locator("#place [role=status]").inner_text() == ""
     # The page may not choose a place the size is not offered in.
     assert page.evaluate("places.setValue('norwayeast')") is False
     # The chosen size is gone from another place's catalog: the page hears that nothing is chosen.
@@ -219,9 +229,10 @@ def test_lookups_are_kept_per_connection_and_a_failed_one_is_asked_again(page: A
     assert page.locator("#sizes .tnp-status").inner_text() == "Choose a Connection to see its sizes."
     assert page.evaluate("calls.length") == 0
     page.evaluate("sizes.setConnection('c1')")
-    alert = page.locator("#sizes [role=alert]")
+    alert = page.locator("#sizes .tnp-bad")
     alert.wait_for()
-    assert alert.locator("span").inner_text() == "The Connection may not list sizes."
+    assert alert.locator("[role=status]").inner_text() == "The Connection may not list sizes."
+    assert alert.locator("[role=status]").get_attribute("aria-live") == "assertive"
     page.evaluate("window.fail = ''")
     alert.get_by_role("button", name="Retry").click()
     _settled(page)
@@ -233,7 +244,10 @@ def test_lookups_are_kept_per_connection_and_a_failed_one_is_asked_again(page: A
     _settled(page)
     assert len(_calls(page, "catalog")) == 2
     assert page.evaluate("sizes.getSelected().id") == "NC24ads_A10_v4"
-    page.evaluate("sizes.setConnection('c2')")
+    # Another Connection: the first one's sizes go at once, before the new ones are asked for.
+    assert page.evaluate(
+        "() => { sizes.setConnection('c2'); return [document.querySelectorAll('#sizes tr.tcl-row').length, sizes.getSelected()]; }"
+    ) == [0, None]
     page.wait_for_function("calls.length === 3")
     assert _calls(page, "catalog")[-1] == ["catalog", "c2", "gpu", ""]
     # reload() asks the provider again.
@@ -280,6 +294,9 @@ def test_the_catalog_table_prices_in_a_currency_and_keeps_its_details_and_defaul
     money = "(v, c) => TlcCatalog.money(v, c)"
     assert page.evaluate(f"({money})(1.2)") == "$1.20/h"
     assert page.evaluate(f"({money})(0.085, 'EUR')") == "€0.085/h"
+    assert page.evaluate(f"({money})(0.05)") == "$0.05/h"
+    assert page.evaluate(f"({money})(0.0004)") == ""
+    assert page.evaluate(f"({money})(0.0006)") == "$0.001/h"
     assert page.evaluate(f"({money})(1250, 'NOK')") == "NOK\xa01250/h"
     assert page.evaluate(f"({money})(3, 'CAD')") == "CA$3.00/h"
     assert page.evaluate(f"({money})(3, 'not a code')") == "3.00 not a code/h"
@@ -299,3 +316,79 @@ def test_the_catalog_table_prices_in_a_currency_and_keeps_its_details_and_defaul
     assert page.evaluate("chosen") == []
     page.get_by_label("Use A100 as the default for new nodes").check()
     assert page.evaluate("chosen") == ["b"]
+
+
+def test_no_connection_means_no_lookup(page: Any) -> None:
+    for none in ("''", "null", "undefined"):
+        page.evaluate(f"""() => {{
+          window.told = [];
+          window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {{ connectionId: {none}, onSelect: o => told.push(o) }});
+          window.places = TlcNodePickers.locations(document.getElementById('place'), {{ connectionId: {none}, onChange: id => told.push(id) }});
+        }}""")
+        assert page.locator("#sizes [role=status]").inner_text() == "Choose a Connection to see its sizes."
+        assert page.locator("#place [role=status]").inner_text() == "Choose a Connection to see its locations."
+        assert page.get_by_label("Location").is_disabled()
+        page.evaluate(
+            "() => { sizes.reload(); places.reload(); sizes.setLocation('westeurope'); places.setNodeType('NC4as_T4_v3'); }"
+        )
+    page.wait_for_timeout(50)
+    assert page.evaluate("[calls.length, told.length]") == [0, 0]
+    # A Connection, then none again: both pickers empty and say so to the page.
+    page.evaluate("() => { sizes.setConnection('c1'); places.setConnection('c1'); }")
+    _settled(page)
+    page.get_by_label("Choose NC4as T4 v3").check()
+    page.evaluate("() => { told.length = 0; sizes.setConnection(''); places.setConnection(''); }")
+    assert page.evaluate("told") == [None, ""]
+    assert page.locator("#sizes tr.tcl-row").count() == 0
+    assert page.get_by_label("Location").locator("option").count() == 0
+
+
+def test_a_size_that_cannot_start_is_listed_but_not_chosen(page: Any) -> None:
+    page.evaluate("""() => {
+      window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: 'c1', value: 'NC48ads_A100_v4' });
+    }""")
+    _settled(page)
+    radio = page.get_by_label("Choose NC48ads A100 v4")
+    assert radio.is_disabled()
+    assert radio.get_attribute("title") == "Quota: 0 of 48 vCPUs"
+    page.locator('#sizes tr.tcl-row[data-id="NC48ads_A100_v4"] td').nth(2).click()
+    assert page.evaluate("sizes.getSelected()") is None
+    assert page.locator("#sizes input[type=radio]:checked").count() == 0
+
+
+def test_what_is_listed_cannot_be_used_while_a_new_answer_is_on_its_way(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    inert = "() => [...document.querySelectorAll('#sizes > div')].filter(el => el.inert).length"
+    assert page.evaluate(inert) == 0
+    assert page.evaluate(
+        f"() => {{ sizes.setLocation('norwayeast'); return [({inert})(), document.querySelector('#place select').disabled]; }}"
+    ) == [2, False]
+    _settled(page)
+    assert page.evaluate(inert) == 0
+    assert (
+        page.evaluate(
+            "() => { places.setNodeType('NC4as_T4_v3'); return document.querySelector('#place select').disabled; }"
+        )
+        is True
+    )
+    page.wait_for_function("!document.querySelector('[aria-busy]')")
+    assert page.get_by_label("Region").is_enabled()
+    # A failed lookup of places empties the list and tells the page there is no place.
+    page.evaluate("() => { window.fail = 'The cloud did not answer.'; told.length = 0; places.reload(); }")
+    page.locator("#place .tnp-bad").wait_for()
+    assert page.get_by_label("Region").is_disabled()
+    assert page.get_by_label("Region").locator("option").count() == 0
+    assert page.evaluate("told[0]") == ["place", "", None]
+
+
+def test_a_move_to_another_location_is_said(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    page.get_by_label("Region").select_option("eastus")
+    _settled(page)
+    page.get_by_label("Choose NC4as T4 v3").check()
+    page.wait_for_function("places.getValue() === 'westeurope'")
+    assert (
+        page.locator("#place [role=status]").inner_text() == "East US does not offer this size. Moved to West Europe."
+    )

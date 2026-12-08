@@ -32,12 +32,11 @@ script and ``window.TlcCatalog`` is available::
     });
     table.update(rows);        // re-render with fresh rows; keeps sort, search, expanded rows
     table.setSelected(id);
-    table.bar;                 // the row holding the search box, for controls of the page's own beside it
 
 Column types: ``text`` (left, optional ``sub`` line), ``num`` (right, tabular, optional ``unit``),
 ``price`` (right, per hour in the row's own currency: ``currency`` is an ISO 4217 code or
 ``currency(row)``, US dollars when left out, so ``$0.53/h``, ``€0.19/h``, ``NOK 12.50/h``; a missing
-price, or one of zero, sorts last and prints "—"; nothing is converted, and rows in different
+price, or one that rounds to zero, sorts last and prints "—"; nothing is converted, and rows in different
 currencies sort apart), ``status`` (a dot and
 words from ``column.status(row)`` → ``{level: ok|warn|bad|muted, text, title?}``). Every column
 may give ``value(row)`` (sort key and default text), ``format(row)`` (display text), ``title(row)``
@@ -48,7 +47,8 @@ word in a chip beside the name. A row click opens or closes its details
 (Enter/Space too). With ``onSelect`` the table gains a leading "Default" column of radio buttons
 (header via ``selectHeader``, each button's accessible name via ``selectLabel(row)``): choosing the
 default is one visible click, and looking at a type never changes a saved default. With
-``details: false`` rows do not open, and a row click chooses the row instead. The
+``details: false`` rows do not open, and a row click chooses the row instead. ``disabled(row)``
+(true, or the reason as a string) keeps a row from being chosen. The
 selected row uses the hub's selection colours with readable text on top; open details sit on the
 page background, distinct from hover. Headers announce their sort.
 """
@@ -93,6 +93,7 @@ table.tcl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .tcl td.tcl-pick input { margin: 0; width: 15px; height: 15px; cursor: pointer; accent-color: var(--ac, var(--accent, #4f7be8)); }
 .tcl tbody tr.tcl-row { transition: background .12s ease; }
 .tcl tbody tr.tcl-row[tabindex], .tcl.tcl-picks tbody tr.tcl-row { cursor: pointer; }
+.tcl.tcl-picks tbody tr.tcl-row.unavail:has(input:disabled), .tcl td.tcl-pick input:disabled { cursor: not-allowed; }
 .tcl tbody tr.tcl-row:hover, .tcl tbody tr.tcl-row:focus-visible { background: var(--row-hover-bg, rgba(127,127,127,.08)); outline: none; }
 .tcl tbody tr.tcl-row.open td, .tcl tr.tcl-details td { background: var(--bg, color-mix(in srgb, var(--text-muted, #7a8290) 6%, transparent)); }
 .tcl tbody tr.tcl-row.open td { border-bottom-color: transparent; }
@@ -163,13 +164,14 @@ CATALOG_TABLE_JS = (
   // A price per hour in its own currency (an ISO 4217 code; US dollars when none is given): "$1.20/h", "€0.085/h",
   // "NOK 12.50/h". Nothing is converted. No price, or one of zero or less, is '' (shown as "—").
   function money(v, currency) {
-    if (!(isNum(v) && v > 0)) return '';
-    var digits = v < 0.1 ? 3 : (v < 100 ? 2 : 0);
+    // Under 0.1 a third decimal shows when there is one; a price that rounds to nothing is not printed as zero.
+    if (!(isNum(v) && v >= 0.0005)) return '';
+    var least = v < 100 ? 2 : 0, most = v < 0.1 ? 3 : least;
     var code = currency === undefined || currency === null || currency === '' ? 'USD' : String(currency);
     try {
-      return new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(v) + '/h';
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: least, maximumFractionDigits: most, useGrouping: false }).format(v) + '/h';
     } catch (e) {
-      return v.toFixed(digits) + ' ' + code + '/h';
+      return (most > least ? v.toFixed(most).replace(/0$/, '') : v.toFixed(least)) + ' ' + code + '/h';
     }
   }
   function currencyOf(col, row) { return typeof col.currency === 'function' ? col.currency(row) : col.currency; }
@@ -188,7 +190,7 @@ CATALOG_TABLE_JS = (
     var v = rawValue(col, row);
     if (col.type === 'num' || col.type === 'price') {
       var n = typeof v === 'string' ? parseFloat(v) : v;
-      return isNum(n) && !(col.type === 'price' && n <= 0) ? n : null;
+      return isNum(n) && !(col.type === 'price' && n < 0.0005) ? n : null;
     }
     if (col.type === 'status' && typeof col.status === 'function') {
       var st = col.status(row) || {};
@@ -355,6 +357,8 @@ CATALOG_TABLE_JS = (
         if (canPick) {
           var pick = el('td', 'tcl-pick');
           var radio = el('input'); radio.type = 'radio'; radio.name = pickName; radio.checked = id === state.selected;
+          var off = typeof opts.disabled === 'function' ? opts.disabled(row) : false;
+          if (off) { radio.disabled = true; if (typeof off === 'string') radio.title = off; }
           if (typeof opts.selectLabel === 'function') radio.setAttribute('aria-label', opts.selectLabel(row));
           else {
             radio.setAttribute('aria-label', 'Use ' + displayText(columns[0], row) + ' as the default for new nodes');
@@ -409,7 +413,7 @@ CATALOG_TABLE_JS = (
         }
         tr.addEventListener('click', function(ev) {
           if (ev.target && ev.target.closest && ev.target.closest('button, a, input')) return;
-          if (canOpen) toggle(); else if (canPick && id !== state.selected) choose();
+          if (canOpen) toggle(); else if (canPick && id !== state.selected && !(typeof opts.disabled === 'function' && opts.disabled(row))) choose();
         });
         if (canOpen) tr.addEventListener('keydown', function(ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } });
         tbody.appendChild(tr);
@@ -419,7 +423,6 @@ CATALOG_TABLE_JS = (
 
     render();
     return {
-      bar: bar,
       update: function(rows) { state.rows = rows || []; render(); },
       refresh: render,
       setSelected: function(id) { state.selected = id === undefined || id === null ? '' : String(id); render(); },

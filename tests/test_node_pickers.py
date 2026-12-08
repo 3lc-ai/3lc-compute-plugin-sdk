@@ -57,11 +57,11 @@ def test_pickers_are_injected_after_the_table_only_for_fragments_that_use_them()
 
 def test_pickers_script_exports_the_documented_surface() -> None:
     assert node_pickers_script() is NODE_PICKERS_JS
-    assert "window.TlcNodePickers = { sizes: sizes, locations: locations, lookups: lookups };" in NODE_PICKERS_JS
+    assert "window.TlcNodePickers = { sizes: sizes, locations: locations };" in NODE_PICKERS_JS
     assert "if (window.TlcNodePickers) { return; }" in NODE_PICKERS_JS  # idempotent across fragments
     for name in ("getSelected:", "setConnection:", "setLocation:", "setKind:", "setPricing:", "reload:", "destroy:"):
         assert name in NODE_PICKERS_JS, name
-    for name in ("getValue:", "setValue:", "setNodeType:", "catalog:", "locations:", "forget:"):
+    for name in ("getValue:", "setValue:", "setNodeType:"):
         assert name in NODE_PICKERS_JS, name
 
 

@@ -68,10 +68,10 @@ h3 { font-size: 13px; margin: 22px 0 8px; }
 """
 
 
-def pickers_page(theme: str = "") -> str:
+def pickers_page() -> str:
     """The page: a Location section and a Sizes section, each an empty container to mount on."""
     return (
-        f"<!doctype html><html data-theme='{theme}'><meta charset='utf-8'><style>{_STYLE}</style>"
+        f"<!doctype html><html><meta charset='utf-8'><style>{_STYLE}</style>"
         "<body class='tlc-node-pickers'><h3>Location</h3><div id='place'></div><h3>Size</h3><div id='sizes'></div>"
         f"<script>{_PROVIDER}</script><script>{CATALOG_TABLE_JS}</script><script>{NODE_PICKERS_JS}</script></body></html>"
     )

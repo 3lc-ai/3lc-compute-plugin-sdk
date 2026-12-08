@@ -403,7 +403,9 @@ export interface PluginApi {
    * `kind` priced in a `location`, the places a `node_type` can start, and the check before a start, which
    * takes what a create request carries. They answer as the provider contract's `Catalog`, `Locations` and
    * check list do, and reject with code `http`, the refusal's sentence and its `status`. The Hub names the
-   * plugin, so a page reaches no other provider. Each is there only where the Hub offers it
+   * plugin, so a page reaches no other provider. They are requests to the compute's own routes
+   * (`/api/infra/nodes/catalog`, `.../catalog/locations`, `.../preflight`) sent through `http.request`, not
+   * bridge calls of their own. Each is there only where the Hub offers it
    * (`has('nodes.catalog')`, `has('nodes.locations')`, `has('nodes.check')`): feature-detect.
    * `TlcNodePickers` draws the first two.
    */
@@ -914,13 +916,13 @@ export interface PluginNodeCheck {
 /** The size picker of a provider's create page (`TlcNodePickers.sizes`). */
 export interface TlcSizePicker {
   getSelected(): PluginNodeOffer | null;
-  /** null waits for a Connection; '' asks as the deployment itself. */
+  /** null (or '') waits for a Connection: nothing is looked up without one. */
   setConnection(connectionId: string | null): void;
   /** Prices follow the location: the catalog is fetched again, and the choice kept when still offered. */
   setLocation(location: string): void;
   setKind(kind: string): void;
   setPricing(pricing: 'on_demand' | 'spot'): void;
-  /** Ask the provider again, past what was kept. */
+  /** Ask the provider again, forgetting everything kept for the Connection, the location picker's answers included. */
   reload(): void;
   destroy(): void;
 }
@@ -939,17 +941,19 @@ export interface TlcLocationPicker {
 
 /**
  * The shared size and location pickers, injected for a fragment with the class `tlc-node-pickers`. They
- * read `PLUGIN_API.nodes.catalog` and `.locations`, and keep each answer per Connection for the page's life.
+ * read `PLUGIN_API.nodes.catalog` and `.locations`, and keep each answer per Connection for the page's life;
+ * a picker's `reload()` asks again.
  */
 export interface TlcNodePickersApi {
   sizes(container: HTMLElement, options?: {
     connectionId?: string | null;
     /** More than one shows the GPU / CPU switch. */
     kinds?: string[];
+    /** The kind to start with; the first of `kinds` when left out. */
     kind?: string;
     location?: string;
     pricing?: 'on_demand' | 'spot';
-    /** The size to start with, by id. */
+    /** The size to start with, by id; one that cannot start now stays unchosen. */
     value?: string;
     /** The chosen size: on a choice, when a new catalog reprices it, and null when it is no longer listed. */
     onSelect?(offer: PluginNodeOffer | null): void;
@@ -964,12 +968,6 @@ export interface TlcNodePickersApi {
     anyLabel?: string;
     onChange?(location: string, place: PluginNodeLocation | null): void;
   }): TlcLocationPicker;
-  lookups(connectionId?: string | null): {
-    connectionId: string;
-    catalog(kind?: string, location?: string): Promise<PluginNodeCatalog>;
-    locations(nodeType?: string): Promise<PluginNodeLocations>;
-    forget(): void;
-  };
 }
 
 export interface TlcPickerApi {
