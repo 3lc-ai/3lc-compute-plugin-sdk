@@ -1795,11 +1795,13 @@ the form.
 
 It lists this plugin's jobs as the Queue does: the ones under way first, then the most recent that
 ended, each a Queue card with its progress, metrics, Open and Stop (Hide, once it has ended), and a link
-to the Queue for the rest. A job the person hides leaves every job list in their browser, the Queue's too,
-until they show it again from the list's last line. It keeps itself current: a job the page starts shows at once, and so do the plugin's jobs
-started elsewhere (another tab, someone else on the same Compute Service) and the ones that ended
-while the page was away. So the page keeps no running state of its own: its button starts a
-job and stays ready for the next.
+to the Queue for the rest. The card is titled "Jobs"; `heading` gives it the page's own title:
+`<tlc-job-list heading="Split table jobs"></tlc-job-list>`. A job the person hides leaves every job
+list in their browser, the Queue's too, until they show it again from the list's last line. It keeps
+itself current: a job the page starts shows at once, and so do the plugin's jobs started elsewhere
+(another tab, someone else on the same Compute Service) and the ones that ended while the page was
+away. So the page keeps no running state of its own: its button starts a job and stays ready for the
+next.
 
 ```js
 var runBtn = document.getElementById('run-btn');
@@ -1827,8 +1829,10 @@ loads reads `PluginJobs.list('<id>')` once.
 (`ctx.emit`), keep `ctx.progress(percent, label, timing)` current *too* — the card is what the
 page's job list and the Queue show, and a job that only drives a custom channel looks stalled
 there. Report the one result the Open button opens with **`ctx.result(url)`** (a run or a table
-URL), and report failures by **raising** (or `ctx.fail("message")` for a clean, user-facing
-message — it lands on the card's `error`, without a `TypeError:`-style prefix).
+URL) as soon as it exists: a job that fails or is cancelled has Open only when it reported a result,
+so one that fails after making its run or table still opens it. Report failures by **raising** (or
+`ctx.fail("message")` for a clean, user-facing message — it lands on the card's `error`, without a
+`TypeError:`-style prefix).
 
 **Say what the job did.** When it has done its work, report a summary, and the card shows it once the
 job has ended, in place of its progress bar: the message, then each detail as `name: value`.

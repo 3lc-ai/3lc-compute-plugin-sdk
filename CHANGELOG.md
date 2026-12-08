@@ -124,7 +124,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   back/forward cache asks the Hub for a new port; its sockets close while it is away and connect when
   it is back, refreshing its jobs.
 - **A page can list its plugin's jobs.** The Hub's `<tlc-job-list>` (Hub 1.3) runs in the frame
-  and shows the plugin's jobs as the Queue does, kept current. For a list of a page's own,
+  and shows the plugin's jobs as the Queue does, kept current, under the title "Jobs" or the one its
+  `heading` attribute gives. A job that failed or was cancelled has Open only when it reported a
+  result (`ctx.result`), so a job reports its result as soon as it exists. For a list of a page's own,
   `PluginJobs.watch(pluginId, onJobs)` gives all the plugin's jobs once they are read, on each
   update and after a reconnect; a job `start()` starts is read in at once, and a job that ended
   stays ended. `PLUGIN_API.pluginId` names the page's plugin, `PLUGIN_API.jobs.mine()` gives the

@@ -933,10 +933,14 @@ export interface TlcTableFieldElement extends HTMLElement {
 /**
  * `<tlc-job-list>` — this page's plugin's jobs, as the Hub's Queue shows them (job-list.js in the Hub):
  * the ones under way first, then the most recent that ended, each a Queue card (title, who started it,
- * progress, metrics, Open and Stop), and a link to the Queue for the rest. It keeps itself current
- * (`PluginJobs.watch`): a job the page starts shows at once, and so do the plugin's jobs started
- * elsewhere and those that ended while the page was away. No attributes: write it where the page
- * lists its jobs.
+ * progress, metrics, Open, Stop, and Hide once it has ended), and a link to the Queue for the rest. It
+ * keeps itself current (`PluginJobs.watch`): a job the page starts shows at once, and so do the plugin's
+ * jobs started elsewhere and those that ended while the page was away. Write it where the page lists its
+ * jobs; its one attribute, `heading`, is the card's title in place of "Jobs":
+ * `<tlc-job-list heading="Split table jobs"></tlc-job-list>`.
+ *
+ * Open opens the job's result (`ctx.result`); a job that failed or was cancelled has Open only when it
+ * reported one, so report the result as soon as it exists.
  *
  * A Hub before 1.3 does not define it: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
  */
