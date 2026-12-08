@@ -139,12 +139,34 @@ def test_check_answers_with_the_title_and_facts_or_problems(tmp_path: Path) -> N
 
 
 def test_a_plugin_without_a_request_model_has_no_check_route(tmp_path: Path) -> None:
+    from litestar import post
+
     class Plain(ComputePlugin):
         def get_ui_fragment(self) -> str:
             return "<div></div>"
 
     with PluginHarness(Plain(), plugin_id="plain", config_root=tmp_path) as harness:
         assert harness.post("/check", json_body={}).status_code in (404, 405)
+        assert "request_check" not in harness.get("/health").json()["capabilities"]
+
+    @post("/check", sync_to_thread=False)
+    def own_check(data: dict[str, Any]) -> dict[str, Any]:
+        return {"mine": True}
+
+    class Own(Plain):
+        def get_route_handlers(self) -> list[Any]:
+            return [own_check]
+
+    with PluginHarness(Own(), plugin_id="own", config_root=tmp_path) as harness:
+        assert harness.post("/check", json_body={}).json() == {"mine": True}, "a route of its own stays its own"
+
+    class Shadow(CutPlugin):
+        def get_route_handlers(self) -> list[Any]:
+            return [own_check]
+
+    with PluginHarness(Shadow(), plugin_id="shadow", config_root=tmp_path) as harness:
+        answer = harness.post("/check", json_body={"table_url": "s3://p/t"}).json()
+        assert "mine" not in answer, "a plugin with a request model has the worker's check"
 
 
 def test_the_page_carries_the_model_its_fields_start_from(tmp_path: Path) -> None:
@@ -160,12 +182,14 @@ def test_the_page_carries_the_model_its_fields_start_from(tmp_path: Path) -> Non
     assert schema == CutRequest.model_json_schema()
 
     class Sly(RunRequest):
-        """Never ends a page's script: </script><script>alert(1)</script>"""
+        """Never ends a page's script: </script><script>alert(1)</script>, nor opens a comment: <!--<script>"""
 
         tool = "sly"
 
     assert block.count("</script>") == 1
-    assert request_schema_block(Sly).count("</") == 1, "only its own end"
+    sly = request_schema_block(Sly)
+    assert sly.count("<") == 2, "only its own tags"
+    assert json.loads(sly.split(">", 1)[1].rsplit("</script>", 1)[0])["description"] == Sly.__doc__
 
 
 def test_the_tool_is_the_model() -> None:

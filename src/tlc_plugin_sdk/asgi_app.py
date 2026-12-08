@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from litestar import Litestar, Request, get, post
 
@@ -44,15 +44,10 @@ logger = logging.getLogger(__name__)
 
 def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list[BaseRouteHandler]:
     """The host-reserved generic routes, bound to ``plugin`` (served by the worker)."""
-    from tlc_plugin_sdk.contract import ComputePlugin
-
-    checks = isinstance(plugin, ComputePlugin) and plugin.request_model is not None
+    request_model = _request_model(plugin)
+    checks = request_model is not None
     # The run's model, for the page: the runtime gives its fields their defaults and ranges from it.
-    model = (
-        request_schema_block(plugin.request_model)
-        if isinstance(plugin, ComputePlugin) and plugin.request_model is not None
-        else ""
-    )
+    model = request_schema_block(request_model) if request_model is not None else ""
 
     @get("/health", sync_to_thread=False)
     def health() -> dict[str, Any]:
@@ -97,9 +92,16 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
         return plugin.compute(params)
 
     handlers: list[BaseRouteHandler] = [health, ui, compute]
-    if isinstance(plugin, ComputePlugin) and plugin.request_model is not None:
-        handlers.append(_check_handler(plugin, plugin.request_model))
+    if request_model is not None:
+        handlers.append(_check_handler(cast("ComputePlugin", plugin), request_model))
     return handlers
+
+
+def _request_model(plugin: HubPlugin) -> type[RunRequest] | None:
+    """The plugin's request model; None for a plugin without one (and for one that runs no jobs)."""
+    from tlc_plugin_sdk.contract import ComputePlugin
+
+    return plugin.request_model if isinstance(plugin, ComputePlugin) else None
 
 
 def request_schema_block(model: type[RunRequest]) -> str:
@@ -115,7 +117,8 @@ def request_schema_block(model: type[RunRequest]) -> str:
         A ``<script type="application/json">`` element.
 
     """
-    text = json.dumps(model.model_json_schema(), ensure_ascii=False).replace("</", "<\\/")
+    # No "<" in the block, so no text of the model's (a description) can end it or open a comment in it.
+    text = json.dumps(model.model_json_schema(), ensure_ascii=False).replace("<", "\\u003c")
     return f'<script type="application/json" data-tlc-request-schema>{text}</script>'
 
 
@@ -241,25 +244,26 @@ def build_plugin_app(
 # Paths the host and the worker own. A plugin handler on one of them would shadow the
 # worker's (``/busy`` shadowed = a node-agent's self-destruct guard answers whatever the
 # plugin says). Plugins mount first for trie priority, so collisions are removed here.
-RESERVED_WORKER_PATHS: frozenset[str] = frozenset({"/health", "/ui", "/compute", "/check", "/busy", "/reclaim"})
+RESERVED_WORKER_PATHS: frozenset[str] = frozenset({"/health", "/ui", "/compute", "/busy", "/reclaim"})
 RESERVED_WORKER_PREFIXES: tuple[str, ...] = ("/jobs",)
+# The worker's own for a plugin with a request model, which the host asks before a run; any other plugin's to have.
+CHECK_PATH = "/check"
 
 
 def _without_reserved(handlers: list[Any], plugin: HubPlugin) -> list[Any]:
+    reserved = RESERVED_WORKER_PATHS | ({CHECK_PATH} if _request_model(plugin) is not None else set())
     kept: list[Any] = []
     for handler in handlers:
         paths = {"/" + str(p).strip("/") for p in (getattr(handler, "paths", None) or ())}
         clash = [
-            p
-            for p in paths
-            if p in RESERVED_WORKER_PATHS or any(p == r or p.startswith(r + "/") for r in RESERVED_WORKER_PREFIXES)
+            p for p in paths if p in reserved or any(p == r or p.startswith(r + "/") for r in RESERVED_WORKER_PREFIXES)
         ]
         if clash:
             logger.error(
                 "Plugin %s declares reserved route(s) %s; the handler is not mounted (host-owned paths: %s, %s/*)",
                 getattr(plugin, "id", "?"),
                 ", ".join(sorted(clash)),
-                ", ".join(sorted(RESERVED_WORKER_PATHS)),
+                ", ".join(sorted(reserved)),
                 ", ".join(RESERVED_WORKER_PREFIXES),
             )
             continue
