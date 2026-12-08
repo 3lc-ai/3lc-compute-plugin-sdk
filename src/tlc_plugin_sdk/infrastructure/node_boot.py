@@ -808,13 +808,37 @@ def apply_node_boot(state: NodeStateResponse, text: str, *, secrets: Iterable[st
     return apply_boot_progress(state, read_boot_console(text, secrets=secrets))
 
 
-def node_agent_command(*, layout: NodeLayout, host: str, port: int) -> str:
-    """The shared agent command for a provider that owns process supervision or SSH."""
+def node_agent_command(*, layout: NodeLayout = USER, host: str, port: int, python: str | None = None) -> str:
+    """The shared agent command for a provider that owns process supervision or SSH.
+
+    Args:
+        layout: Where the SDK's script installed the agent; its interpreter runs it. Not used with ``python``.
+        host: The address the agent listens on.
+        port: The port the agent listens on.
+        python: An interpreter the provider did not install (``python3``, ``/opt/env/bin/python3.12``,
+            ``~/env/bin/python``), on a machine its owner set up. It runs the agent in place of the layout's,
+            as written, without the whitespace around it; a leading ``~/`` is written ``$HOME/``, which the
+            double quotes expand, and any other leading ``~`` is refused.
+
+    Raises:
+        InvalidBootInput: The host, the port or ``python`` cannot go into the command.
+    """
     _probe_address(host)
     if not 1 <= port <= 65535:
         msg = "The node agent port must be between 1 and 65535"
         raise InvalidBootInput(msg)
-    return f"{shell_path(layout.python)} -m tlc_compute.node_agent --host {shlex.quote(host)} --port {port}"
+    if python is None:
+        python = layout.python
+    else:
+        python = python.strip()
+        if python.startswith("~/"):
+            python = "$HOME/" + python[2:]
+        elif python.startswith("~"):
+            # Double quotes expand no tilde, and another user's home has no $HOME to write in its place.
+            msg = f"{python[:80]!r} cannot be the node agent's interpreter. Write $HOME/ in place of ~"
+            raise InvalidBootInput(msg)
+    interpreter = shell_path(python)
+    return f"{interpreter} -m tlc_compute.node_agent --host {shlex.quote(host)} --port {port}"
 
 
 def render_node_agent_start(
@@ -827,11 +851,16 @@ def render_node_agent_start(
     drop_env: Sequence[str] = (),
     worker_env: Sequence[str] = (),
     copy_env: Sequence[str] = (),
+    python: str | None = None,
 ) -> str:
     """Shell that starts an installed agent with the shared environment policy.
 
     A provider owns SSH, detachment, log redirection and PID tracking. This fragment replaces its shell
     with the agent; it never powers off a user's machine or copies boot install directives to the agent.
+
+    ``python`` is an interpreter the provider did not install (:func:`node_agent_command`). The fragment then
+    exports no ``TLC_COMPUTE_UV``: the layout's uv is not known to be on such a machine, and the agent uses
+    the uv beside that interpreter or on the machine's ``PATH``.
     """
     environment = node_environment(
         request, settings_env=settings_env, env=env, drop_env=drop_env, worker_env=worker_env, copy_env=copy_env
@@ -840,8 +869,8 @@ def render_node_agent_start(
     return (
         _unset_environment(drop_env)
         + exports
-        + f"export TLC_COMPUTE_UV={shell_path(layout.uv)}\n"
+        + (f"export TLC_COMPUTE_UV={shell_path(layout.uv)}\n" if python is None else "")
         + "exec "
-        + node_agent_command(layout=layout, host=host, port=request.agent_port)
+        + node_agent_command(layout=layout, host=host, port=request.agent_port, python=python)
         + "\n"
     )

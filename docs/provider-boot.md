@@ -29,6 +29,10 @@ Package requirements, authenticated index flags and wheel digests use the existi
 For a user's own machine, render the installation with `USER`, then use `render_node_agent_start` for the
 shared environment and agent command. The provider owns SSH, detachment, redirection and PID tracking;
 the fragment does not power off the machine. `node_agent_command` exposes just the validated command.
+For a machine whose owner installed the agent themselves, pass `python=` to either (`"python3"`,
+`"/opt/env/bin/python3.12"`, `"~/env/bin/python"`): that interpreter runs the agent as written, in place of
+the layout's, and the fragment exports no `TLC_COMPUTE_UV`, so the agent uses the uv beside that interpreter
+or on the machine's `PATH`.
 
 Use `apply_node_boot(state, console, secrets=...)` or `apply_deployment_boot(state, console, secrets=...)`
 to return the provider's lifecycle answer with boot diagnostics. They leave state, detail, restartability

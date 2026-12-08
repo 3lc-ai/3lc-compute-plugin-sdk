@@ -15,8 +15,10 @@ from tlc_plugin_sdk.infrastructure.node_boot import (
     USER,
     WORKER_ENV_NAMES_ENV,
     apply_node_boot,
+    node_agent_command,
     node_environment,
     parse_forwarded_env_names,
+    render_node_agent_start,
     render_node_script,
     rendered_boots,
 )
@@ -133,8 +135,6 @@ def test_own_machine_start_uses_filtered_environment(tmp_path):
     import json
     import os
     import subprocess
-
-    from tlc_plugin_sdk.infrastructure.node_boot import render_node_agent_start
 
     venv = tmp_path / "venv"
     (venv / "bin").mkdir(parents=True)
@@ -293,3 +293,59 @@ def test_wheel_schemes_is_a_list_of_url_schemes(schemes):
     # Also when the provider passes its own addresses, and the schemes are then not consulted.
     with pytest.raises(InvalidBootInput, match="A wheel scheme is a URL scheme such as s3"):
         _node_script_with_host_wheels(wheel_schemes=schemes, wheel_urls=[wheel])
+
+
+_AGENT = "-m tlc_compute.node_agent --host 127.0.0.1 --port"
+
+
+@pytest.mark.parametrize(
+    ("python", "written"),
+    [
+        ("/opt/env/bin/python3.12", '"/opt/env/bin/python3.12"'),
+        ("python3", '"python3"'),
+        ("$HOME/venv/bin/python", '"$HOME/venv/bin/python"'),
+        ("~/venv/bin/python3.12", '"$HOME/venv/bin/python3.12"'),
+        ("  /usr/bin/python3\n", '"/usr/bin/python3"'),
+        (" ~/venv/bin/python ", '"$HOME/venv/bin/python"'),
+    ],
+)
+def test_an_interpreter_the_provider_did_not_install_runs_the_agent_as_written(python, written):
+    assert node_agent_command(host="127.0.0.1", port=8100, python=python) == f"{written} {_AGENT} 8100"
+    # With one, the layout is not used.
+    assert node_agent_command(layout=MACHINE, host="127.0.0.1", port=8100, python=python) == f"{written} {_AGENT} 8100"
+    start = render_node_agent_start(request(), python=python)
+    assert start.endswith(f"exec {written} {_AGENT} {request().agent_port}\n")
+
+
+@pytest.mark.parametrize("python", ["", "   ", "$(id)", "`id`", 'py"thon', "python3\nid", "a\\b", "~/$(id)"])
+def test_an_interpreter_that_cannot_be_a_path_is_refused(python):
+    with pytest.raises(InvalidBootInput, match="cannot be a path"):
+        node_agent_command(host="127.0.0.1", port=8100, python=python)
+    with pytest.raises(InvalidBootInput, match="cannot be a path"):
+        render_node_agent_start(request(), python=python)
+
+
+def test_without_an_interpreter_the_agent_runs_with_the_layout_s_and_its_uv():
+    assert node_agent_command(layout=USER, host="127.0.0.1", port=8100) == f'"{USER.python}" {_AGENT} 8100'
+    assert node_agent_command(host="127.0.0.1", port=8100, python=None) == f'"{USER.python}" {_AGENT} 8100'
+    start = render_node_agent_start(request())
+    assert f'export TLC_COMPUTE_UV="{USER.uv}"\n' in start
+    assert start.endswith(f'exec "{USER.python}" {_AGENT} {request().agent_port}\n')
+    assert render_node_agent_start(request(), python=None) == start
+
+
+def test_with_an_interpreter_the_start_exports_no_uv_and_is_otherwise_the_layout_s():
+    start = render_node_agent_start(request(), python="/usr/bin/python3")
+    assert "TLC_COMPUTE_UV" not in start
+    layout_start = render_node_agent_start(request())
+    assert start == layout_start.replace(f'export TLC_COMPUTE_UV="{USER.uv}"\n', "").replace(
+        f'"{USER.python}"', '"/usr/bin/python3"'
+    )
+
+
+@pytest.mark.parametrize("python", ["~", "~bob/venv/bin/python", " ~bob/python", "~root"])
+def test_a_tilde_that_is_not_the_user_s_own_home_is_refused(python):
+    with pytest.raises(InvalidBootInput, match=r"Write \$HOME/ in place of ~"):
+        node_agent_command(host="127.0.0.1", port=8100, python=python)
+    with pytest.raises(InvalidBootInput, match=r"Write \$HOME/ in place of ~"):
+        render_node_agent_start(request(), python=python)
