@@ -200,6 +200,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   (fields, the docstring as the description, and `jobOutputs`, the schemas of the outputs it names
   in `outputs`), and `stale_tools(plugin_dir)` keeps a test watching it. Needs a Compute Service
   with MCP.
+- **A page can offer its own commands to the Assistant.** `PLUGIN_API.tools.handle(name, spec, fn)`
+  offers one, with a description and the JSON Schema of its arguments; the Hub lists it with the
+  page and runs it in the person's tab when the Assistant asks, its arguments checked first. The
+  answer is a JSON object, `{status: 'not_applied', message}` when it throws, and `call.current()`
+  says whether the answer is still wanted (`timeoutMs`, at most 60 s). Framed hosts.
 - `ctx.request_host(operation, payload)` asks the host for a service through the job's own channel,
   for plugins the host grants `host_services`.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==

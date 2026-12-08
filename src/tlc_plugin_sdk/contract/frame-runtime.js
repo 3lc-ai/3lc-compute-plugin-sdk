@@ -15,6 +15,10 @@
 // search, hash, hidden?} and the new port. The page itself, its listeners and its timers were kept by the browser.
 // A kept page (the `keep` capability) also tells the Hub its form, {v, type: 'state', fields, search}, which the Hub
 // keeps for this tab and hands back in `init.state` when the page loads again; the call `state.reset` drops it.
+// A page's own commands, for the Assistant (`PLUGIN_API.tools.handle`): {v, type: 'tools', tools: [{name, title,
+// description, inputSchema, timeoutMs}]} says them, again whenever they change and on a new port; the Hub, having
+// checked a call's arguments against its inputSchema, runs one with {v, type: 'tool', id, name, args, timeoutMs},
+// answered {v, type: 'tool-result', id, value}.
 // Canonical SDK-owned runtime. Compute serves the assembled package asset.
 (function () {
   'use strict';
@@ -44,6 +48,8 @@
   var warned = {};
   var disposed = false;
   var disposers = [];
+  var pageTools = {};
+  var toolsQueued = false;
   function onDispose(callback) {
     if (disposed) { callback(); return function () {}; }
     disposers.push(callback);
@@ -199,6 +205,7 @@
       mirrorAddress(now);
       notify('nav', now);
     }
+    if (Object.keys(pageTools).length) sayTools();
     Object.keys(pending).forEach(function (id) {
       var message = pending[id].unsent;
       if (!message) return;
@@ -206,6 +213,61 @@
       send(id, message);
     });
     suspenders.slice().forEach(function (h) { try { h.resume(); } catch (error) { console.error(error); } });
+  }
+
+  // The page's commands, said to the Hub once per change (several handle() calls in one script are one message).
+  function sayTools() {
+    if (toolsQueued) return;
+    toolsQueued = true;
+    Promise.resolve().then(function () {
+      toolsQueued = false;
+      if (!port) return;
+      port.postMessage({ v: PROTOCOL, type: 'tools', tools: Object.keys(pageTools).map(function (name) {
+        var tool = pageTools[name];
+        return { name: name, title: tool.title, description: tool.description, inputSchema: tool.inputSchema,
+          timeoutMs: tool.timeoutMs };
+      }) });
+    });
+  }
+
+  function handleTool(name, spec, fn) {
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(String(name)) || !spec || typeof spec.description !== 'string' ||
+        typeof fn !== 'function') {
+      throw new Error('A page tool needs a lowercase name, a description and a function.');
+    }
+    var tool = { title: String(spec.title || name), description: spec.description, fn: fn,
+      inputSchema: spec.inputSchema || { type: 'object', properties: {}, additionalProperties: false },
+      timeoutMs: Number(spec.timeoutMs) || 0 };
+    pageTools[name] = tool;
+    sayTools();
+    return function () {
+      if (pageTools[name] !== tool) return;
+      delete pageTools[name];
+      sayTools();
+    };
+  }
+
+  // A tool the Hub runs: its answer is a JSON object, never a rejection. `call.current()` says whether the answer is
+  // still wanted (the page is still here and the Hub's deadline has not passed).
+  function runTool(data) {
+    var tool = pageTools[data.name];
+    var deadline = Date.now() + (Number(data.timeoutMs) || 15000);
+    function answer(value) {
+      if (!port) return;
+      try {
+        port.postMessage({ v: PROTOCOL, type: 'tool-result', id: data.id, value: value });
+      } catch (error) {
+        port.postMessage({ v: PROTOCOL, type: 'tool-result', id: data.id,
+          value: { status: 'not_applied', message: 'The page\'s answer could not be sent: ' + error.message } });
+      }
+    }
+    if (!tool) { answer({ status: 'unknown_tool', tools: Object.keys(pageTools) }); return; }
+    var call = { current: function () { return !disposed && Date.now() < deadline; } };
+    Promise.resolve().then(function () { return tool.fn(data.args || {}, call); }).then(function (value) {
+      answer(value && typeof value === 'object' && !Array.isArray(value) ? value : { result: value === undefined ? null : value });
+    }, function (error) {
+      answer({ status: 'not_applied', message: String((error && error.message) || error).slice(0, 500) });
+    });
   }
 
   function notify(name, value) {
@@ -668,6 +730,8 @@
       ui: { toast: toast, confirm: confirm },
       // The page's named fields as a run body (their names are the body's keys).
       state: { values: function () { return formValues(root); } },
+      // The page's own commands, for the Assistant: what a person could do on the page, as a call with typed inputs.
+      tools: { handle: handleTool },
       data: data,
       location: null,
       guide: null,
@@ -1097,6 +1161,8 @@
       } else if (data.name === 'closed') {
         closePort('The Hub closed this page.');
       }
+    } else if (data.type === 'tool' && typeof data.id === 'number' && typeof data.name === 'string') {
+      runTool(data);
     }
   }
 

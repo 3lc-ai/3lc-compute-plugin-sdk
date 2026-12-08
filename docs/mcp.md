@@ -84,12 +84,41 @@ Path("mcp-tools.json").write_text(tools_document([tool]))
 ```
 
 Test that the checked-in document matches the generator. The host reads the file
-without importing the plugin. There is no second runtime tool-registration hook.
+without importing the plugin. There is no runtime registration of job or route tools; a page's own
+commands are page tools (below).
 
 `Operation("job")` submits the ordinary host job. For a plugin-private route, use
 `Operation("route", "POST", "/preview")` or `Operation("route", "GET", "/results")`.
 Routes cannot override host operations or name an external URL. Tool names are
 namespaced by the host, so one plugin cannot replace another's tools.
+
+## Page tools
+
+A job tool runs without the page. Some commands belong to an open page instead: what a person
+does there, on what the page shows (show these runs on the chart, snapshot this box). The page
+offers them itself, while it is open:
+
+```js
+const API = window.PLUGIN_API;
+API.tools.handle('make_box', {
+  title: 'Make a box',
+  description: 'Draw a box of a color. Answers its box_id.',
+  inputSchema: {type: 'object', properties: {color: {enum: ['red', 'blue']}}, required: ['color'],
+    additionalProperties: false},
+  timeoutMs: 5000,
+}, (args, call) => ({box_id: drawBox(args.color)}));
+```
+
+The Hub lists a page's tools with the page (`hub.list_views`) and runs one when the Assistant asks
+(`hub.call_view`), in the person's tab, with the arguments checked against `inputSchema` first.
+The answer is a JSON object; a thrown error answers `{status: 'not_applied', message}`.
+`call.current()` turns false at the deadline (`timeoutMs`, at most 60 s): a longer command is a
+job. Ids a tool hands out (`box_id`) live as long as the page. `handle()` returns a function that
+withdraws the tool.
+
+A page tool is never a way into the page's widgets: it is a command with typed inputs and an
+answer, as a job is. It is not in `mcp-tools.json` and Compute never sees it: only the person's
+tab, while its Assistant panel is open, reaches it.
 
 ## What the host decides
 

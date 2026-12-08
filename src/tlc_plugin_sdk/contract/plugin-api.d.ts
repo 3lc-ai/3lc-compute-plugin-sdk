@@ -391,6 +391,22 @@ export interface PluginApi {
    * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
    */
   state?: { values(): Record<string, PluginFieldValue> };
+  /**
+   * The page's own commands, for the Assistant: `handle(name, spec, fn)` offers one, under a lowercase name, with a
+   * description and the JSON Schema of its arguments; the Hub lists it with the page and checks a call's arguments
+   * against `inputSchema` before `fn(args, call)` runs. `fn` answers a JSON object (or a promise of one); a thrown
+   * error answers `{status: 'not_applied', message}`. `call.current()` is false once the answer is no longer wanted
+   * (the Hub's deadline, `timeoutMs`, at most 60 s, has passed): a command that takes longer is a job. Returns a
+   * function that withdraws the tool. A tool is what a person could do on the page, never a way into its widgets.
+   * Framed hosts (SDK 0.8).
+   */
+  tools?: {
+    handle(
+      name: string,
+      spec: { title?: string; description: string; inputSchema?: Record<string, unknown>; timeoutMs?: number },
+      fn: (args: Record<string, unknown>, call: { current(): boolean }) => unknown,
+    ): () => void;
+  };
   /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */
   http?: { request(url: string, options?: PluginFetchOptions): Promise<Response> };
   /**
