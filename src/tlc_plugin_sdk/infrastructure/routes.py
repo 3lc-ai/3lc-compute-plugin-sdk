@@ -88,8 +88,8 @@ from tlc_plugin_sdk.infrastructure.types import (
     TransferRequest,
     VerifyRequest,
     _without_bad_catalog_parts,
-    _without_bad_node_facts,
     node_option_problems,
+    without_bad_node_facts,
 )
 from tlc_plugin_sdk.shared.settings import SettingsUnreadable
 from tlc_plugin_sdk.shared.storage_transfer import TransferError
@@ -594,7 +594,7 @@ def _node_answer(plugin: InfrastructurePlugin, said: CreateNodeResponse | NodeSt
     A lifecycle call does not fail over what a node shows: the host needs the id of a node that
     was started and the state of one that has ended, whatever its rows say.
     """
-    cleaned, problems = _without_bad_node_facts(said)
+    cleaned, problems = without_bad_node_facts(said)
     _note_left_out(plugin, "node answer", problems)
     return cleaned.to_dict()
 

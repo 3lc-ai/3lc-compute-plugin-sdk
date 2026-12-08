@@ -171,6 +171,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     is_node_state,
     node_facts_problems,
     node_option_problems,
+    without_bad_node_facts,
 )
 from tlc_plugin_sdk.shared.settings import (
     PluginSettings,
@@ -325,4 +326,5 @@ __all__ = [
     "provided_operations",
     "scrub",
     "secret",
+    "without_bad_node_facts",
 ]

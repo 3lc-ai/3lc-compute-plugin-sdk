@@ -164,6 +164,7 @@ __all__ = [
     "is_node_state",
     "node_facts_problems",
     "node_option_problems",
+    "without_bad_node_facts",
 ]
 
 #: The generation of this contract. A host registers an infrastructure plugin only when its
@@ -1575,7 +1576,7 @@ def node_facts_problems(answer: CreateNodeResponse | NodeStateResponse) -> list[
     return [problem for problems in _node_fact_problems(answer).values() for problem in problems]
 
 
-def _without_bad_node_facts(
+def without_bad_node_facts(
     answer: CreateNodeResponse | NodeStateResponse,
 ) -> tuple[CreateNodeResponse | NodeStateResponse, list[str]]:
     """A node answer without the facts that break their bounds, and what was wrong with them.
@@ -1585,11 +1586,15 @@ def _without_bad_node_facts(
     answer means the host keeps the rows it has. What a host needs to run the node (its id, its
     address, its state) is never touched.
 
+    This is the rule a host applies to an answer before it stores it, and the one the SDK's
+    routes apply before they send it. A provider checks its own answers with
+    :func:`node_facts_problems`.
+
     Args:
         answer: What the provider returned.
 
     Returns:
-        The answer to send, which is ``answer`` itself when nothing is wrong, and the problems
+        The answer to send or store, which is ``answer`` itself when nothing is wrong, and the problems
         (:func:`node_facts_problems`).
     """
     parts = _node_fact_problems(answer)
