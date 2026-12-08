@@ -685,22 +685,25 @@ anything it says about this host is read from the machine's own identity.
     default), `always` (your template always gives the node identity storage access, as on
     Azure), or `option`, with `node_storage_option` naming the `grant` option that decides it.
 - **`nodes`**, set exactly when the class is a `NodeProvider`: kinds, configured types, pricing,
-  how a node reaches storage, and `type_connections` for node types that each have a credential
-  of their own.
+  how a node reaches storage, `type_connections` for node types that each have a credential
+  of their own, `options` (your own choices for one node) and `create_page` (your page creates
+  the nodes); see *Nodes* below.
 - **`deployments`**, set exactly when the class is a `DeploymentProvider`: who obtains the
   certificate (`machine` or `provider`), `shared_ingress`, and `sslip` (the provider can name a
   deployment by its own address).
 - **`storage`** and **`operations`** are filled by the SDK; a value you set is overwritten.
 
 Every value a person sees comes with its display text from you (`label`, `help`, `example`):
-the Hub renders a `FormField` and never parses a provider identifier. There is no `extra` and no
-free-form map: a value the host or the Hub needs is a typed field, and a value only your own
-page needs is served by your own route.
+the Hub renders a `FormField` and never parses a provider identifier. There is no `extra`: a
+value the host or the Hub needs is a typed field, and a value only your own page needs is served
+by your own route. The one place for your own free-form words is a node's detail rows, which are
+bounded and for display only (see *What a node says about itself* below).
 
 The SDK checks the declaration before answering and answers 502 with the rules it breaks
 (`capabilities_problems`): a provider slug or field key of the wrong shape, a key listed twice,
-a field whose `secret` and `kind` disagree, two methods of one kind, two `preferred`, and
-`nodes` or `deployments` that disagree with the class.
+a field whose `secret` and `kind` disagree, two methods of one kind, two `preferred`, a node
+option that is a secret, a create-page intent the contract does not define, and `nodes` or
+`deployments` that disagree with the class.
 
 ### The wire, typed
 
@@ -761,8 +764,9 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
     `node`, `3lc-id` = `node_id`, `3lc-owner` = `owner` and `3lc-host` = `host_id` (or the
     nearest thing your cloud has).
   - *`kind`* is `gpu` or `cpu`. *`location`* is one string from your `locations()`; `""` is the
-    Connection's default (`binding.defaults`), else your own setting. Anything finer (a subnet,
-    an image) is your settings.
+    Connection's default (`binding.defaults`), else your own setting. Anything finer a person
+    chooses per node (a subnet, an image, a volume) is a declared option, read from
+    `request.options`.
   - *Identity.* The request carries no identity. Attach the node identity the Connection's grant
     created, which you read from the binding's `access`, and say which in `identity`. Never copy
     a credential onto the node; drop credential variables from `env`.
@@ -773,8 +777,12 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
 - **`node_state(provider_id)`** answers `pending`, `running`, `exited`, `terminated`, `gone` or
   `unknown`. An id you do not know is `gone`, not an error.
 - **`delete_node(provider_id)`** is idempotent: a repeat answers `terminated` or `gone`.
-- **`check_node(request)`** answers a `PreflightResponse`: checks with a level (`info`, `warn`,
-  `error`) and `ok`, which is false when an `error` check failed.
+- **`check_node(request)`** is asked with the node a create would ask for (type, kind, pricing,
+  location, storage roots, `storage_id` and `options`) and answers a `PreflightResponse`. Each
+  `PreflightCheck` has a level: `ok`, `warning` (the person should know, and may start the node
+  anyway) or `blocked` (the node cannot start until they act). Say what you found in `detail`
+  and, on every `blocked` check, what to do in `remedy`. `ok` is false exactly when a check is
+  `blocked`.
 - **`node_diagnostics(provider_id)`** fills the `bootstrap_*` fields of the state:
   the milestones seen, the current one in a sentence, and whether startup failed (`None` when
   you cannot tell).
@@ -782,6 +790,70 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
 A machine with more than one identity attached tells its workers which to use through the
 machine's environment, under a name the node agent passes to workers. Which machine image, GPU
 driver and boot script a node gets is yours and not part of the contract.
+
+#### What a node says about itself
+
+Every node is described the same way, whoever started it, so the Hub can list nodes, add up
+their cost and offer them to a plugin without knowing your cloud. Answer what you know in
+`create_node`, and leave the rest unset: unknown is shown as unknown, never as zero.
+
+```python
+return CreateNodeResponse(
+    provider_id=vm.id,
+    agent_url=f"https://{vm.address}:{request.agent_port}",
+    pricing="spot",
+    hourly_rate=offer.hourly_spot,            # the compute alone, never an estimate
+    currency=offer.currency,                  # ISO 4217; prices are added up per currency
+    location="West Europe",                   # your words
+    location_id="westeurope",                 # the Location.id the node went to
+    size=NodeSize.from_offer(offer),          # GPU name, count and memory, vCPUs, RAM
+    rows=[
+        DetailRow(label="Image", value=image.name[:120]),
+        DetailRow(label="Public IP", value="Billed by the cloud"),
+    ],
+)
+```
+
+- **Typed facts** are what the host or the Hub acts on: `pricing`, `hourly_rate` with its
+  `currency`, `location` with its `location_id`, and `size`. They stay your values; nothing parses
+  them.
+- **Rows** are your own words, for display only: at most 12, a label of 1 to 40 characters and a
+  value of at most 120, printable text on one line. Nothing above your plugin reads a row, so a
+  value anything acts on is a typed field or an option, never a row. The SDK refuses an answer
+  over a bound with a 502 rather than cut it, and a refused create leaves the node you started:
+  shorten a long value yourself, as above.
+- **Later knowledge** goes in `node_state`: set a fact there once you know it (the datacenter a
+  container landed in) and the host keeps the latest. A fact you leave unset keeps what the host
+  has; `rows` there replaces the whole list.
+
+#### Options and the create page
+
+Your page creates your nodes. Declare it, and what a person chooses on it beyond type, kind,
+location and pricing, in `nodes`:
+
+```python
+nodes=NodeCapabilities(
+    kinds=["gpu", "cpu"],
+    types=[...],
+    options=[
+        FormField(key="subnet", label="Subnet", required=False, pattern=r"subnet-[0-9a-f]+"),
+        FormField(key="disk_gb", label="Disk size (GB)", required=False, pattern=r"[1-9][0-9]{0,3}"),
+    ],
+    create_page=CreatePage(intents=["like_node", "for_plugin"]),
+)
+```
+
+- **Options** are per node. The create and check requests carry the chosen values in
+  `request.options`, all strings, and the SDK has already refused (400) a key you did not
+  declare, a value that breaks its field's `max_length`, `pattern` or choices, and a missing
+  `required` one. A `default` is what your form starts with; the SDK does not fill it in, so read
+  `request.options.get("disk_gb")` and apply your own. The host keeps the options on the node and
+  hands them back to your page for a node like it, which is why an option is never a secret. A
+  value for every node of an account is a Connection default; one for the whole plugin is a
+  setting.
+- **`create_page`** tells the Hub your page creates nodes. List `like_node` when the page can
+  prefill itself from a node to copy, and `for_plugin` when it can start a node for a plugin that
+  is waiting and hand the node back.
 
 #### The node boot script
 
@@ -837,10 +909,16 @@ cannot go into the script raises `InvalidBootInput`, a 400.
 
 `catalog(request)` answers typed `Offer`s for one `purpose` (`gpu_node`, `cpu_node`,
 `deployment`) and location: an id to send back, what it is (CPUs, memory, GPUs), `hourly` and
-`hourly_spot` in USD, `available` (`None` when you cannot tell) with an `unavailable_reason`,
-and your own words for stock in `capacity`. At most 500 offers. A failed lookup is an empty list
-with `error` set, never an exception. `locations(node_type=)` answers the places a `location`
-may name, with stock where known and the `default`.
+`hourly_spot` in the offer's `currency` (an ISO 4217 code, default `USD`), `available` (`None`
+when you cannot tell) with an `unavailable_reason`, and your own words for stock in `capacity`.
+At most 500 offers. A failed lookup is an empty list with `error` set, never an exception.
+`locations(node_type=)` answers the places a `location` may name, with stock where known and the
+`default`.
+
+For a column of your own beside the typed ones, declare it once in `Catalog.columns`
+(`CatalogColumn(key="family", label="Family")`, or `type="num"` for one that sorts as a number;
+at most 12) and fill it per offer in `Offer.cells` (`{"family": "NC"}`). A text cell follows the
+bounds of a node's row value: at most 120 printable characters.
 
 Your own catalogue page reads these through your plugin's routes like any fragment; see *Listing
 what a provider offers* below for `TlcCatalog`.
