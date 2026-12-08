@@ -884,6 +884,54 @@
     }, Promise.resolve());
   }
 
+  // The run's model (the plugin's request_model, whose JSON Schema the SDK serves in the page): a field named as one of
+  // its properties gets the property's default and range where the markup sets none, before the page's scripts run.
+  // One model for the page, the job and the tool.
+  function applyRequestModel(root) {
+    var block = root.querySelector('script[data-tlc-request-schema]');
+    if (!block) return;
+    block.parentNode.removeChild(block);
+    var schema;
+    try { schema = JSON.parse(block.textContent); } catch (error) { return; }
+    var properties = (schema && schema.properties) || {};
+    Object.keys(properties).forEach(function (name) {
+      var property = properties[name];
+      // An optional value (`int | None`) is a choice of its type and null: the type holds the range.
+      var shape = (property.anyOf || []).filter(function (form) { return form.type !== 'null'; })[0] || property;
+      var fields = Array.prototype.filter.call(root.querySelectorAll('[name]'), function (el) {
+        return el.getAttribute('name') === name && /^(INPUT|SELECT|TEXTAREA)$|-/.test(el.tagName) &&
+          UNKEPT_INPUT_TYPES.indexOf(el.type) < 0;
+      });
+      fields.forEach(function (el) {
+        var numeric = el.type === 'number' || el.type === 'range';
+        var text = el.tagName === 'TEXTAREA' || /^(text|search|url|email|tel)$/.test(el.type);
+        if (numeric) { bound(el, 'min', shape.minimum); bound(el, 'max', shape.maximum); }
+        if (text) { bound(el, 'minlength', shape.minLength); bound(el, 'maxlength', shape.maxLength); }
+        startAt(el, fields, property['default']);
+      });
+    });
+  }
+  function bound(el, attr, value) {
+    if (typeof value === 'number' && !el.hasAttribute(attr)) el.setAttribute(attr, String(value));
+  }
+  function startAt(el, group, value) {
+    if (value === undefined || value === null || typeof value === 'object') return;
+    if (el.tagName === 'SELECT') {
+      var options = Array.prototype.slice.call(el.options);
+      if (options.some(function (option) { return option.hasAttribute('selected'); })) return;
+      options.forEach(function (option) { if (option.value === String(value)) option.defaultSelected = option.selected = true; });
+    } else if (el.type === 'checkbox') {
+      if (typeof value === 'boolean' && !el.hasAttribute('checked')) el.defaultChecked = el.checked = value;
+    } else if (el.type === 'radio') {
+      if (group.some(function (other) { return other.hasAttribute('checked'); })) return;
+      if (el.value === String(value)) el.defaultChecked = el.checked = true;
+    } else if (el.tagName === 'TEXTAREA') {
+      if (!el.defaultValue) el.defaultValue = String(value);
+    } else if (!el.hasAttribute('value')) {
+      el.setAttribute('value', String(value));
+    }
+  }
+
   function placeIcon(root, svg) {
     var heading = svg && root.querySelector('.plugin-hero h2');
     if (!heading) return;
@@ -1223,6 +1271,7 @@
       register(init.components && init.components.jobList, '<tlc-job-list>');
       var root = document.getElementById('tlc-plugin-root');
       root.innerHTML = init.html;
+      applyRequestModel(root);
       placeIcon(root, init.icon);
       if (init.layout !== 'fill') reportHeight(root);
       return runScripts(root).then(function () {

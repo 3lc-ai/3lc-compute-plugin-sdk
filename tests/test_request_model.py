@@ -147,6 +147,27 @@ def test_a_plugin_without_a_request_model_has_no_check_route(tmp_path: Path) -> 
         assert harness.post("/check", json_body={}).status_code in (404, 405)
 
 
+def test_the_page_carries_the_model_its_fields_start_from(tmp_path: Path) -> None:
+    import json
+
+    from tlc_plugin_sdk.asgi_app import request_schema_block
+
+    with PluginHarness(CutPlugin(), plugin_id="cut", config_root=tmp_path) as harness:
+        page = harness.get("/ui").text
+    block = request_schema_block(CutRequest)
+    assert page.startswith(block)
+    schema = json.loads(block.split(">", 1)[1].rsplit("</script>", 1)[0])
+    assert schema == CutRequest.model_json_schema()
+
+    class Sly(RunRequest):
+        """Never ends a page's script: </script><script>alert(1)</script>"""
+
+        tool = "sly"
+
+    assert block.count("</script>") == 1
+    assert request_schema_block(Sly).count("</") == 1, "only its own end"
+
+
 def test_the_tool_is_the_model() -> None:
     tool = request_tool(CutRequest)
     assert (tool.name, tool.title, tool.description, tool.operation.kind) == (

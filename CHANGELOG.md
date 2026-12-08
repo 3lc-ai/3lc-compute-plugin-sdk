@@ -193,7 +193,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   be a request's fields. `POST /check` answers a body with `{"ok": true, "title": …, "facts": …}`,
   the job's title-to-be and the plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}]}`, so a page
   and the host can ask before a job runs. When a job starts, its `title` output is
-  `request.title()` and its `request` output is the validated request.
+  `request.title()` and its `request` output is the validated request. The plugin's page starts from
+  it too: a field named as one of the model's properties gets its default and range (`minimum`,
+  `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
   of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
   with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it

@@ -22,6 +22,7 @@ the import-light :mod:`tlc_plugin_sdk` package surface — so
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +47,12 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
     from tlc_plugin_sdk.contract import ComputePlugin
 
     checks = isinstance(plugin, ComputePlugin) and plugin.request_model is not None
+    # The run's model, for the page: the runtime gives its fields their defaults and ranges from it.
+    model = (
+        request_schema_block(plugin.request_model)
+        if isinstance(plugin, ComputePlugin) and plugin.request_model is not None
+        else ""
+    )
 
     @get("/health", sync_to_thread=False)
     def health() -> dict[str, Any]:
@@ -80,9 +87,9 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
         # ``tlc-catalog`` class): most plugins never list provider offerings.
         scripts = [JOB_TRACKER_JS, CATALOG_TABLE_JS] if CATALOG_MARKER in raw else [JOB_TRACKER_JS]
         try:
-            return inject_scripts(raw, *scripts)
+            return model + inject_scripts(raw, *scripts)
         except ValueError:
-            return raw
+            return model + raw
 
     @get("/compute", sync_to_thread=True)
     def compute(request: Request[Any, Any, Any]) -> dict[str, Any]:
@@ -93,6 +100,23 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
     if isinstance(plugin, ComputePlugin) and plugin.request_model is not None:
         handlers.append(_check_handler(plugin, plugin.request_model))
     return handlers
+
+
+def request_schema_block(model: type[RunRequest]) -> str:
+    """The request model's JSON Schema as a page carries it: a data block the browser runtime reads and removes.
+
+    The runtime gives each of the page's fields named as a property its ``default``, ``minimum``/``maximum`` and
+    ``minLength``/``maxLength``, where the markup sets none, before the page's scripts run.
+
+    Args:
+        model: The plugin's ``request_model``.
+
+    Returns:
+        A ``<script type="application/json">`` element.
+
+    """
+    text = json.dumps(model.model_json_schema(), ensure_ascii=False).replace("</", "<\\/")
+    return f'<script type="application/json" data-tlc-request-schema>{text}</script>'
 
 
 def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteHandler:
