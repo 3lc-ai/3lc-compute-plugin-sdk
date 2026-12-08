@@ -29,7 +29,11 @@ class Part(BaseModel):
 
 
 class CutRequest(RunRequest):
-    """Cut a table into two parts."""
+    """Cut a table into two parts.
+
+    The first part takes first_pct of the rows,
+    the second the rest.
+    """
 
     tool = "cut"
     tool_title = "Cut a table"
@@ -148,7 +152,7 @@ def test_the_tool_is_the_model() -> None:
     assert (tool.name, tool.title, tool.description, tool.operation.kind) == (
         "cut",
         "Cut a table",
-        "Cut a table into two parts.",
+        "Cut a table into two parts.\n\nThe first part takes first_pct of the rows, the second the rest.",
         "job",
     )
     schema = tool.inputSchema

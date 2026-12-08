@@ -262,7 +262,8 @@ def request_tool(model: type[RunRequest]) -> Tool:
     return Tool(
         name=model.tool,
         title=model.tool_title or model.tool.replace("_", " ").capitalize(),
-        description=inspect.cleandoc(model.__doc__ or model.tool),
+        # A docstring's paragraphs, each on one line: the line breaks are the source's, not the reader's.
+        description=re.sub(r"(?<!\n)\n(?!\n)", " ", inspect.cleandoc(model.__doc__ or model.tool)),
         inputSchema=_without_generated_titles(model.model_json_schema(), model),
         operation=Operation("job"),
         jobOutputs=outputs or None,
