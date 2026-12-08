@@ -60,7 +60,7 @@ class RunRequest(BaseModel):
     docstring says what a job does (it becomes the MCP tool's description). Fields with the
     names of host keys are refused when the class is defined.
 
-    Class attributes:
+    Attributes:
         tool: The MCP tool's name (letters, digits, underscores); empty for no tool.
         tool_title: The tool's title, as a person reads it in an approval.
         outputs: The job outputs other programs read, by name: each one's type, a model or any

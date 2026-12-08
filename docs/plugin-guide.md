@@ -95,7 +95,8 @@ tlc_plugin_my_plugin/          # the default shape: a standalone venv-isolated p
 └── ...            # All plugin code lives here
 ```
 
-#For MCP access, [expose the same typed operations used by your UI](mcp.md). The manifest points to one generated tool document.
+A plugin whose job takes typed settings declares them once, as a request model, for its page, its job and its
+MCP tool: see [One model for the page, the job and the tool](#one-model-for-the-page-the-job-and-the-tool).
 
 ## 2. Write the manifest
 
@@ -1618,6 +1619,218 @@ consumer. Neither affects a local Unix-socket worker. Every worker also answers 
 (`{"active_jobs": n}`, read before a remote worker's machine is torn down) and
 `POST /jobs/cancel-all` (what a host calls after a restart it could not re-attach to);
 plugins implement neither.
+
+---
+
+## One model for the page, the job and the tool
+
+A job runs with one request. The page's form fills it in, `run_job` runs with it, the host checks it
+before the job starts, and the Assistant sends it as an MCP tool's arguments. Write it once, as a
+`RunRequest`, and each of them takes it from there: the page needs no defaults of its own, no check
+route and no start code, and the tool no schema written by hand. Split (`tlc_plugin_splitter` in
+[3lc-compute-plugins](https://github.com/3lc-ai/3lc-compute-plugins)) is built this way; the
+examples below are cut down from it.
+
+### The model
+
+```python
+from collections.abc import Mapping
+from typing import Any, ClassVar, Literal
+
+from pydantic import BaseModel, Field, model_validator
+from tlc_plugin_sdk.request import RunRequest
+
+
+class SplitTable(BaseModel):
+    """One table a split made."""
+
+    name: str = Field(description="train, val or test")
+    url: str = Field(description="The new table's URL")
+    rows: int
+
+
+class SplitRequest(RunRequest):
+    """Split a 3LC table into train, validation and test tables.
+
+    The new tables reference the source's rows without copying them. The job reports the tables it
+    made as `splits`.
+    """
+
+    tool: ClassVar[str] = "split"
+    tool_title: ClassVar[str] = "Split a table"
+    outputs: ClassVar[Mapping[str, Any]] = {"splits": list[SplitTable]}
+
+    table_url: str = Field(min_length=1, description="The table to split")
+    mode: Literal["random", "stratified"] = Field("random", description="How to split: random or stratified")
+    train_pct: int = Field(70, ge=1, le=98, description="The train part's percentage")
+    val_pct: int = Field(20, ge=1, le=98, description="The validation part's percentage")
+    test_pct: int = Field(10, ge=0, le=98, description="The test part's percentage")
+    seed: int = Field(42, ge=0, description="The same seed and table make the same split")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> "SplitRequest":
+        total = self.train_pct + self.val_pct + self.test_pct
+        if total != 100:
+            raise ValueError(f"Train, validation and test add up to {total}%, not 100%")
+        return self
+
+    def title(self) -> str:
+        return f"{table_label(self.table_url)} · {self.train_pct}/{self.val_pct}/{self.test_pct}"
+```
+
+- **The fields are the run body's keys**, and the model is closed: a key it doesn't name is refused.
+  The host's own keys (`HOST_KEYS`, and every key that starts with `_`) are removed before the
+  model sees a body, and a model that names one as a field is refused when its class is defined.
+- **Write the docstring and the descriptions for someone who has never seen the page.** They are
+  the tool's description and its arguments' as the Assistant reads them.
+- **A validator's message is the sentence a person reads**, on the page, as the job's error, and
+  as the tool's answer: say what to do. Raised in a field validator it is that field's problem;
+  in a model validator, the request's.
+- **Turn the page's shapes in a `mode="before"` validator**, not in the page: Split's counts are
+  typed as text (`"100, 500 1000"`) and its validator splits them into numbers, so the page sends the
+  field as it is and a tool call sends a list.
+- **`title()` names the job** on its card, in the Queue and on the approval card: what tells two
+  jobs apart at a glance. Empty leaves the plugin's name.
+- **`outputs` names what the job reports** with `ctx.output(name, value)`, and its type: the
+  tool's `jobOutputs`, and the shape of the job's results.
+
+### The plugin
+
+```python
+from tlc_plugin_sdk import ComputePlugin, JobContext
+from tlc_plugin_sdk.request import RequestProblems
+
+
+class SplitterPlugin(ComputePlugin):
+    request_model = SplitRequest
+
+    def check(self, request: SplitRequest) -> dict[str, Any]:
+        """What the split would make: the rows each part gets."""
+        return plan(open_table(request), request).facts()
+
+    def run_job(self, ctx: JobContext) -> None:
+        request: SplitRequest = ctx.request
+        table = open_table(request)
+        made = cut(ctx, table, plan(table, request))
+        ctx.result(summary(request, made))
+
+
+def open_table(request: SplitRequest) -> Any:
+    try:
+        return tlc.Table.from_url(request.table_url)
+    except Exception:
+        raise RequestProblems.one("The table can't be opened: choose a table that exists", "table_url") from None
+```
+
+- **The worker checks every run body against `request_model` before `run_job`.** A body it refuses
+  fails the job with its sentences, one per field, and `run_job` is not called. `ctx.request` is
+  the validated model, and the job's `request` output, so its card shows what it ran with.
+- **`check(request)` is what the job would find before it changes anything**: open the table,
+  plan the parts. It answers facts, plain values the page shows and the approval card lists, or
+  raises `RequestProblems` for what the model alone can't see (a table that doesn't exist, no label
+  column to stratify by): `RequestProblems.one(message, field)`, or a list of problems. Let
+  `run_job` go through the same code, so the job refuses what the check refuses, in the same words.
+- **Keep `check()` quick.** It runs when the page opens, after each edit, and before every tool
+  call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts"}`,
+  or `{"ok": false, "problems": [{"field", "message"}]}`.
+
+### The page
+
+Name each field after the model's field it fills, give it an `id` and a `<label for>`, and leave
+the defaults, ranges and `selected` out of the markup:
+
+```html
+<label class="form-label required" for="split-table-url">Source Table</label>
+<tlc-table-field id="split-table-url" name="table_url" required></tlc-table-field>
+
+<label class="form-label" for="split-mode">Split</label>
+<select id="split-mode" name="mode" class="form-control">
+  <option value="random">Random: shuffle all rows</option>
+  <option value="stratified">Stratified: keep each class's share</option>
+</select>
+
+<label for="split-train">Train</label>
+<input type="range" id="split-train" name="train_pct">
+<!-- val_pct, test_pct, seed alike -->
+
+<button type="button" class="btn btn-primary" id="split-run" disabled>Split Table</button>
+<div id="split-why" class="text-sm text-muted"></div>
+<tlc-job-list heading="Split table jobs"></tlc-job-list>
+```
+
+```javascript
+var API = window.PLUGIN_API;
+var run = document.getElementById('split-run');
+var why = document.getElementById('split-why');
+var checked = null, starting = false;
+
+function gate() {
+  var reason = checked && !checked.ok ? checked.text : '';
+  run.disabled = starting || !document.getElementById('split-table-url').value || !!reason;
+  why.textContent = reason;
+}
+
+API.state.check(function (verdict) {
+  checked = verdict;
+  showFacts(verdict && verdict.ok ? verdict.facts : {});
+  gate();
+});
+
+run.addEventListener('click', function () {
+  starting = true;
+  gate();
+  API.state.start().catch(function (error) {
+    API.showToast(error.message || 'The split could not start. Try again in a moment.', 'error');
+  }).then(function () { starting = false; gate(); });
+});
+```
+
+- **The runtime starts the form from the model.** Each field named after one of its properties gets
+  the property's default, and its `minimum`, `maximum` or `maxLength` where the markup sets none,
+  before the page's scripts run. A kept page then gets its form back over those, so a person who
+  left the page finds it as they left it.
+- **`API.state.check(onVerdict)`** asks the plugin's check when the page starts and 300 ms after
+  each edit. `onVerdict` hears `null` while no answer holds for the form as it is, then the
+  answer; a refusal's `text` is its problems as one sentence, each field named by its label.
+  Nothing is asked while a field the model requires is empty.
+- **`API.state.start()`** starts the job with the form (`API.state.values()`, typed: a number
+  field sends a number) and rejects with the service's reason. The job names itself (`title()`),
+  and `<tlc-job-list>` shows it from the first second.
+- **A field that only some modes use** stays in the form and is shown or hidden by the page; the
+  model ignores what its mode doesn't read, or says why it needs it.
+
+See the [browser runtime](browser-runtime.md) for `state.values`, `state.check` and `state.start`.
+
+### The tool
+
+Name the tool's document in the manifest and write it from the model:
+
+```toml
+[mcp]
+tools = "mcp-tools.json"
+```
+
+```bash
+python -m tlc_plugin_sdk.mcp src/tlc_plugin_splitter
+```
+
+A test keeps it current (`stale_tools`, see [Exposing plugin tools](mcp.md)). A call goes through
+the plugin's check first: a refusal is the answer the Assistant gets, in the check's words, and an
+accepted call is shown to the person for approval with the job's title and the check's facts.
+The job it starts runs exactly as one started from the page.
+
+What the page itself can do while it is open (show a part, look at a chart) is a page tool,
+offered by the page with `PLUGIN_API.tools.handle` ([Page tools](mcp.md#page-tools)); a job is
+always the model's tool.
+
+### Testing it
+
+- The tool's document is current: `assert stale_tools(PLUGIN_DIR) is None`.
+- The page names the model's fields: its options are the model's `Literal`, and every `name` in
+  the form is one of the model's fields.
+- The check, through `PluginHarness`: `harness.post("/check", json_body=body).json()` answers the
+  facts for a good body and the problems, by field, for a bad one.
+- The job with a real `JobContext`: a body the model refuses fails before anything is written.
 
 ---
 
