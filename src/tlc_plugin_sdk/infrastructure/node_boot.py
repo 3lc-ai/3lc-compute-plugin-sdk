@@ -53,8 +53,10 @@ from tlc_plugin_sdk.infrastructure.boot import (
     InvalidBootInput,
     apply_boot_progress,
     apt_block,
+    checked_schemes,
     core_spec,
     env_key,
+    host_wheels,
     index_install_flags,
     preamble,
     read_boot_lines,
@@ -570,6 +572,7 @@ def render_node_script(
     wheel_urls: Sequence[str] = (),
     download_command: str = "",
     wheel_fallback: bool = True,
+    wheel_schemes: Sequence[str] | None = None,
     terminate_command: str = "",
     files: Mapping[str, str] | None = None,
     before_install: str = "",
@@ -601,11 +604,18 @@ def render_node_script(
             downloaded as written, else those ``settings_env`` names. A provider whose download command
             takes another address than the host writes (an ``https://`` endpoint for an ``abfss://`` URL,
             say) passes the host's wheels here in that form.
+            A provider that passes addresses owns the choice between the host's wheels and its configured
+            ones, and ``wheel_schemes`` is then not consulted.
         download_command: Shell that downloads the URL ``$1`` into the directory ``$2`` with the machine's
             identity. Needed with ``wheel_urls``.
         wheel_fallback: When a download fails after three tries, install from the index instead of failing.
             Never when the host names wheels, whoever passes their addresses. A file with another digest
             than its address names always fails the boot.
+        wheel_schemes: The URL schemes ``download_command`` fetches (``["s3"]``). When a wheel the host
+            selects (:data:`AGENT_WHEEL_URLS_ENV`) is on any other scheme, the host's wheels are all left
+            out, the script says so, and the node installs as if the host had sent none. ``None`` takes
+            every host wheel. Not consulted when ``wheel_urls`` are passed: the provider then owns the
+            host's addresses.
         terminate_command: Shell that removes this machine at its provider, which the agent runs when nothing
             has talked to it for the idle TTL (``TLC_NODE_TERMINATE_CMD``, through
             :attr:`NodeLayout.terminate_script`). A layout with :attr:`NodeLayout.power_off` tries it three
@@ -633,6 +643,7 @@ def render_node_script(
         InvalidBootInput: An environment name or value, a directive, a requirement, a wheel address or a file
             cannot go into the script, or a parameter a chosen option needs is missing.
     """
+    checked_schemes(wheel_schemes)
     if terminate_command.strip() and layout.start == "none":
         msg = "A node whose agent the provider starts gets its terminate command from the provider"
         raise InvalidBootInput(msg)
@@ -667,21 +678,27 @@ def render_node_script(
             terminate += _deadline_block(layout, address, int(request.agent_port))
             on_failure = _failure_block(layout)
     # Wheels the host names are the build that must run: a download that fails ends the boot. The provider's
-    # own addresses for them are the ones its download command fetches.
-    host_wheels = wheel_directives(request.env)
-    if host_wheels:
-        wheel_fallback = False
-    if not wheel_urls:
-        wheel_urls = host_wheels or wheel_directives(settings_env or {})
+    # own addresses for them are the ones its download command fetches. Without any, the host's are downloaded
+    # as written, unless the download command cannot fetch them: then the node installs as if it had named none.
+    left_out = ""
+    if wheel_urls:
+        if wheel_directives(request.env):
+            wheel_fallback = False
+    else:
+        selected, left_out = host_wheels(request.env, schemes=wheel_schemes)
+        if selected:
+            wheel_urls, wheel_fallback = selected, False
+        else:
+            wheel_urls = wheel_directives(settings_env or {})
     spec = requirement_spec(request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION)
     core = core_spec(install_env, default="")
     venv = shell_path(layout.venv)
     targets: list[str] = []
-    wheels = ""
+    wheels = left_out
     if wheel_urls:
         holds_agent = any(_is_agent_wheel(address) for address in wheel_urls)
         fallback = None if not wheel_fallback else [spec] if holds_agent else []
-        wheels = wheels_block(wheel_urls, download_command, label="agent wheels", fallback=fallback)
+        wheels += wheels_block(wheel_urls, download_command, label="agent wheels", fallback=fallback)
         targets.append('"${INSTALL[@]}"')
         if not holds_agent:
             targets.append(shlex.quote(spec))

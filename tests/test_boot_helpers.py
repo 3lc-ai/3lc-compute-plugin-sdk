@@ -209,3 +209,87 @@ def test_render_clears_undeclared_inherited_node_controls(layout):
         },
     )
     assert result.stdout == ("explicit||" if layout.inherit_env else "||")
+
+
+_LEFT_OUT = 'report "host wheels left out: this machine cannot download them"\n'
+
+
+def _node_script_with_host_wheels(*addresses, **kwargs):
+    return render_node_script(
+        request(env={"TLC_NODE_AGENT_WHEEL_URLS": ",".join(addresses)}),
+        layout=USER,
+        default_compute_spec="3lc-compute",
+        download_command='aws s3 cp "$1" "$2"',
+        **kwargs,
+    )
+
+
+def test_a_host_wheel_on_a_scheme_the_provider_fetches_is_kept_and_cannot_fall_back():
+    wheel = pin_wheel("s3://bucket/wheels/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    script = _node_script_with_host_wheels(wheel, wheel_schemes=["S3"])
+    assert "s3://bucket/wheels/3lc_compute-1-py3-none-any.whl" in script
+    assert "a download failed after three tries" in script
+    assert script == _node_script_with_host_wheels(wheel)
+    assert "left out" not in script
+
+
+def test_a_host_wheel_on_another_scheme_is_left_out_and_the_node_installs_from_the_index():
+    foreign = pin_wheel("abfss://wheels@account.dfs.core.windows.net/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    script = _node_script_with_host_wheels(foreign, wheel_schemes=["s3"])
+    assert "abfss://" not in script
+    assert "downloading agent wheels" not in script
+    # But for the line that says so, the script is the one of a request whose host selected no wheels.
+    assert script.count(_LEFT_OUT) == 1
+    assert script.replace(_LEFT_OUT, "") == _node_script_with_host_wheels("")
+    # Without wheel_schemes the wheel is taken, whatever its scheme.
+    assert (
+        "abfss://wheels@account.dfs.core.windows.net/3lc_compute-1-py3-none-any.whl"
+        in _node_script_with_host_wheels(foreign)
+    )
+
+
+def test_one_host_wheel_on_another_scheme_leaves_out_all_of_them():
+    fetched = pin_wheel("s3://bucket/wheels/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    foreign = pin_wheel("gs://bucket/wheels/3lc_compute_plugin_sdk-1-py3-none-any.whl", "b" * 64)
+    script = _node_script_with_host_wheels(fetched, foreign, wheel_schemes=["s3"])
+    assert "s3://" not in script and "gs://" not in script
+    assert script.replace(_LEFT_OUT, "") == _node_script_with_host_wheels("")
+    assert "s3://" in _node_script_with_host_wheels(fetched, foreign, wheel_schemes=["s3", "gs"])
+    # A wheel address is checked whether or not it is then left out.
+    with pytest.raises(InvalidBootInput, match="has no digest"):
+        _node_script_with_host_wheels("gs://bucket/extra-1-py3-none-any.whl", wheel_schemes=["s3"])
+
+
+def test_the_settings_wheels_keep_their_fallback_when_the_host_s_are_left_out():
+    foreign = pin_wheel("abfss://wheels@account.dfs.core.windows.net/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    own = pin_wheel("s3://bucket/own/3lc_compute-2-py3-none-any.whl", "c" * 64)
+    script = _node_script_with_host_wheels(
+        foreign, wheel_schemes=["s3"], settings_env={"TLC_NODE_AGENT_WHEEL_URLS": own}
+    )
+    assert "s3://bucket/own/3lc_compute-2-py3-none-any.whl" in script
+    assert "agent wheels unavailable: installing from the index" in script
+    assert script.index(_LEFT_OUT) < script.index("downloading agent wheels")
+
+
+def test_wheel_schemes_do_not_judge_the_addresses_a_provider_passes_for_the_host_s_wheels():
+    host = pin_wheel("abfss://wheels@account.dfs.core.windows.net/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    mapped = pin_wheel("https://account.blob.core.windows.net/wheels/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    # The schemes are those of what the download command fetches, which the host did not write.
+    script = _node_script_with_host_wheels(host, wheel_schemes=["https"], wheel_urls=[mapped], wheel_fallback=True)
+    assert "https://account.blob.core.windows.net/wheels/3lc_compute-1-py3-none-any.whl" in script
+    assert "abfss://" not in script and "left out" not in script
+    # They are the host's wheels: a download that fails ends the boot.
+    assert "installing from the index" not in script
+    assert script == _node_script_with_host_wheels(host, wheel_urls=[mapped])
+
+
+@pytest.mark.parametrize("schemes", ["s3", ["s3://"], [""], ["s3", "my bucket"], [None], ["3s"]])
+def test_wheel_schemes_is_a_list_of_url_schemes(schemes):
+    wheel = pin_wheel("s3://bucket/wheels/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    with pytest.raises(InvalidBootInput, match="A wheel scheme is a URL scheme such as s3"):
+        _node_script_with_host_wheels(wheel, wheel_schemes=schemes)
+    with pytest.raises(InvalidBootInput, match="A wheel scheme is a URL scheme such as s3"):
+        _node_script_with_host_wheels(wheel_schemes=schemes)
+    # Also when the provider passes its own addresses, and the schemes are then not consulted.
+    with pytest.raises(InvalidBootInput, match="A wheel scheme is a URL scheme such as s3"):
+        _node_script_with_host_wheels(wheel_schemes=schemes, wheel_urls=[wheel])

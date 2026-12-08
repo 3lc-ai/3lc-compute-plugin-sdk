@@ -685,3 +685,42 @@ def wheel_directives(env: Mapping[str, str]) -> tuple[str, ...]:
     for address in addresses:
         pinned_wheel(address)
     return addresses
+
+
+_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+
+#: What a script reports when the host selected wheels and none of them is installed (:func:`host_wheels`).
+_HOST_WHEELS_LEFT_OUT = "host wheels left out: this machine cannot download them"
+
+
+def checked_schemes(schemes: Sequence[str] | None) -> frozenset[str] | None:
+    """The URL schemes a provider's download command fetches, in lower case; ``None`` stays ``None``.
+
+    Raises:
+        InvalidBootInput: ``schemes`` is a string or holds what is not a URL scheme.
+    """
+    if schemes is None:
+        return None
+    if isinstance(schemes, str) or not all(isinstance(s, str) and _URL_SCHEME.fullmatch(s) for s in schemes):
+        msg = "A wheel scheme is a URL scheme such as s3, and wheel_schemes is a list of them"
+        raise InvalidBootInput(msg)
+    return frozenset(scheme.lower() for scheme in schemes)
+
+
+def host_wheels(env: Mapping[str, str], *, schemes: Sequence[str] | None) -> tuple[tuple[str, ...], str]:
+    """The wheels the host selected that a machine installs, and the script line for when it installs none.
+
+    ``schemes`` is the URL schemes a provider's download command fetches (``["s3"]``); ``None`` takes every
+    wheel. The host's wheels are one build, so when any of them is on another scheme the machine could not
+    download the whole set: all of them are left out, as if the host had sent none, and the second value is
+    the shell line that reports it (``""`` otherwise).
+
+    Raises:
+        InvalidBootInput: A wheel address has no digest, or ``schemes`` is a string or holds what is not a
+            URL scheme.
+    """
+    addresses = wheel_directives(env)
+    fetched = checked_schemes(schemes)
+    if fetched is None or all(address.partition("://")[0].lower() in fetched for address in addresses):
+        return addresses, ""
+    return (), f'report "{_HOST_WHEELS_LEFT_OUT}"\n'
