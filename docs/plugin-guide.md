@@ -859,6 +859,42 @@ nodes=NodeCapabilities(
   prefill itself from a node to copy, and `for_plugin` when it can start a node for a plugin that
   is waiting and hand the node back.
 
+**The page's shared parts.** The Connection comes first, since it decides what the rest can offer;
+size and location follow in the order your page finds clearest. Give any element of the fragment
+the class `tlc-node-pickers` and the worker injects `window.TlcNodePickers` ahead of your script:
+
+```javascript
+const API = window.PLUGIN_API;
+const connection = await API.connections.choose();          // the Hub's chooser: {id, name}, or null when closed
+if (!connection) return;
+const sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
+  connectionId: connection.id, kinds: ['gpu', 'cpu'],
+  onSelect: offer => places.setNodeType(offer ? offer.id : ''),   // the places this size is offered
+});
+const places = TlcNodePickers.locations(document.getElementById('location'), {
+  connectionId: connection.id, label: 'Region',
+  onChange: id => sizes.setLocation(id),                           // the price follows the location
+});
+```
+
+- **`TlcNodePickers.sizes`** lists your `catalog` answer as the chosen Connection: the typed facts
+  of every offer, your own `columns` (a `num` column sorts, a `text` column is searched), the
+  price per hour in the offer's own currency and whether it can start now, with a search box and
+  filters on the typed facts. An unknown price shows "—"; prices are never converted.
+  `onSelect(offer)` hears the chosen offer, again when a new location reprices it, and `null` when
+  it is no longer listed.
+- **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
+  Connection's default (the answer's `default`) selected and the places the size is not offered
+  disabled. A provider that answers no default gets a first entry that leaves the choice to it.
+- Both wait while `connectionId` is `null`, say that they are loading, and show a failed lookup
+  with Retry. Each lookup takes out a grant for the Connection, so answers are kept per
+  Connection for the page's life; `reload()` asks again.
+- **Check and start** are the page's own: `API.nodes.check(request)` answers your `check_node`
+  list, and `API.intent.get()` / `API.intent.done(node)` read what the Hub opened the page for and
+  hand the started node back. Feature-detect each call (`API.has('nodes.check')`).
+
+See `tlc_plugin_sdk/shared/node_pickers.py` for every option and handle method.
+
 #### The node boot script
 
 The SDK renders the script that turns a fresh machine into a node:
@@ -1641,7 +1677,8 @@ plugin remote-ready; all are optional locally and additive:
 details, unavailable})` renders a sortable, searchable table with one action button per row and
 a row that opens to the details you return; `handle.update(rows)` re-renders with fresh data
 and keeps the sort, search and open rows. Column types: `text` (with an optional `sub` line),
-`num` (right-aligned, optional `unit`), `price` (`$/h`, missing prices sort last), `status`
+`num` (right-aligned, optional `unit`), `price` (per hour in the row's `currency`, US dollars
+when none is given; missing prices sort last), `status`
 (a coloured dot from `column.status(row)` → `{level: ok|warn|bad|muted, text}`). See
 `tlc_plugin_sdk/shared/catalog_table.py` for the full option list.
 

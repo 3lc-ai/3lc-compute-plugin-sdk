@@ -52,7 +52,17 @@ def test_catalog_script_is_injected_only_for_fragments_that_use_it() -> None:
 
 
 def test_catalog_script_exports_the_documented_surface() -> None:
-    for name in ("mount:", "update:", "setSelected:", "getSelected:", "setQuery:", "destroy:", "money:"):
+    for name in (
+        "mount:",
+        "update:",
+        "refresh:",
+        "bar:",
+        "setSelected:",
+        "getSelected:",
+        "setQuery:",
+        "destroy:",
+        "money:",
+    ):
         assert name in CATALOG_TABLE_JS, name
     assert "if (window.TlcCatalog) { return; }" in CATALOG_TABLE_JS  # idempotent across fragments
 

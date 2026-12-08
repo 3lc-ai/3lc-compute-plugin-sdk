@@ -1,0 +1,301 @@
+# Copyright 2026 3LC Inc.
+# SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501 — the embedded JS keeps its own line lengths
+"""The size and location pickers in a real browser, over a made-up provider.
+
+Run with ``uv run --with playwright pytest tests/test_node_pickers_browser.py``.
+The browser CI job installs Chromium explicitly; a missing browser is a failure.
+"""
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from node_pickers_page import pickers_page
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+_MOUNT_BOTH = """() => {
+  window.told = [];
+  window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: 'c1', kinds: ['gpu', 'cpu'],
+    onSelect: offer => { told.push(['size', offer && offer.id, offer && offer.hourly]); places.setNodeType(offer ? offer.id : ''); } });
+  window.places = TlcNodePickers.locations(document.getElementById('place'), { connectionId: 'c1', label: 'Region',
+    onChange: (id, place) => { told.push(['place', id, place && place.label]); sizes.setLocation(id); } });
+}"""
+
+
+@pytest.fixture
+def page() -> Iterator[Any]:
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": 1100, "height": 800})
+        page.set_content(pickers_page())
+        yield page
+        browser.close()
+
+
+def _settled(page: Any) -> None:
+    page.wait_for_function(
+        "!document.querySelector('[aria-busy]') && document.querySelectorAll('#sizes tr.tcl-row').length > 0"
+    )
+
+
+def _cells(page: Any, size: str) -> list[str]:
+    cells: list[str] = page.locator(f'#sizes tr.tcl-row[data-id="{size}"] td').all_inner_texts()
+    return [" ".join(cell.split()) for cell in cells]
+
+
+def _shown(page: Any) -> list[str]:
+    return [row.get_attribute("data-id") or "" for row in page.locator("#sizes tr.tcl-row").all()]
+
+
+def _calls(page: Any, what: str) -> list[list[str]]:
+    calls: list[list[str]] = page.evaluate("window.calls")
+    return [call for call in calls if call[0] == what]
+
+
+def test_sizes_show_typed_facts_prices_in_their_currency_and_provider_text_as_text(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    assert _cells(page, "NC4as_T4_v3") == [
+        "",
+        "NC4as T4 v3 RECOMMENDED NC4as_T4_v3 · Entry GPU",
+        "T4",
+        "1",
+        "16GB",
+        "4",
+        "28GB",
+        "180",
+        "NCas",
+        "$0.53/h",
+        "Available",
+    ]
+    # A size without a price shows a dash, never a zero; what the provider cannot tell is said so.
+    unknown = _cells(page, "ND96_H100")
+    assert unknown[-2:] == ["—", "Not known"]
+    assert unknown[1].startswith('<img src=x onerror="window.pwned=1">')
+    assert unknown[8] == "<b>NDs</b>"
+    assert page.locator("#sizes img, #sizes b").count() == 0
+    assert page.evaluate("window.pwned") is None
+    assert _cells(page, "NC48ads_A100_v4")[-1] == "Quota: 0 of 48 vCPUs"
+    assert _cells(page, "NC24ads_A10_v4")[-1] == "Low stock"
+
+
+def test_a_num_column_sorts_and_a_text_column_is_searched(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    disk = page.locator("#sizes th", has_text="Disk (GB)")
+    family = page.locator("#sizes th", has_text="Family")
+    assert disk.get_attribute("aria-sort") == "none"
+    assert family.get_attribute("aria-sort") is None
+    assert family.get_attribute("tabindex") is None
+    disk.click()
+    assert _shown(page) == ["NC48ads_A100_v4", "NC24ads_A10_v4", "NC4as_T4_v3", "ND96_H100"]
+    family.click()
+    assert disk.get_attribute("aria-sort") == "descending"
+    page.fill("#sizes input[type=search]", "ncads")
+    assert _shown(page) == ["NC48ads_A100_v4", "NC24ads_A10_v4"]
+    # Prices sort cheapest first, with the unknown price last.
+    page.fill("#sizes input[type=search]", "")
+    page.locator("#sizes th", has_text="Price").click()
+    assert _shown(page) == ["NC4as_T4_v3", "NC24ads_A10_v4", "NC48ads_A100_v4", "ND96_H100"]
+
+
+def test_filters_on_the_typed_facts(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    labels = [" ".join(text.split()) for text in page.locator("#sizes .tnp-filters label").all_inner_texts()]
+    assert labels == [
+        "Min GPUs",
+        "Min GPU memory (GB)",
+        "Min vCPUs",
+        "Min RAM (GB)",
+        "Max price per hour (USD)",
+        "Available only",
+    ]
+    page.get_by_label("Min GPUs").fill("2")
+    assert _shown(page) == ["NC48ads_A100_v4", "ND96_H100"]
+    page.get_by_label("Min GPUs").fill("")
+    page.get_by_label("Min GPU memory (GB)").fill("24")
+    page.get_by_label("Min vCPUs").fill("24")
+    page.get_by_label("Min RAM (GB)").fill("200")
+    assert _shown(page) == ["NC24ads_A10_v4", "NC48ads_A100_v4", "ND96_H100"]
+    # A size whose price is unknown does not pass a price filter.
+    page.get_by_label("Max price per hour (USD)").fill("7.5")
+    assert _shown(page) == ["NC24ads_A10_v4", "NC48ads_A100_v4"]
+    page.get_by_label("Available only").check()
+    assert _shown(page) == ["NC24ads_A10_v4"]
+    assert page.locator("#sizes .tcl-count").inner_text() == "1 of 4 sizes"
+    page.get_by_label("Min vCPUs").fill("500")
+    assert page.locator("#sizes .tcl-empty").inner_text() == "Nothing matches the filters."
+
+
+def test_the_kind_switch_asks_for_the_other_kind_and_currencies_are_never_mixed(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    page.get_by_label("CPU", exact=True).check()
+    page.wait_for_selector('#sizes tr.tcl-row[data-id="D4s_v5"]')
+    assert _calls(page, "catalog")[-1] == ["catalog", "c1", "cpu", "westeurope"]
+    assert page.locator("#sizes thead th").all_text_contents()[:3] == ["Use", "Size▲", "vCPUs▲"]
+    assert _cells(page, "D4s_v5")[-2] == "€0.19/h"
+    assert _cells(page, "D8s_v5")[-2] == "NOK 0.38/h"
+    # A price of zero is an unknown price.
+    assert _cells(page, "free")[-2:] == ["—", "Not known"]
+    # Two currencies: no price filter, and a sort by price keeps each currency apart.
+    assert "Max price" not in page.locator("#sizes .tnp-filters").inner_text()
+    page.locator("#sizes th", has_text="Price").click()
+    page.locator("#sizes th", has_text="Price").click()
+    assert _shown(page) == ["D4s_v5", "D8s_v5", "free"]
+
+
+def test_the_location_follows_the_size_and_the_price_follows_the_location(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    # The Connection's default is selected, and the catalog asked without a location answers for it.
+    region = page.get_by_label("Region")
+    assert region.input_value() == "westeurope"
+    assert region.locator("option:checked").inner_text() == "West Europe (default)"
+    assert _calls(page, "catalog") == [["catalog", "c1", "gpu", ""]]
+    assert page.evaluate("told") == [["place", "westeurope", "West Europe"]]
+
+    page.locator('#sizes tr.tcl-row[data-id="NC4as_T4_v3"]').click()
+    page.wait_for_function("calls.length === 3")
+    assert page.locator('#sizes tr.tcl-row[data-id="NC4as_T4_v3"] input').is_checked()
+    assert page.evaluate("sizes.getSelected().id") == "NC4as_T4_v3"
+    assert _calls(page, "locations")[-1] == ["locations", "c1", "NC4as_T4_v3"]
+    page.wait_for_function("!document.querySelector('[aria-busy]')")
+    options = region.locator("option")
+    assert options.all_inner_texts() == [
+        "West Europe (default)",
+        "Norway East · Low stock",
+        "East US · not offered for this size",
+    ]
+    assert [option.is_disabled() for option in options.all()] == [False, False, True]
+
+    # Another place: the catalog is asked again, the choice stays and the page hears its new price.
+    region.select_option("norwayeast")
+    page.wait_for_function("told.length === 4")
+    assert _calls(page, "catalog")[-1] == ["catalog", "c1", "gpu", "norwayeast"]
+    assert page.evaluate("told.slice(1)") == [
+        ["size", "NC4as_T4_v3", 0.53],
+        ["place", "norwayeast", "Norway East"],
+        ["size", "NC4as_T4_v3", 0.66],
+    ]
+    assert _cells(page, "NC4as_T4_v3")[-2] == "$0.66/h"
+    # Back again: what was answered is kept for the page's life.
+    before = page.evaluate("calls.length")
+    region.select_option("westeurope")
+    page.wait_for_function("told.length === 6")
+    assert page.evaluate("calls.length") == before
+    assert _cells(page, "NC4as_T4_v3")[-2] == "$0.53/h"
+
+
+def test_a_size_not_offered_where_chosen_falls_back_to_the_default_location(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    page.get_by_label("Region").select_option("norwayeast")
+    page.wait_for_function("sizes.getSelected() === null && calls.length === 3")
+    _settled(page)
+    assert "ND96_H100" not in _shown(page)
+    page.get_by_label("Region").select_option("westeurope")
+    page.wait_for_selector('#sizes tr.tcl-row[data-id="ND96_H100"]')
+    page.locator('#sizes tr.tcl-row[data-id="ND96_H100"] input').check()
+    page.wait_for_function("!document.querySelector('[aria-busy]')")
+    assert page.get_by_label("Region").input_value() == "westeurope"
+    assert page.get_by_label("Region").locator("option:disabled").count() == 2
+    # The page may not choose a place the size is not offered in.
+    assert page.evaluate("places.setValue('norwayeast')") is False
+    # The chosen size is gone from another place's catalog: the page hears that nothing is chosen.
+    page.evaluate("sizes.setLocation('norwayeast')")
+    page.wait_for_function("sizes.getSelected() === null")
+    assert page.evaluate("told[told.length - 1]") == ["size", None, None]
+
+
+def test_lookups_are_kept_per_connection_and_a_failed_one_is_asked_again(page: Any) -> None:
+    page.evaluate("window.fail = 'The Connection may not list sizes.'")
+    page.evaluate(
+        "() => { window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: null }); }"
+    )
+    assert page.locator("#sizes .tnp-status").inner_text() == "Choose a Connection to see its sizes."
+    assert page.evaluate("calls.length") == 0
+    page.evaluate("sizes.setConnection('c1')")
+    alert = page.locator("#sizes [role=alert]")
+    alert.wait_for()
+    assert alert.locator("span").inner_text() == "The Connection may not list sizes."
+    page.evaluate("window.fail = ''")
+    alert.get_by_role("button", name="Retry").click()
+    _settled(page)
+    assert _calls(page, "catalog") == [["catalog", "c1", "gpu", ""], ["catalog", "c1", "gpu", ""]]
+    # A second picker on the same Connection reads what the first was answered; another Connection asks.
+    page.evaluate(
+        "() => { sizes.destroy(); window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: 'c1', value: 'NC24ads_A10_v4' }); }"
+    )
+    _settled(page)
+    assert len(_calls(page, "catalog")) == 2
+    assert page.evaluate("sizes.getSelected().id") == "NC24ads_A10_v4"
+    page.evaluate("sizes.setConnection('c2')")
+    page.wait_for_function("calls.length === 3")
+    assert _calls(page, "catalog")[-1] == ["catalog", "c2", "gpu", ""]
+    # reload() asks the provider again.
+    _settled(page)
+    page.evaluate("sizes.reload()")
+    page.wait_for_function("calls.length === 4")
+    # A lookup that fails takes the list away; Retry brings it back with the same size chosen.
+    _settled(page)
+    page.evaluate("window.fail = 'The cloud did not answer.'")
+    page.evaluate("sizes.reload()")
+    alert.wait_for()
+    assert page.locator("#sizes tr.tcl-row").first.is_hidden()
+    assert page.evaluate("sizes.getSelected()") is None
+    page.evaluate("window.fail = ''")
+    alert.get_by_role("button", name="Retry").click()
+    page.wait_for_function("sizes.getSelected() && sizes.getSelected().id === 'NC24ads_A10_v4'")
+    assert page.locator("#sizes tr.tcl-row").first.is_visible()
+
+
+def test_a_provider_without_a_default_location_is_left_the_choice(page: Any) -> None:
+    page.evaluate(
+        "() => { window.places = TlcNodePickers.locations(document.getElementById('place'), { connectionId: 'runpod' }); }"
+    )
+    page.wait_for_function("!document.querySelector('[aria-busy]')")
+    location = page.get_by_label("Location")
+    assert location.locator("option").all_inner_texts() == ["Chosen by the provider", "eu-ro-1 · High"]
+    assert location.input_value() == ""
+    assert page.evaluate("places.setValue('eu-ro-1')") is True
+    assert page.evaluate("places.getValue()") == "eu-ro-1"
+
+
+def test_the_keyboard_chooses_a_size(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    page.get_by_label("Choose NC4as T4 v3").focus()
+    page.keyboard.press("Space")
+    page.wait_for_function("sizes.getSelected() && sizes.getSelected().id === 'NC4as_T4_v3'")
+    page.keyboard.press("ArrowDown")
+    page.wait_for_function("sizes.getSelected().id === 'NC24ads_A10_v4'")
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Choose NC24ads A10 v4"
+
+
+def test_the_catalog_table_prices_in_a_currency_and_keeps_its_details_and_default(page: Any) -> None:
+    money = "(v, c) => TlcCatalog.money(v, c)"
+    assert page.evaluate(f"({money})(1.2)") == "$1.20/h"
+    assert page.evaluate(f"({money})(0.085, 'EUR')") == "€0.085/h"
+    assert page.evaluate(f"({money})(1250, 'NOK')") == "NOK\xa01250/h"
+    assert page.evaluate(f"({money})(3, 'CAD')") == "CA$3.00/h"
+    assert page.evaluate(f"({money})(3, 'not a code')") == "3.00 not a code/h"
+    assert [page.evaluate(f"({money})({value})") for value in ("0", "-1", "null", "undefined", "NaN")] == [""] * 5
+    # A table that lists a provider's types with a saved default: a row click opens its details, the radio chooses.
+    page.evaluate("""() => {
+      window.chosen = [];
+      TlcCatalog.mount(document.getElementById('sizes'), {
+        columns: [{ key: 'name', label: 'GPU', type: 'text' }, { key: 'price', label: 'Price', type: 'price' }],
+        rows: [{ id: 'a', name: 'A40', price: 0.4 }, { id: 'b', name: 'A100', price: 0 }],
+        details: r => [['Id', r.id]], onSelect: r => chosen.push(r.id) });
+    }""")
+    assert _cells(page, "a")[-1] == "$0.40/h"
+    assert _cells(page, "b")[-1] == "—"
+    page.locator('#sizes tr.tcl-row[data-id="a"]').click()
+    assert page.locator("#sizes tr.tcl-details").inner_text().split() == ["ID", "a"]
+    assert page.evaluate("chosen") == []
+    page.get_by_label("Use A100 as the default for new nodes").check()
+    assert page.evaluate("chosen") == ["b"]

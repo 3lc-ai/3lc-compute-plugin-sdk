@@ -1,0 +1,531 @@
+# Copyright 2026 3LC Inc.
+# SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501 — the embedded CSS/JS keeps its own line lengths
+"""Shared client widgets: the size and location pickers of a provider's create page.
+
+A provider's page that creates nodes is composed from shared parts over the provider contract:
+the Hub's Connection chooser (``PLUGIN_API.connections.choose()``), and these two pickers, which
+read the provider's own ``catalog`` and ``locations`` answers as the chosen Connection through
+``PLUGIN_API.nodes.catalog`` and ``PLUGIN_API.nodes.locations``. The page keeps its layout and
+decides which of the two comes first.
+
+Ask for them by giving any element of the fragment the class ``tlc-node-pickers``
+(:data:`NODE_PICKERS_MARKER`); the worker's ``/ui`` handler then injects the catalogue table and
+:data:`NODE_PICKERS_JS` ahead of the fragment's own script and ``window.TlcNodePickers`` is
+available::
+
+    var connection = await PLUGIN_API.connections.choose();     // {id, name}, or null when closed
+    var connectionId = connection ? connection.id : null;
+    var sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
+      connectionId: connectionId,
+      kinds: ['gpu', 'cpu'],                 // more than one shows the GPU / CPU switch
+      pricing: 'on_demand',                  // or 'spot': which of a size's two prices the table shows
+      value: 'Standard_NC4as_T4_v3',         // a size to start with (a node being copied)
+      onSelect: function(offer) { places.setNodeType(offer ? offer.id : ''); },
+    });
+    var places = TlcNodePickers.locations(document.getElementById('location'), {
+      connectionId: connectionId,
+      label: 'Region',
+      onChange: function(id, location) { sizes.setLocation(id); },
+    });
+
+**The size picker** lists the catalog's offers in a table: name, GPU model, count and memory (for
+GPU sizes), vCPUs, RAM, the provider's own declared columns, the price per hour and whether the
+size can start now. A click on a row, or its radio button, chooses it. Every column sorts except a
+provider's ``text`` column, which the search box reads instead; a ``num`` column sorts as a
+number. Above the table are the search box and the filters: least GPUs, GPU memory, vCPUs and
+RAM, a highest price and "Available only", each shown when the offers carry that fact. A size
+whose fact is unknown does not pass a filter on it.
+
+Prices print in the size's own currency and are never converted: an unknown price is "—", a
+catalog in several currencies sorts each currency apart, and the price filter is offered only
+when every price is in one currency. A price is quoted for one location, so ``setLocation(id)``
+fetches the catalog again; the choice is kept when the size is still offered. A lookup that
+fails takes the list away, and Retry chooses the same size again when it is back.
+
+``onSelect(offer)`` is called with the chosen size (an ``Offer`` as the catalog answers it)
+when the person chooses one, again when a new catalog reprices it, and with ``null`` when the
+chosen size is no longer listed. The handle: ``getSelected()``, ``setConnection(id)``,
+``setLocation(id)``, ``setKind(kind)``, ``setPricing(pricing)``, ``reload()`` (ask the provider
+again) and ``destroy()``.
+
+**The location picker** is a labelled list of the places the provider answers for the chosen size
+(``setNodeType(id)``; every place before a size is chosen). A place where the size is not offered
+cannot be chosen. The Connection's default location starts selected, and stays the fallback when
+a new size is not offered where the person had chosen. A provider that places each node itself
+(no default) gets a first entry that leaves the choice to it. ``onChange(id, location)`` is
+called whenever the chosen place changes, the first answer included. The handle: ``getValue()``,
+``setValue(id)`` (false for a place that cannot be chosen), ``setConnection(id)``,
+``setNodeType(id)``, ``reload()`` and ``destroy()``.
+
+Both pickers wait while ``connectionId`` is ``null`` (no Connection chosen yet), say that they
+are loading, and show a failed lookup with a Retry button. Each lookup takes out a grant for the
+Connection, so answers are kept per Connection for the page's life
+(``TlcNodePickers.lookups(connectionId)``: ``catalog(kind, location)``, ``locations(nodeType)``,
+``forget()``); a failed lookup is not kept. Everything a provider answers is written as text.
+"""
+
+from __future__ import annotations
+
+NODE_PICKERS_MARKER = "tlc-node-pickers"
+
+#: The columns of a provider's own the size picker shows: the contract's ``MAX_CATALOG_COLUMNS``,
+#: repeated here so a worker that serves a page does not import the provider contract.
+MAX_EXTRA_COLUMNS = 6
+
+NODE_PICKERS_CSS = r"""
+.tnp-status { font-size: 12.5px; color: var(--text-muted, #7a8290); margin: 0 0 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tnp-status:empty { display: none; }
+.tnp-status.tnp-bad { color: var(--bad, #d05353); }
+.tnp-retry, .tnp-kinds label {
+  font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 8px; cursor: pointer;
+  color: inherit; background: var(--bg-card, transparent); border: 1px solid var(--border, #d0d4dc);
+}
+.tnp-retry:focus-visible, .tnp-kinds input:focus-visible + span { outline: 2px solid var(--ac, var(--accent, #4f7be8)); outline-offset: 2px; }
+.tnp-kinds { border: 0; padding: 0; margin: 0 0 8px; display: flex; gap: 6px; align-items: center; }
+.tnp-kinds legend { float: left; padding: 0; margin-right: 4px; font-size: 11.5px; color: var(--text-muted, #7a8290); }
+.tnp-kinds label { position: relative; display: inline-flex; }
+.tnp-kinds input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.tnp-kinds label:has(input:checked) { border-color: var(--ac, var(--accent, #4f7be8)); background: var(--ac-soft, rgba(79,123,232,.14)); }
+.tnp-filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 8px; font-size: 11.5px; color: var(--text-muted, #7a8290); }
+.tnp-filters:empty { display: none; }
+.tnp-filters label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tnp-filters input[type="number"], .tnp-place select {
+  font: inherit; font-size: 12.5px; padding: 5px 8px; border: 1px solid var(--border, #d0d4dc); border-radius: 8px;
+  background: var(--bg-card, transparent); color: var(--text, inherit);
+}
+.tnp-filters input[type="number"] { width: 74px; }
+.tnp-filters input[type="checkbox"] { margin: 0; accent-color: var(--ac, var(--accent, #4f7be8)); }
+.tnp-filters input:focus-visible, .tnp-place select:focus-visible { outline: none; border-color: var(--ac, var(--accent, #4f7be8)); box-shadow: 0 0 0 2px var(--ac-soft, rgba(79,123,232,.18)); }
+.tnp-sizes[aria-busy="true"] .tcl-wrap { opacity: .55; }
+.tnp-sizes .tcl .tcl-st { white-space: normal; }
+.tnp-sizes .tcl th, .tnp-sizes .tcl td { padding-left: 9px; padding-right: 9px; }
+.tnp-sizes .tcl th.tcl-num, .tnp-sizes .tcl td.tcl-num, .tnp-sizes .tcl th.tcl-price, .tnp-sizes .tcl td.tcl-price { min-width: 0; }
+.tnp-filters[hidden] { display: none; }
+.tnp-place { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.tnp-place label { font-size: 11.5px; font-weight: 600; color: var(--text-muted, #7a8290); }
+.tnp-place select { min-width: 240px; max-width: 100%; }
+@media (prefers-reduced-motion: no-preference) { .tnp-sizes .tcl-wrap { transition: opacity .12s ease; } }
+"""
+
+NODE_PICKERS_JS = (
+    r"""
+// ── Shared size and location pickers of a provider's create page ──
+(function(){
+  if (window.TlcNodePickers) { return; }
+  var CSS = """
+    + repr(NODE_PICKERS_CSS)
+    + r""";
+  var MAX_COLUMNS = """
+    + str(MAX_EXTRA_COLUMNS)
+    + r""";
+  var seq = 0;
+  function ensureCss() {
+    if (document.getElementById('tnp-css')) return;
+    var s = document.createElement('style'); s.id = 'tnp-css'; s.textContent = CSS; document.head.appendChild(s);
+  }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
+  function text(v) { return typeof v === 'string' ? v : ''; }
+  function reason(error) { return (error && error.message) || 'The lookup failed.'; }
+
+  // ── What a provider answered, kept per Connection for the page's life ──
+
+  var kept = {};
+  function lookups(connectionId) {
+    var id = String(connectionId || '');
+    if (kept[id]) return kept[id];
+    var answers = {};
+    // One request per question. A failed lookup, or an answer that says why it is short, is asked again next time.
+    function once(key, ask) {
+      if (!answers[key]) {
+        var asked = answers[key] = new Promise(function(resolve) { resolve(ask()); }).then(function(answer) {
+          answer = answer && typeof answer === 'object' ? answer : {};
+          if (answer.error && answers[key] === asked) delete answers[key];
+          return answer;
+        }, function(error) {
+          if (answers[key] === asked) delete answers[key];
+          throw error;
+        });
+      }
+      return answers[key];
+    }
+    function nodes() {
+      var api = window.PLUGIN_API;
+      if (!api || !api.nodes || typeof api.nodes.catalog !== 'function') throw new Error('This Hub does not offer node sizes to a plugin page. Update the Hub.');
+      return api.nodes;
+    }
+    function catalog(kind, location) {
+      kind = String(kind || 'gpu'); location = String(location || '');
+      var key = 'catalog ' + kind + ' ' + location, unplaced = answers['catalog ' + kind + ' '];
+      function ask() { return once(key, function() { return nodes().catalog({ connection_id: id, kind: kind, location: location }); }); }
+      if (answers[key] || !location || !unplaced) return ask();
+      // A catalog asked without a location is priced in the Connection's default one: it answers for that location too.
+      return unplaced.then(function(answer) { return !answer.error && answer.location === location ? answer : ask(); }, ask);
+    }
+    function locations(nodeType) {
+      nodeType = String(nodeType || '');
+      return once('locations ' + nodeType, function() { return nodes().locations({ connection_id: id, node_type: nodeType }); });
+    }
+    kept[id] = { connectionId: id, catalog: catalog, locations: locations, forget: function() { answers = {}; } };
+    return kept[id];
+  }
+
+  // The line above a picker that says it is waiting, loading or failed. A failure is announced at once.
+  function statusLine(retry) {
+    var line = el('div', 'tnp-status');
+    line.setAttribute('role', 'status');
+    return {
+      el: line,
+      say: function(message) { line.className = 'tnp-status'; line.setAttribute('role', 'status'); line.textContent = message || ''; },
+      fail: function(message) {
+        line.className = 'tnp-status tnp-bad'; line.setAttribute('role', 'alert'); line.textContent = '';
+        line.appendChild(el('span', null, message));
+        var again = el('button', 'tnp-retry', 'Retry'); again.type = 'button';
+        again.addEventListener('click', retry);
+        line.appendChild(again);
+      },
+    };
+  }
+
+  // ── Sizes ──
+
+  var FILTERS = [
+    { key: 'gpus', label: 'Min GPUs', gpu: true, value: function(o) { return o.gpu_count > 0 ? o.gpu_count : null; }, pass: function(v, n) { return v >= n; } },
+    { key: 'gpu_memory', label: 'Min GPU memory (GB)', gpu: true, value: function(o) { return o.gpu_memory_gb; }, pass: function(v, n) { return v >= n; } },
+    { key: 'vcpus', label: 'Min vCPUs', value: function(o) { return o.vcpus; }, pass: function(v, n) { return v >= n; } },
+    { key: 'ram', label: 'Min RAM (GB)', value: function(o) { return o.memory_gb; }, pass: function(v, n) { return v >= n; } },
+  ];
+
+  function sizes(container, opts) {
+    if (!container) throw new Error('TlcNodePickers.sizes: container is required');
+    if (!window.TlcCatalog) throw new Error('TlcNodePickers.sizes: the catalogue table is not loaded');
+    ensureCss();
+    opts = opts || {};
+    var kinds = (opts.kinds && opts.kinds.length ? opts.kinds : [opts.kind || 'gpu']).map(String);
+    var state = {
+      connectionId: opts.connectionId === undefined ? null : opts.connectionId,
+      kind: String(opts.kind || kinds[0]),
+      location: String(opts.location || ''),
+      pricing: opts.pricing === 'spot' ? 'spot' : 'on_demand',
+      wanted: String(opts.value || ''),   // the size to choose, by id, once a catalog lists it
+      selected: null,                     // the chosen offer, as the current catalog answers it
+      offers: [],
+      limits: {},                         // filter key -> number
+      availableOnly: false,
+      request: 0,
+      alive: true,
+    };
+    var table = null, shape = '';
+
+    container.classList.add('tnp-sizes');
+    container.textContent = '';
+    var kindBox = el('fieldset', 'tnp-kinds');
+    if (kinds.length > 1) {
+      kindBox.appendChild(el('legend', null, 'Kind'));
+      var kindName = 'tnp-kind-' + (++seq);
+      kinds.forEach(function(kind) {
+        var label = el('label'), radio = el('input');
+        radio.type = 'radio'; radio.name = kindName; radio.value = kind; radio.checked = kind === state.kind;
+        radio.addEventListener('change', function() { if (radio.checked) handle.setKind(kind); });
+        label.appendChild(radio); label.appendChild(el('span', null, kind === 'gpu' ? 'GPU' : kind === 'cpu' ? 'CPU' : kind));
+        kindBox.appendChild(label);
+      });
+      container.appendChild(kindBox);
+    }
+    var status = statusLine(function() { handle.reload(); });
+    var filterBox = el('div', 'tnp-filters'); filterBox.setAttribute('role', 'group'); filterBox.setAttribute('aria-label', 'Filter sizes');
+    var body = el('div');
+    container.appendChild(status.el); container.appendChild(filterBox); container.appendChild(body);
+
+    function price(offer) { var v = state.pricing === 'spot' ? offer.hourly_spot : offer.hourly; return isNum(v) && v > 0 ? v : null; }
+    // The one currency every priced offer is in, or '' when there are none or several.
+    function oneCurrency() {
+      var found = {};
+      state.offers.forEach(function(o) { if (price(o) !== null) found[text(o.currency) || 'USD'] = true; });
+      var codes = Object.keys(found);
+      return codes.length === 1 ? codes[0] : '';
+    }
+    function known(get) { return state.offers.some(function(o) { var v = get(o); return isNum(v); }); }
+    // The filters these offers can answer; one that is not shown never hides a size.
+    function activeFilters() {
+      var list = FILTERS.filter(function(f) { return (!f.gpu || state.kind === 'gpu') && known(f.value); });
+      var currency = oneCurrency();
+      if (currency) list.push({ key: 'price', label: 'Max price per hour (' + currency + ')', step: 'any', value: price, pass: function(v, n) { return v <= n; } });
+      return list;
+    }
+    function canHideUnavailable() { return state.offers.some(function(o) { return o.available === false; }); }
+    function passes(offer) {
+      if (state.availableOnly && canHideUnavailable() && offer.available === false) return false;
+      return activeFilters().every(function(f) {
+        var limit = state.limits[f.key];
+        if (!isNum(limit)) return true;
+        var v = f.value(offer);
+        return isNum(v) && f.pass(v, limit);
+      });
+    }
+    function drawFilters() {
+      filterBox.textContent = '';
+      activeFilters().forEach(function(f) {
+        var label = el('label', null, f.label + ' '), input = el('input');
+        input.type = 'number'; input.min = '0'; input.step = f.step || '1'; input.inputMode = f.step ? 'decimal' : 'numeric';
+        if (isNum(state.limits[f.key])) input.value = String(state.limits[f.key]);
+        input.addEventListener('input', function() {
+          var n = input.value === '' ? NaN : Number(input.value);
+          if (isNum(n) && n >= 0) state.limits[f.key] = n; else delete state.limits[f.key];
+          if (table) table.refresh();
+        });
+        label.appendChild(input); filterBox.appendChild(label);
+      });
+      if (canHideUnavailable()) {
+        var only = el('label'), box = el('input');
+        box.type = 'checkbox'; box.checked = state.availableOnly;
+        box.addEventListener('change', function() { state.availableOnly = box.checked; if (table) table.refresh(); });
+        only.appendChild(box); only.appendChild(document.createTextNode(' Available only'));
+        filterBox.appendChild(only);
+      }
+    }
+
+    function name(offer) { return text(offer.label) || text(offer.id); }
+    function columnsFor(catalog) {
+      var columns = [{ key: 'label', label: 'Size', type: 'text', value: name,
+        sub: function(o) { return [o.label && o.label !== o.id ? o.id : '', text(o.description)].filter(Boolean).join(' · '); },
+        tag: function(o) { return o.recommended === true ? 'recommended' : ''; } }];
+      if (state.kind === 'gpu') {
+        columns.push({ key: 'gpu_name', label: 'GPU' });
+        columns.push({ key: 'gpu_count', label: 'GPUs', type: 'num', value: function(o) { return o.gpu_count > 0 ? o.gpu_count : null; } });
+        columns.push({ key: 'gpu_memory_gb', label: 'GPU memory', type: 'num', unit: 'GB', priority: 3 });
+      }
+      columns.push({ key: 'vcpus', label: 'vCPUs', type: 'num' });
+      columns.push({ key: 'memory_gb', label: 'RAM', type: 'num', unit: 'GB' });
+      // The provider's own columns: a number sorts, text is searched.
+      (Array.isArray(catalog.columns) ? catalog.columns : []).slice(0, MAX_COLUMNS).forEach(function(c) {
+        if (!c || typeof c.key !== 'string' || !c.key) return;
+        var num = c.type === 'num';
+        columns.push({ key: 'cell ' + c.key, label: text(c.label) || c.key, type: num ? 'num' : undefined, sortable: num, priority: 3,
+          value: function(o) { var v = o.cells && typeof o.cells === 'object' ? o.cells[c.key] : undefined; return num ? (isNum(v) ? v : null) : text(v); } });
+      });
+      columns.push({ key: 'price', label: 'Price', type: 'price', value: price, currency: function(o) { return text(o.currency) || 'USD'; } });
+      if (state.offers.some(function(o) { return typeof o.available === 'boolean' || text(o.capacity); })) {
+        columns.push({ key: 'available', label: 'Availability', type: 'status', status: function(o) {
+          if (o.available === false) return { level: 'bad', text: text(o.unavailable_reason) || 'Not available' };
+          if (o.available === true) return { level: 'ok', text: text(o.capacity) || 'Available' };
+          return { level: 'muted', text: text(o.capacity) || 'Not known' };
+        } });
+      }
+      return columns;
+    }
+
+    function select(offer, tell) {
+      var before = state.selected;
+      state.selected = offer || null;
+      if (offer) state.wanted = String(offer.id);
+      if (table) table.setSelected(offer ? offer.id : '');
+      if (tell && (before || offer) && typeof opts.onSelect === 'function') opts.onSelect(state.selected);
+    }
+
+    function show(catalog) {
+      state.offers = (Array.isArray(catalog.offers) ? catalog.offers : []).filter(function(o) { return o && typeof o.id === 'string' && o.id; });
+      var columns = columnsFor(catalog);
+      var nextShape = columns.map(function(c) { return c.key + ':' + c.label; }).join('|');
+      if (!table || nextShape !== shape) {
+        // The columns changed (another kind, or other columns of the provider's own): a new table. Otherwise the
+        // table keeps its sort and search over a new catalog.
+        shape = nextShape;
+        table = window.TlcCatalog.mount(body, {
+          columns: columns, rows: [], rowId: function(o) { return o.id; }, details: false, noun: 'sizes',
+          search: { placeholder: 'Search sizes' }, searchText: function(o) { return o.id + ' ' + text(o.description); },
+          empty: 'The provider lists no sizes here.', filter: passes,
+          unavailable: function(o) { return o.available === false; },
+          selectHeader: 'Use', selectTitle: 'The size of the new node',
+          selectLabel: function(o) { return 'Choose ' + name(o); },
+          onSelect: function(o) { select(o, true); },
+        });
+      }
+      filterBox.hidden = body.hidden = false;
+      drawFilters();
+      table.update(state.offers);
+      var again = state.wanted ? state.offers.filter(function(o) { return o.id === state.wanted; })[0] : null;
+      select(again || null, true);
+      if (catalog.error) status.fail(text(catalog.error)); else status.say('');
+    }
+
+    function load() {
+      var request = ++state.request;
+      if (state.connectionId === null) {
+        container.removeAttribute('aria-busy');
+        state.offers = [];
+        if (table) table.update([]);
+        select(null, true);
+        status.say('Choose a Connection to see its sizes.');
+        return;
+      }
+      status.say('Loading sizes…');
+      container.setAttribute('aria-busy', 'true');
+      var cache = lookups(state.connectionId);
+      new Promise(function(resolve) { resolve(cache.catalog(state.kind, state.location)); }).then(function(catalog) {
+        if (!state.alive || request !== state.request) return;
+        container.removeAttribute('aria-busy');
+        show(catalog);
+      }, function(error) {
+        if (!state.alive || request !== state.request) return;
+        container.removeAttribute('aria-busy');
+        // What is listed was answered for another Connection, kind or location: it is not shown beside the failure.
+        state.offers = [];
+        filterBox.hidden = body.hidden = true;
+        select(null, true);
+        status.fail(reason(error));
+      });
+    }
+
+    var handle = {
+      getSelected: function() { return state.selected; },
+      setConnection: function(id) {
+        id = id === undefined ? null : id;
+        if (id === state.connectionId) return;
+        state.connectionId = id; load();
+      },
+      setLocation: function(id) { id = String(id || ''); if (id === state.location) return; state.location = id; load(); },
+      setKind: function(kind) {
+        kind = String(kind || '');
+        if (!kind || kind === state.kind) return;
+        state.kind = kind;
+        Array.prototype.forEach.call(kindBox.querySelectorAll('input'), function(radio) { radio.checked = radio.value === kind; });
+        load();
+      },
+      setPricing: function(pricing) {
+        pricing = pricing === 'spot' ? 'spot' : 'on_demand';
+        if (pricing === state.pricing) return;
+        state.pricing = pricing;
+        if (table) { drawFilters(); table.refresh(); }
+      },
+      reload: function() { if (state.connectionId !== null) lookups(state.connectionId).forget(); load(); },
+      destroy: function() { state.alive = false; if (table) table.destroy(); container.textContent = ''; container.classList.remove('tnp-sizes'); container.removeAttribute('aria-busy'); },
+    };
+    load();
+    return handle;
+  }
+
+  // ── Locations ──
+
+  function locations(container, opts) {
+    if (!container) throw new Error('TlcNodePickers.locations: container is required');
+    ensureCss();
+    opts = opts || {};
+    var state = {
+      connectionId: opts.connectionId === undefined ? null : opts.connectionId,
+      nodeType: String(opts.nodeType || ''),
+      value: String(opts.value || ''),
+      told: undefined,                    // the value onChange last heard
+      places: [],
+      loaded: false,
+      request: 0,
+      alive: true,
+    };
+    container.classList.add('tnp-place');
+    container.textContent = '';
+    var selectId = 'tnp-place-' + (++seq);
+    var label = el('label', null, opts.label || 'Location'); label.htmlFor = selectId;
+    var select = el('select'); select.id = selectId; select.disabled = true;
+    var status = statusLine(function() { handle.reload(); });
+    select.setAttribute('aria-describedby', selectId + '-status'); status.el.id = selectId + '-status';
+    container.appendChild(label); container.appendChild(select); container.appendChild(status.el);
+
+    function tell() {
+      if (state.value === state.told) return;
+      state.told = state.value;
+      if (typeof opts.onChange !== 'function') return;
+      opts.onChange(state.value, state.places.filter(function(p) { return p.id === state.value; })[0] || null);
+    }
+    select.addEventListener('change', function() { state.value = select.value; tell(); });
+
+    function show(answer) {
+      state.places = (Array.isArray(answer.locations) ? answer.locations : []).filter(function(p) { return p && typeof p.id === 'string' && p.id; });
+      var fallback = text(answer.default);
+      select.textContent = '';
+      // A provider without a default places each node itself: the first entry leaves the choice to it.
+      if (!fallback) { var any = el('option', null, opts.anyLabel || 'Chosen by the provider'); any.value = ''; select.appendChild(any); }
+      var open = {};
+      state.places.forEach(function(p) {
+        var words = text(p.label) || p.id;
+        if (p.id === fallback) words += ' (default)';
+        if (p.available === false) words += state.nodeType ? ' · not offered for this size' : ' · not offered';
+        else if (text(p.capacity)) words += ' · ' + text(p.capacity);
+        var option = el('option', null, words); option.value = p.id; option.disabled = p.available === false;
+        if (!option.disabled) open[p.id] = true;
+        select.appendChild(option);
+      });
+      var first = state.places.filter(function(p) { return open[p.id]; })[0];
+      // The person's choice while the size is offered there, else the Connection's default, else the first place it is.
+      if (!open[state.value]) state.value = open[fallback] || !fallback ? fallback : (first ? first.id : '');
+      select.value = state.value;
+      select.disabled = !select.options.length;
+      state.loaded = true;
+      if (answer.error) status.fail(text(answer.error));
+      else if (state.places.length && !first) status.say('This size is not offered in any location.');
+      else status.say('');
+      tell();
+    }
+
+    function load() {
+      var request = ++state.request;
+      state.loaded = false;
+      if (state.connectionId === null) {
+        container.removeAttribute('aria-busy');
+        select.textContent = ''; select.disabled = true;
+        status.say('Choose a Connection to see its locations.');
+        return;
+      }
+      status.say('Loading locations…');
+      container.setAttribute('aria-busy', 'true');
+      var cache = lookups(state.connectionId);
+      new Promise(function(resolve) { resolve(cache.locations(state.nodeType)); }).then(function(answer) {
+        if (!state.alive || request !== state.request) return;
+        container.removeAttribute('aria-busy');
+        show(answer);
+      }, function(error) {
+        if (!state.alive || request !== state.request) return;
+        container.removeAttribute('aria-busy');
+        status.fail(reason(error));
+      });
+    }
+
+    var handle = {
+      getValue: function() { return state.value; },
+      setValue: function(id) {
+        id = String(id || '');
+        // Before the places are known this is the place to start with; after, only a place that can be chosen.
+        if (!state.loaded) { state.value = id; return true; }
+        var option = Array.prototype.filter.call(select.options, function(o) { return o.value === id && !o.disabled; })[0];
+        if (!option) return false;
+        state.value = id; select.value = id; tell();
+        return true;
+      },
+      setConnection: function(id) {
+        id = id === undefined ? null : id;
+        if (id === state.connectionId) return;
+        // Another Connection has its own places and its own default.
+        state.connectionId = id; state.value = ''; load();
+      },
+      setNodeType: function(id) { id = String(id || ''); if (id === state.nodeType) return; state.nodeType = id; load(); },
+      reload: function() { if (state.connectionId !== null) lookups(state.connectionId).forget(); load(); },
+      destroy: function() { state.alive = false; container.textContent = ''; container.classList.remove('tnp-place'); container.removeAttribute('aria-busy'); },
+    };
+    load();
+    return handle;
+  }
+
+  window.TlcNodePickers = { sizes: sizes, locations: locations, lookups: lookups };
+})();
+"""
+)
+
+
+def node_pickers_script() -> str:
+    """The injectable client (see the module docstring)."""
+    return NODE_PICKERS_JS
