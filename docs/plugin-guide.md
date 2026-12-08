@@ -1457,6 +1457,7 @@ class MyGpuPlugin(ComputePlugin):
 | `ctx.metric(label, value)` | Scalar metric card on the generic panel. |
 | `ctx.log(message)` | A log line for the job. |
 | `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). |
+| `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended. |
 | `ctx.fail(message)` | Fail the job with a clean, user-facing message (raises `JobFailed`; reported verbatim, no type prefix). |
 | `ctx.emit(name, payload)` | A **custom** event for the plugin's OWN rich UI (see below). |
 
@@ -1822,8 +1823,22 @@ loads reads `PluginJobs.list('<id>')` once.
 page's job list and the Queue show, and a job that only drives a custom channel looks stalled
 there. Report the one result the Open button opens with **`ctx.result(url)`** (a run or a table
 URL), and report failures by **raising** (or `ctx.fail("message")` for a clean, user-facing
-message — it lands on the card's `error`, without a `TypeError:`-style prefix). That is all the
-card needs to show a job well, on the page and in the Queue.
+message — it lands on the card's `error`, without a `TypeError:`-style prefix).
+
+**Say what the job did.** When it has done its work, report a summary, and the card shows it once the
+job has ended, in place of its progress bar: the message, then each detail as `name: value`.
+
+```python
+ctx.output("summary", {
+    "message": f"Split {n} rows into train: {train}, val: {val}.",
+    "details": {"source rows": n, "strategy": strategy, "seed": seed},
+})
+```
+
+It is kept with the job, so it is there after a reload, in another tab and in the Queue, for a job
+started from anywhere; a page draws nothing of its own for it. The numbers worth comparing across jobs
+stay metrics (`ctx.metric`), which the card shows as cards. That is all the card needs to show a job
+well, on the page and in the Queue.
 
 ---
 

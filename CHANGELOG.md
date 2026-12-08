@@ -130,6 +130,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   stays ended. `PLUGIN_API.pluginId` names the page's plugin, and `PLUGIN_API.jobs.mine()` gives the
   `owner` labels of the signed-in person's jobs. The guide's "The page lists its plugin's jobs"
   replaces "The job page is a launcher".
+- **A job says what it did.** `ctx.output(name, value)` reports a small, named JSON result (at most
+  64 KiB) that the host keeps on the job record as `outputs`. `ctx.output("summary", {"message": …,
+  "details": {…}})` is what the job's card shows once it has ended, on the page's job list and in the
+  Queue. A worker keeps each output's last value for a host that reconnects, as it does metrics.
+  Needs a Compute Service 1.3 or later, which keeps the outputs.
 - Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
   "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
   operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`

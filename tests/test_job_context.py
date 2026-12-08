@@ -85,6 +85,32 @@ def test_metric_wire_shape() -> None:
     assert events == [{"event": "metric", "label": "loss", "value": 0.04, "job_id": "job-1"}]
 
 
+def test_output_wire_shape() -> None:
+    events: list[dict] = []
+    summary = {"message": "Split 10 rows.", "details": {"seed": 0}}
+    _ctx(events).output("summary", summary)
+    assert events == [{"event": "output", "name": "summary", "value": summary, "job_id": "job-1"}]
+
+
+@pytest.mark.parametrize("name", ["", "1st", "_x", "has space", "dash-ed", "x" * 65])
+def test_output_refuses_a_name_that_is_not_one(name: str) -> None:
+    events: list[dict] = []
+    with pytest.raises(ValueError, match="Invalid job output name"):
+        _ctx(events).output(name, 1)
+    assert events == []
+
+
+def test_output_takes_64_kib_and_no_more() -> None:
+    events: list[dict] = []
+    ctx = _ctx(events)
+    ctx.output("x" * 64, "a" * (65536 - 2))  # its JSON, quotes included, is 64 KiB
+    with pytest.raises(ValueError, match="exceeds 64 KiB"):
+        ctx.output("big", "a" * (65536 - 1))
+    with pytest.raises(ValueError):
+        ctx.output("nan", float("nan"))
+    assert [e["name"] for e in events] == ["x" * 64]
+
+
 def test_log_wire_shape() -> None:
     events: list[dict] = []
     _ctx(events).log("hello")

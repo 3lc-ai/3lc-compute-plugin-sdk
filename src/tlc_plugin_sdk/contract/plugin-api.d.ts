@@ -681,6 +681,11 @@ export interface PluginJobUpdate {
   error?: string;
   progress?: { percent?: number; label?: string; timing?: any };
   metrics?: Array<{ label?: string; value?: any }>;
+  /**
+   * The job's named results (`ctx.output(name, value)`), on a host that keeps them. `summary`,
+   * `{message, details}`, is what the card shows when the job has ended.
+   */
+  outputs?: Record<string, unknown>;
   run_url?: string;
   [key: string]: any;
 }
