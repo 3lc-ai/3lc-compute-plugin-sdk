@@ -898,7 +898,10 @@ const places = TlcNodePickers.locations(document.getElementById('location'), {
   their own; the Hub allows them to an infrastructure plugin's page and names the plugin itself.
 - **Check and start** are the page's own: `API.nodes.check(request)` answers your `check_node`
   list, and `API.intent.get()` / `API.intent.done(node)` read what the Hub opened the page for and
-  hand the started node back. Feature-detect each call (`API.has('nodes.check')`).
+  hand the started node back. For a node to copy (`like_node`) the intent carries `connection`:
+  `{id, name}`, a Connection the person can use, to start the pickers with; when it is `null`
+  (they have no grant on the node's Connection) or absent (a Hub that does not resolve it), ask
+  with `API.connections.choose()`. Feature-detect each call (`API.has('nodes.check')`).
 
 See `tlc_plugin_sdk/shared/node_pickers.py` for every option and handle method.
 

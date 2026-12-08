@@ -92,8 +92,15 @@ async function main() {
   answers['connections.choose'] = () => ({ok: false, error: {code: 'unavailable', message: 'No Connection can be used here.'}});
   await assert.rejects(API.connections.choose(), error => error.code === 'unavailable');
 
-  answers['intent.get'] = () => ({ok: true, value: {kind: 'like_node', node_id: 'n1', for_plugin: ''}});
-  assert.equal((await API.intent.get()).node_id, 'n1');
+  // The intent reaches the page as the Hub answers it, the Connection to start with included.
+  answers['intent.get'] = () => ({ok: true, value: {kind: 'like_node', node_id: 'n1', for_plugin: '', connection: {id: 'c1', name: 'Research subscription'}}});
+  const intent = await API.intent.get();
+  assert.equal(intent.node_id, 'n1');
+  assert.equal(JSON.stringify(intent.connection), JSON.stringify({id: 'c1', name: 'Research subscription'}));
+  answers['intent.get'] = () => ({ok: true, value: {kind: 'like_node', node_id: 'n1', for_plugin: '', connection: null}});
+  assert.equal((await API.intent.get()).connection, null);
+  answers['intent.get'] = () => ({ok: true, value: null});
+  assert.equal(await API.intent.get(), null);
   // The Hub is handed the node's id, whether the page gives the record or the id.
   answers['intent.done'] = () => ({ok: true, value: null});
   await API.intent.done({id: 'n2', token: 'never sent'});

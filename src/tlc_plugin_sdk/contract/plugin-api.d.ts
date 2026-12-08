@@ -426,13 +426,21 @@ export interface PluginApi {
   connections?: { choose(): Promise<{ id: string; name: string } | null> };
   /**
    * What the Hub opened this create page for. `get()` resolves null for a plain new node, else another node
-   * like `node_id` (`like_node`) or a node for the plugin that waits (`for_plugin`). `done(node)` hands the
+   * like `node_id` (`like_node`) or a node for the plugin that waits (`for_plugin`). For `like_node`,
+   * `connection` is a Connection of that provider the person can use, to start the page with; null when they
+   * have no usable grant on the node's Connection, so the page asks with `connections.choose()`; and absent
+   * on a Hub that does not resolve it, where the page asks too. `done(node)` hands the
    * node the page started (the record, or its id) back to the Hub, once, which then returns to where the
    * intent came from; it rejects with `busy` while the page is not shown. Infrastructure pages only:
    * feature-detect each (`has('intent.get')`, `has('intent.done')`).
    */
   intent?: {
-    get?(): Promise<{ kind: 'like_node' | 'for_plugin'; node_id: string; for_plugin: string } | null>;
+    get?(): Promise<{
+      kind: 'like_node' | 'for_plugin';
+      node_id: string;
+      for_plugin: string;
+      connection?: { id: string; name: string } | null;
+    } | null>;
     done?(node: string | { id: string }): Promise<unknown>;
   };
   run?: { plan(body: Record<string, unknown>): Promise<PluginRunPlan>; checkTable(url: string): Promise<{ ok: boolean; notes: string[] }> };

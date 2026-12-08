@@ -67,7 +67,7 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `nodes.create/mount` | Host provisioning flow and frame-local node list |
 | `nodes.catalog/locations/check` | A provider's create page asks its own provider, as a Connection: sizes, places and the check before a start. Infrastructure pages; feature-detect each |
 | `connections.choose()` | The Hub's node Connection chooser: `{id, name}`, or null when closed; rejects `unavailable` or `busy`. Infrastructure pages; feature-detect |
-| `intent.get/done` | What the Hub opened a create page for, and handing back the node it started. Infrastructure pages; feature-detect each |
+| `intent.get/done` | What the Hub opened a create page for, and handing back the node it started. For a node to copy, `get()` carries `connection`: `{id, name}` to start with, or null or absent, where the page asks with `connections.choose()`. Infrastructure pages; feature-detect each |
 | `run.plan/checkTable` | Host planning and table accessibility checks |
 | `nav.go/open/onChange` | Host navigation, external link and unsubscribe-able navigation events |
 | `nav.state` | Optional history updates; requires `history` capability |
