@@ -61,6 +61,7 @@ def test_catalog_script_exports_the_documented_surface() -> None:
         "setQuery:",
         "destroy:",
         "money:",
+        "priced:",
     ):
         assert name in CATALOG_TABLE_JS, name
     assert "if (window.TlcCatalog) { return; }" in CATALOG_TABLE_JS  # idempotent across fragments

@@ -235,6 +235,7 @@ def test_lookups_are_kept_per_connection_and_a_failed_one_is_asked_again(page: A
     assert alert.locator("[role=status]").get_attribute("aria-live") == "assertive"
     page.evaluate("window.fail = ''")
     alert.get_by_role("button", name="Retry").click()
+    assert page.evaluate("document.activeElement.getAttribute('role')") == "status"
     _settled(page)
     assert _calls(page, "catalog") == [["catalog", "c1", "gpu", ""], ["catalog", "c1", "gpu", ""]]
     # A second picker on the same Connection reads what the first was answered; another Connection asks.
@@ -288,6 +289,10 @@ def test_the_keyboard_chooses_a_size(page: Any) -> None:
     page.keyboard.press("ArrowDown")
     page.wait_for_function("sizes.getSelected().id === 'NC24ads_A10_v4'")
     assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Choose NC24ads A10 v4"
+    # A new catalog reprices the size: the focus is back on its radio button once the list can be used again.
+    page.evaluate("sizes.setLocation('norwayeast')")
+    _settled(page)
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Choose NC24ads A10 v4"
 
 
 def test_the_catalog_table_prices_in_a_currency_and_keeps_its_details_and_default(page: Any) -> None:
@@ -296,6 +301,9 @@ def test_the_catalog_table_prices_in_a_currency_and_keeps_its_details_and_defaul
     assert page.evaluate(f"({money})(0.085, 'EUR')") == "€0.085/h"
     assert page.evaluate(f"({money})(0.05)") == "$0.05/h"
     assert page.evaluate(f"({money})(0.0004)") == ""
+    assert page.evaluate("[0.0004, 0, null, 'x'].map(TlcCatalog.priced).concat(TlcCatalog.priced(0.0006))") == [
+        False
+    ] * 4 + [True]
     assert page.evaluate(f"({money})(0.0006)") == "$0.001/h"
     assert page.evaluate(f"({money})(1250, 'NOK')") == "NOK\xa01250/h"
     assert page.evaluate(f"({money})(3, 'CAD')") == "CA$3.00/h"

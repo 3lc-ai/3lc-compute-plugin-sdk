@@ -33,8 +33,9 @@ available::
 **The size picker** lists the catalog's offers in a table: name, GPU model, count and memory (for
 GPU sizes), vCPUs, RAM, the provider's own declared columns, the price per hour and whether the
 size can start now. A click on a row, or its radio button, chooses it; a size that cannot start
-now (``available`` false) is listed with the provider's reason and cannot be chosen, and a
-``value`` that names one stays unchosen. Every column sorts except a
+now (``available`` false) is listed with the provider's reason and cannot be chosen. A
+``value`` that names one stays wanted, unchosen, and is chosen when a later catalog (another
+location, a reload) offers it. Every column sorts except a
 provider's ``text`` column, which the search box reads instead; a ``num`` column sorts as a
 number. Above the table are the search box and the filters: least GPUs, GPU memory, vCPUs and
 RAM, a highest price and "Available only", each shown when the offers carry that fact. A size
@@ -195,7 +196,9 @@ NODE_PICKERS_JS = (
     var line = el('div', 'tnp-status');
     var words = el('span'); words.setAttribute('role', 'status');
     var again = el('button', 'tnp-retry', 'Retry'); again.type = 'button'; again.hidden = true;
-    again.addEventListener('click', retry);
+    words.tabIndex = -1;
+    // The button goes as the lookup starts again: the focus moves to the line that says how it goes.
+    again.addEventListener('click', function() { words.focus({ preventScroll: true }); retry(); });
     line.appendChild(words); line.appendChild(again);
     function set(message, failed) {
       line.className = 'tnp-status' + (message ? ' tnp-on' : '') + (failed ? ' tnp-bad' : '');
@@ -256,7 +259,7 @@ NODE_PICKERS_JS = (
     var body = el('div');
     container.appendChild(status.el); container.appendChild(filterBox); container.appendChild(body);
 
-    function price(offer) { var v = state.pricing === 'spot' ? offer.hourly_spot : offer.hourly; return isNum(v) && v > 0 ? v : null; }
+    function price(offer) { var v = state.pricing === 'spot' ? offer.hourly_spot : offer.hourly; return window.TlcCatalog.priced(v) ? v : null; }
     // The one currency every priced offer is in, or '' when there are none or several.
     function oneCurrency() {
       var found = {};
@@ -394,12 +397,16 @@ NODE_PICKERS_JS = (
         return;
       }
       status.say('Loading sizes…');
+      // A list that cannot be used drops the focus: one on a size's radio button returns to the chosen size after.
+      var focused = document.activeElement, onRadio = !!(focused && body.contains(focused) && focused.type === 'radio');
       busy(true);
       var cache = lookups(state.connectionId);
       new Promise(function(resolve) { resolve(cache.catalog(state.kind, state.location)); }).then(function(catalog) {
         if (!state.alive || request !== state.request) return;
         busy(false);
         show(catalog);
+        var chosen = onRadio ? body.querySelector('td.tcl-pick input:checked') : null;
+        if (chosen) chosen.focus({ preventScroll: true });
       }, function(error) {
         if (!state.alive || request !== state.request) return;
         busy(false);

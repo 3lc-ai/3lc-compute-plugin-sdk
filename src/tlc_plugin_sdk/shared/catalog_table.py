@@ -162,10 +162,12 @@ CATALOG_TABLE_JS = (
   }
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
   // A price per hour in its own currency (an ISO 4217 code; US dollars when none is given): "$1.20/h", "€0.085/h",
-  // "NOK 12.50/h". Nothing is converted. No price, or one of zero or less, is '' (shown as "—").
+  // "NOK 12.50/h". Nothing is converted. What is not a price (see priced) is '' (shown as "—").
+  // A price: a number that does not round to zero at the three decimals shown. Anything else is unknown.
+  function priced(v) { return isNum(v) && v >= 0.0005; }
   function money(v, currency) {
-    // Under 0.1 a third decimal shows when there is one; a price that rounds to nothing is not printed as zero.
-    if (!(isNum(v) && v >= 0.0005)) return '';
+    // Under 0.1 a third decimal shows when there is one.
+    if (!priced(v)) return '';
     var least = v < 100 ? 2 : 0, most = v < 0.1 ? 3 : least;
     var code = currency === undefined || currency === null || currency === '' ? 'USD' : String(currency);
     try {
@@ -190,7 +192,7 @@ CATALOG_TABLE_JS = (
     var v = rawValue(col, row);
     if (col.type === 'num' || col.type === 'price') {
       var n = typeof v === 'string' ? parseFloat(v) : v;
-      return isNum(n) && !(col.type === 'price' && n < 0.0005) ? n : null;
+      return isNum(n) && !(col.type === 'price' && !priced(n)) ? n : null;
     }
     if (col.type === 'status' && typeof col.status === 'function') {
       var st = col.status(row) || {};
@@ -432,7 +434,7 @@ CATALOG_TABLE_JS = (
     };
   }
 
-  window.TlcCatalog = { mount: mount, money: money };
+  window.TlcCatalog = { mount: mount, money: money, priced: priced };
 })();
 """
 )
