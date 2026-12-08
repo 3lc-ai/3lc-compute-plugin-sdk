@@ -116,6 +116,16 @@ The answer is a JSON object; a thrown error answers `{status: 'not_applied', mes
 job. Ids a tool hands out (`box_id`) live as long as the page. `handle()` returns a function that
 withdraws the tool.
 
+Offer a page's tools as its scripts run: the runtime tells the Hub once they have run, and a page
+the Assistant has just opened (`hub.open`) is reported with the tools it offered by then. A tool
+offered later shows in the next `hub.list_views`. A page the Hub keeps hidden while the person is
+elsewhere still runs its tools, and still paints.
+
+An answer may carry pictures for the Assistant to look at: `images: [{mime_type, data}]`, base64
+PNG, JPEG or WebP, at most four of 1.5 MiB each; the host checks their bytes and refuses the whole
+answer otherwise. "Save an image" means a file for the person: the page downloads it and answers
+`{saved: name}`, and pixels go to the model only when it must look.
+
 A page tool is never a way into the page's widgets: it is a command with typed inputs and an
 answer, as a job is. It is not in `mcp-tools.json` and Compute never sees it: only the person's
 tab, while its Assistant panel is open, reaches it.

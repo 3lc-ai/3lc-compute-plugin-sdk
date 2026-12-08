@@ -1,7 +1,7 @@
 // Copyright 2026 3LC Inc.
 // SPDX-License-Identifier: Apache-2.0
-// A page's own commands for the Assistant (PLUGIN_API.tools): said to the Hub, run when it asks, answered as JSON,
-// and said again on a new port.
+// A page's own commands for the Assistant (PLUGIN_API.tools): said to the Hub once the page's scripts ran (none or
+// some) and on every change, run when it asks, answered as JSON, and said again on a new port.
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
@@ -75,6 +75,9 @@ async function main() {
   const results = () => plain(port.sent.filter(m => m.type === 'tool-result').map(m => [m.id, m.value])).sort((a, b) => a[0] - b[0]);
   const ask = (id, name, args) => port.onmessage({data: {v: 1, type: 'tool', id, name, args, timeoutMs: 5000}});
 
+  // Its scripts ran and offered nothing: the Hub hears that, so it need not wait for tools.
+  assert.deepEqual(said(), [[]]);
+
   // Two tools offered in one script: one message, with each tool's description and schema.
   const schema = {type: 'object', properties: {color: {enum: ['red', 'blue']}}, required: ['color']};
   const boxes = [];
@@ -84,7 +87,7 @@ async function main() {
   assert.throws(() => API.tools.handle('Bad Name', {description: 'x'}, () => 1));
   assert.throws(() => API.tools.handle('nodesc', {}, () => 1));
   await new Promise(setImmediate);
-  assert.deepEqual(said(), [[
+  assert.deepEqual(said().slice(1), [[
     {name: 'make_box', title: 'Make a box', description: 'A box of a color.', inputSchema: schema, timeoutMs: 2000},
     {name: 'count', title: 'count', description: 'How many boxes.',
       inputSchema: {type: 'object', properties: {}, additionalProperties: false}, timeoutMs: 0},

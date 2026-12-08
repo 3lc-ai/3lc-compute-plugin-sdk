@@ -49,7 +49,7 @@
   var disposed = false;
   var disposers = [];
   var pageTools = {};
-  var toolsQueued = false;
+  var toolsQueued = false, toolsSaid = false;
   function onDispose(callback) {
     if (disposed) { callback(); return function () {}; }
     disposers.push(callback);
@@ -215,13 +215,15 @@
     suspenders.slice().forEach(function (h) { try { h.resume(); } catch (error) { console.error(error); } });
   }
 
-  // The page's commands, said to the Hub once per change (several handle() calls in one script are one message).
+  // The page's commands, said to the Hub once per change (several handle() calls in one script are one message), and
+  // once when the page's scripts have run, none or some: the Hub waits for that before it reports a page just opened.
   function sayTools() {
     if (toolsQueued) return;
     toolsQueued = true;
     Promise.resolve().then(function () {
       toolsQueued = false;
       if (!port) return;
+      toolsSaid = true;
       port.postMessage({ v: PROTOCOL, type: 'tools', tools: Object.keys(pageTools).map(function (name) {
         var tool = pageTools[name];
         return { name: name, title: tool.title, description: tool.description, inputSchema: tool.inputSchema,
@@ -1223,7 +1225,11 @@
       root.innerHTML = init.html;
       placeIcon(root, init.icon);
       if (init.layout !== 'fill') reportHeight(root);
-      return runScripts(root).then(function () { if (!disposed) keepForm(root, init); });
+      return runScripts(root).then(function () {
+        if (disposed) return;
+        keepForm(root, init);
+        if (!toolsSaid) sayTools();
+      });
     });
   }
 
