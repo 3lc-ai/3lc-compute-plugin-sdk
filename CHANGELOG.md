@@ -205,7 +205,18 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   refuses the form, or a start is under way; a refused start is a toast. An empty number field is
   left out of the body, so the model's default applies.
 - **A page opened for a table starts with it.** The tables a page is launched with, from the Hub
-  or by a link that names them, go into its `<tlc-table-field>`s, in order, before its scripts run.
+  or by a link that names them, go into its `<tlc-table-field>`s, in order, and those left over into
+  its `<tlc-table-list>`, before its scripts run.
+- **A page that takes several tables lists them.** The runtime defines the Hub's `<tlc-table-list>`
+  (Hub 1.3, `TlcTableListElement`) in the frame: a row per table with its name, URL and row count,
+  and a table field under the rows that adds one. It is a field of the page's form:
+  `PLUGIN_API.state.values()` gives its URLs as a list, a kept page gets them back, a request
+  model's `minItems` (`Field(min_length=2)`) becomes its `min`, and the start button asks to "Add a
+  table" while a required list is empty and stays disabled while the list is shorter than `min` or
+  names a table that no longer exists. `rowDetail` fills each row's own cell. In
+  `open_page`, `page.set(selector, [url, ...])` sets a list.
+- **Browse Tables marks tables.** `PLUGIN_API.pickers.table({tagged: [{url, label}]})` marks them
+  in the picker, and a `<tlc-table-field>`'s Browse… sends the field's own `tagged`.
 - **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
   it is no longer abstract.
 - **A plugin tests its page, its job and its model with the harness.**

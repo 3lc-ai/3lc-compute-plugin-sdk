@@ -50,6 +50,41 @@ _TABLE_FIELD = f"""customElements.define('tlc-table-field', class extends HTMLEl
   get validationMessage() {{ return this.checkValidity() ? '' : 'This table no longer exists. Choose another.'; }}
 }});"""
 
+#: The Hub's ``<tlc-table-list>``, as far as a page depends on it: its value is a list of URLs (``page.set(selector,
+#: [url, ...])``), not valid while shorter than its ``min`` or naming ``GONE_TABLE``, and one row per table whose
+#: ``.tlc-table-list-detail`` cell the page fills through ``rowDetail``.
+_TABLE_LIST = f"""(() => {{
+const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+customElements.define('tlc-table-list', class extends HTMLElement {{
+  static formAssociated = true;
+  constructor() {{ super(); this.urls = []; this.detail = null; }}
+  get value() {{ return this.urls.slice(); }}
+  set value(list) {{
+    this.urls = Array.isArray(list) ? [...new Set(list.map(String).map(url => url.trim()).filter(Boolean))] : [];
+    this.draw();
+  }}
+  get rowDetail() {{ return this.detail; }}
+  set rowDetail(fill) {{ this.detail = typeof fill === 'function' ? fill : null; this.draw(); }}
+  draw() {{
+    this.replaceChildren(...this.urls.map(url => {{
+      const row = document.createElement('div'), cell = document.createElement('div');
+      row.className = 'tlc-table-list-row';
+      cell.className = 'tlc-table-list-detail';
+      row.appendChild(cell);
+      if (this.detail) this.detail(url, cell);
+      return row;
+    }}));
+  }}
+  get validationMessage() {{
+    const min = Number(this.getAttribute('min') || 0);
+    if (this.urls.includes({json.dumps(GONE_TABLE)})) return 'table was not found. Remove it from the list.';
+    if (this.urls.length && this.urls.length < min) return 'Add at least ' + (WORDS[min] || min) + ' tables.';
+    return '';
+  }}
+  checkValidity() {{ return !this.validationMessage; }}
+}});
+}})();"""
+
 # The Hub's side of the frame: it starts the page, hands what the page asks of Compute to the test (POST /compute),
 # and keeps the toasts and the kept form the page sends.
 _HOST = """<!doctype html><iframe src="COMPUTE/frame?hub=HUB"></iframe><script>
@@ -110,8 +145,8 @@ class PluginPage:
     errors: list[str] = field(default_factory=list)
     hub: Any = None
 
-    def set(self, selector: str, value: str) -> None:
-        """Give a field a value as a person would: its ``input`` and ``change`` fire."""
+    def set(self, selector: str, value: str | list[str]) -> None:
+        """Give a field a value as a person would: its ``input`` and ``change`` fire. A table list takes a list."""
         self.frame.evaluate(_SET, [selector, value])
 
     def start_button(self) -> tuple[bool, str, str]:
@@ -217,7 +252,7 @@ def open_page(
             "html": harness.get("/ui").text,
             "context": context or {},
             "capabilities": capabilities or [],
-            "components": {"tableField": _TABLE_FIELD},
+            "components": {"tableField": _TABLE_FIELD, "tableList": _TABLE_LIST},
             "config": {"compute_service_url": _COMPUTE},
             **({"state": {"fields": state}} if state is not None else {}),
         }

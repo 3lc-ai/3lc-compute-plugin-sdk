@@ -42,6 +42,8 @@
   var RESET_TITLE = 'Clear this form and start again';
   // The toast when a start is refused without a reason.
   var START_FAILED = 'The job could not start. Try again in a moment.';
+  // A count in a sentence: a word up to ten, then digits (the Hub's <tlc-table-list> writes its counts the same way).
+  var NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
   var hubOrigin = new URLSearchParams(location.search).get('hub') || '';
   var port = null;
@@ -769,10 +771,14 @@
       var why = root.querySelector('[data-start-why]');
       var action = button.textContent.replace(/^[^\w\s]\s*/, '').trim();
       var starting = false, verdict = null;
-      // What an empty field asks for: its own `data-needs`, a table for a table field, else its label filled in.
+      // What an empty field asks for: its own `data-needs`, a table for a table field, tables for a table list (as
+      // many as its `min`), else its label filled in.
       function needOf(field) {
+        var min = Number(field.getAttribute('min'));
         return field.getAttribute('data-needs')
-          || (field.tagName === 'TLC-TABLE-FIELD' ? 'Choose a table' : 'Fill in ' + (labelOf(field) || field.getAttribute('name')));
+          || (field.tagName === 'TLC-TABLE-FIELD' ? 'Choose a table'
+            : field.tagName === 'TLC-TABLE-LIST' ? (min > 1 ? 'Add ' + countWord(min) + ' or more tables' : 'Add a table')
+              : 'Fill in ' + (labelOf(field) || field.getAttribute('name')));
       }
       // Why the job cannot start yet, as what to do; '' when it can.
       function blocker() {
@@ -835,7 +841,8 @@
         hidden: function () { return call('jobs.hidden', []).then(strings); },
         hide: function (jobIds, hidden) { return call('jobs.hide', [jobIds.map(String), hidden !== false]).then(strings); },
       },
-      pickers: { table: function () { return call('pickers.table', [], 600000); } },
+      // `options.tagged`: tables to mark in Browse Tables ([{url, label}]), as a list marks its own "Added".
+      pickers: { table: function (options) { return call('pickers.table', [{ tagged: marksOf(options) }], 600000); } },
       credentials: {
         choose: function (service) {
           return call('credentials.choose', [String(service)], 600000).then(function (id) { if (id) credentials[service] = id; return id; });
@@ -968,12 +975,15 @@
     window.cssVar = cssVar;
     window.formatLocalDate = formatLocalDate;
     if (api.libs.io) window.io = api.libs.io;
-    // <tlc-table-field>'s Browse… opens the Hub's picker through the bridge. The picker cannot
-    // see the page's other table fields from here, so it does not tag their tables.
+    // <tlc-table-field>'s Browse… opens the Hub's picker through the bridge, with the tables the field marks (its
+    // `tagged`: a <tlc-table-list>'s tables, "Added"). The picker cannot see the page's other table fields from
+    // here, so it does not mark their tables.
     window.TlcTableBrowser = {
       open: function (options) {
         var target = options && options.target;
-        api.pickers.table().then(function (url) {
+        var field = target && typeof target.closest === 'function' ? target.closest('tlc-table-field') : null;
+        var tagged = [].concat((field && field.tagged) || [], (options && options.tagged) || []);
+        api.pickers.table({ tagged: tagged }).then(function (url) {
           if (!url || !target) return;
           target.value = url;
           target.dispatchEvent(new Event('input', { bubbles: true }));
@@ -981,6 +991,13 @@
         }, function () {});
       },
     };
+  }
+
+  // The tables a picker request marks, as they travel to the Hub: [{url, label}], strings only.
+  function marksOf(options) {
+    var tagged = options && Array.isArray(options.tagged) ? options.tagged : [];
+    return tagged.filter(function (mark) { return mark && typeof mark.url === 'string' && mark.url.trim(); })
+      .map(function (mark) { return { url: mark.url, label: typeof mark.label === 'string' ? mark.label : '' }; });
   }
 
   // Runs a Hub component that registers itself (a custom element), in this frame.
@@ -1069,10 +1086,13 @@
         var text = el.tagName === 'TEXTAREA' || /^(text|search|url|email|tel)$/.test(el.type);
         if (numeric) { bound(el, 'min', shape.minimum); bound(el, 'max', shape.maximum); }
         if (text) { bound(el, 'minlength', shape.minLength); bound(el, 'maxlength', shape.maxLength); }
+        // A field whose value is a list (a <tlc-table-list>) takes the list's shortest length as its `min`.
+        if (Array.isArray(el.value)) bound(el, 'min', shape.minItems);
         startAt(el, fields, property['default']);
       });
     });
   }
+  function countWord(n) { return NUMBER_WORDS[n] || String(n); }
   function bound(el, attr, value) {
     if (typeof value === 'number' && !el.hasAttribute(attr)) el.setAttribute(attr, String(value));
   }
@@ -1095,13 +1115,17 @@
   }
 
   // A page opened for tables (a table's action in the Hub, a link that names one): they go into the page's table
-  // fields, in order, before the page's scripts run. The Hub reads them from the launch or the address.
+  // fields, in order, and those left over into its first table list, before the page's scripts run. The Hub reads
+  // them from the launch or the address.
   function placeLaunched(root, context) {
     if (!context || context.resourceType !== 'table') return;
-    var urls = context.resourceUrls || [];
-    Array.prototype.forEach.call(root.querySelectorAll('tlc-table-field[name]'), function (field, index) {
-      if (urls[index] && !field.value) field.value = String(urls[index]);
+    var urls = (context.resourceUrls || []).map(String);
+    var fields = root.querySelectorAll('tlc-table-field[name]');
+    Array.prototype.forEach.call(fields, function (field, index) {
+      if (urls[index] && !field.value) field.value = urls[index];
     });
+    var list = root.querySelector('tlc-table-list[name]'), rest = urls.slice(fields.length);
+    if (list && rest.length) list.value = rest;
   }
 
   function placeIcon(root, svg) {
@@ -1228,14 +1252,17 @@
   }
 
   // A radio group: the checked one's value, or null. A checkbox: whether it is checked; several of one name: the
-  // checked ones' values. A multiple select: its selected values. Anything else: its value; several of one name: a list.
+  // checked ones' values. A multiple select: its selected values. A field whose value is a list (a
+  // <tlc-table-list>): the list. Anything else: its value; several of one name: a list.
   function readGroup(els) {
     var kind = fieldKind(els[0]);
     var checked = els.filter(function (el) { return el.checked === true; });
     if (kind === 'radio') return checked.length ? String(checked[0].value) : null;
     if (kind === 'checkbox') return els.length === 1 ? checked.length === 1 : checked.map(function (el) { return String(el.value); });
     var values = els.map(function (el) {
-      return fieldKind(el) === 'select-multiple' ? selectedValues(el) : String(el.value == null ? '' : el.value);
+      if (fieldKind(el) === 'select-multiple') return selectedValues(el);
+      if (Array.isArray(el.value)) return el.value.map(String);
+      return String(el.value == null ? '' : el.value);
     });
     return values.length === 1 ? values[0] : values;
   }
@@ -1264,6 +1291,14 @@
         var before = selectedValues(el).join('\n');
         Array.prototype.forEach.call(el.options || [], function (o) { o.selected = value.indexOf(String(o.value)) >= 0; });
         if (selectedValues(el).join('\n') !== before) changed.push(el);
+        return;
+      }
+      if (Array.isArray(el.value)) {
+        if (!Array.isArray(value)) return;
+        var had = JSON.stringify(el.value);
+        if (JSON.stringify(value.map(String)) === had) return;
+        el.value = value.map(String);
+        if (JSON.stringify(el.value) !== had) changed.push(el);
         return;
       }
       var was = String(el.value == null ? '' : el.value);
@@ -1444,6 +1479,7 @@
       installGlobals(api);
       routeHubLinks(api);
       register(init.components && init.components.tableField, '<tlc-table-field>');
+      register(init.components && init.components.tableList, '<tlc-table-list>');
       register(init.components && init.components.jobList, '<tlc-job-list>');
       var root = document.getElementById('tlc-plugin-root');
       root.innerHTML = init.html;

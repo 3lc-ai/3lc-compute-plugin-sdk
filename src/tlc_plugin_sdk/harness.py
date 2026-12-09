@@ -528,7 +528,7 @@ class PluginHarness:
         return self.call("POST", path, **kwargs)
 
 
-_FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field)\b[^>]*>", re.IGNORECASE | re.DOTALL)
+_FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field|tlc-table-list)\b[^>]*>", re.IGNORECASE | re.DOTALL)
 _STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)\s*=", re.IGNORECASE)
 
 

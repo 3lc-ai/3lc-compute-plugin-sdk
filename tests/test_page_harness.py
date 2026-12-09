@@ -69,19 +69,70 @@ window.PLUGIN_API.state.check(function (verdict) {
 </script>"""
 
 
-@pytest.fixture
-def plugin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
-    # A module name of its own per test: an imported module outlives the test that wrote it.
-    name = f"tlc_plugin_pick_{abs(hash(request.node.name))}"
+# A plugin that joins tables onto a reference table: a table field and a table list.
+_JOIN_PLUGIN = '''
+from typing import Any
+
+from pydantic import Field
+from tlc_plugin_sdk.contract import ComputePlugin
+from tlc_plugin_sdk.request import RunRequest
+
+
+class JoinRequest(RunRequest):
+    """Join tables onto a reference table."""
+
+    tool = "join"
+    reference_url: str = Field(min_length=1, description="The reference table")
+    table_urls: list[str] = Field(min_length=2, description="The tables to join")
+
+
+class JoinPlugin(ComputePlugin):
+    request_model = JoinRequest
+
+    def check(self, request: JoinRequest) -> dict[str, Any]:
+        return {"tables": len(request.table_urls)}
+'''
+
+_JOIN_PAGE = """<label for="join-ref">Reference</label>
+<tlc-table-field id="join-ref" name="reference_url"></tlc-table-field>
+<label for="join-tables">Tables</label><tlc-table-list id="join-tables" name="table_urls"></tlc-table-list>
+<p id="join-facts"></p><button type="button" data-start>Join Tables</button><p data-start-why></p>
+<script>
+document.getElementById('join-tables').rowDetail = function (url, cell) { cell.textContent = 'detail of ' + url; };
+window.PLUGIN_API.state.check(function (verdict) {
+  document.getElementById('join-facts').textContent = verdict && verdict.ok ? verdict.facts.tables + ' tables' : '';
+});
+</script>"""
+
+
+def _write_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, plugin: tuple[str, str], page: str
+) -> Path:
+    """The plugin (its class's name and its source) and its page, importable as ``name``."""
+    class_name, source = plugin
     package = tmp_path / name
     package.mkdir()
-    (package / "__init__.py").write_text(_PLUGIN, encoding="utf-8")
-    (package / "plugin.toml").write_text(_MANIFEST.replace("tlc_plugin_pick_NAME", name), encoding="utf-8")
-    (package / "ui.html").write_text(_PAGE, encoding="utf-8")
+    (package / "__init__.py").write_text(source, encoding="utf-8")
+    manifest = _MANIFEST.replace("tlc_plugin_pick_NAME:PickPlugin", f"{name}:{class_name}")
+    (package / "plugin.toml").write_text(manifest, encoding="utf-8")
+    (package / "ui.html").write_text(page, encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     importlib.invalidate_caches()
     assert write_tools([str(package)]) == 0
     return package
+
+
+@pytest.fixture
+def plugin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
+    # A module name of its own per test: an imported module outlives the test that wrote it.
+    name = f"tlc_plugin_pick_{abs(hash(request.node.name))}"
+    return _write_plugin(tmp_path, monkeypatch, name, ("PickPlugin", _PLUGIN), _PAGE)
+
+
+@pytest.fixture
+def join_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
+    name = f"tlc_plugin_join_{abs(hash(request.node.name))}"
+    return _write_plugin(tmp_path, monkeypatch, name, ("JoinPlugin", _JOIN_PLUGIN), _JOIN_PAGE)
 
 
 def test_a_job_runs_as_a_worker_runs_it(plugin_dir: Path) -> None:
@@ -171,4 +222,37 @@ def test_the_page_opens_as_a_hub_would_open_it(plugin_dir: Path) -> None:
         page.set("#pick-rows", "12")
         page.hub.wait_for_function("() => kept && kept.rows === '12'")
         assert (page.kept() or {})["table_url"] == "s3://b/launched"
+        assert page.errors == []
+
+
+def test_a_table_list_is_a_field_of_the_page_and_sets_no_start_of_its_own(join_dir: Path) -> None:
+    assert request_page_problems(join_dir) == []
+    page = (join_dir / "ui.html").read_text(encoding="utf-8")
+    (join_dir / "ui.html").write_text(page.replace('name="table_urls"', 'name="table_urls" min="2"'), encoding="utf-8")
+    assert request_page_problems(join_dir) == [
+        "The field table_urls sets its own start; the model's default and range are the page's"
+    ]
+
+
+def test_a_table_list_on_the_runtime_takes_a_list_and_its_rows_get_the_pages_detail(join_dir: Path) -> None:
+    with PluginHarness.from_manifest(join_dir) as harness, open_page(harness) as page:
+        page.set("#join-ref", "s3://b/ref")
+        assert page.start_button()[1] == "Add two or more tables to enable Join Tables."
+        page.set("#join-tables", ["s3://b/a"])
+        assert page.start_button()[1] == "Add at least two tables."
+        page.set("#join-tables", ["s3://b/a", "s3://b/b"])
+        page.frame.wait_for_function("() => document.getElementById('join-facts').textContent === '2 tables'")
+        assert page.checked()[-1] == {"reference_url": "s3://b/ref", "table_urls": ["s3://b/a", "s3://b/b"]}
+        details = "() => [...document.querySelectorAll('.tlc-table-list-detail')].map(cell => cell.textContent)"
+        assert page.frame.evaluate(details) == ["detail of s3://b/a", "detail of s3://b/b"]
+        page.set("#join-tables", ["s3://b/a", GONE_TABLE])
+        assert page.start_button()[1] == "table was not found. Remove it from the list."
+        assert page.errors == []
+
+
+def test_a_page_opened_for_several_tables_lists_those_its_table_fields_left(join_dir: Path) -> None:
+    launched = {"resourceType": "table", "resourceUrls": ["s3://b/ref", "s3://b/a", "s3://b/b"]}
+    with PluginHarness.from_manifest(join_dir) as harness, open_page(harness, context=launched) as page:
+        page.frame.wait_for_function("() => document.getElementById('join-facts').textContent === '2 tables'")
+        assert page.checked()[-1] == {"reference_url": "s3://b/ref", "table_urls": ["s3://b/a", "s3://b/b"]}
         assert page.errors == []
