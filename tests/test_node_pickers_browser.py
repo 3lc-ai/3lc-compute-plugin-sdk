@@ -694,19 +694,21 @@ def test_a_location_where_no_size_can_start_is_said(page: Any) -> None:
     page.evaluate("() => { sizes.setLocation('norwayeast', 'Norway East'); }")
     page.wait_for_function("!sizes.isLoading()")
     status = page.locator("#sizes [role=status]")
-    assert status.inner_text() == "No size in Norway East can be started."
+    assert status.inner_text() == "No size in Norway East can be started. Choose another location."
     assert page.evaluate("[sizes.getSelected(), sizes.getState().failed]") == [None, False]
     assert page.locator("#sizes .tnp-retry").is_hidden()
+    assert page.locator("#sizes .tnp-status.tnp-notice").count() == 1, "said as a notice, not as muted text"
     assert page.locator("#sizes tr.tcl-row").count() == 3
     # Without a name the location's id is used; a place where sizes can start says nothing.
     page.evaluate("() => { sizes.setLocation('westeurope'); }")
     page.wait_for_function("!sizes.isLoading()")
     assert status.inner_text() == ""
+    assert page.locator("#sizes .tnp-status.tnp-notice").count() == 0
     page.evaluate("() => { window.noneAt = 'westeurope'; sizes.reload(); }")
     page.wait_for_function("!sizes.isLoading()")
-    assert status.inner_text() == "No size in westeurope can be started."
+    assert status.inner_text() == "No size in westeurope can be started. Choose another location."
     # The same place, now with its name: what is said names it.
     asked = page.evaluate("calls.length")
     page.evaluate("() => { sizes.setLocation('westeurope', 'West Europe'); }")
-    assert status.inner_text() == "No size in West Europe can be started."
+    assert status.inner_text() == "No size in West Europe can be started. Choose another location."
     assert page.evaluate("[calls.length, sizes.isLoading()]") == [asked, False]
