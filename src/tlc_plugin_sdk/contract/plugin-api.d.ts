@@ -929,7 +929,11 @@ export interface TlcSizePickerState {
   selected: PluginNodeOffer | null;
   /** A catalog is being asked for. */
   loading: boolean;
-  /** The last lookup failed or answered with an error; false again when the next one starts. */
+  /**
+   * The last lookup failed or answered with an error; false again when the next one starts. A catalog that
+   * answers with an `error` may still list offers, so a size can be chosen while this is true: nothing can be
+   * started only when `failed` and `selected` is null.
+   */
   failed: boolean;
 }
 
@@ -952,6 +956,7 @@ export interface TlcSizePicker {
   getSelected(): PluginNodeOffer | null;
   /** Whether a catalog is being asked for. */
   isLoading(): boolean;
+  /** What the page can use now: the size, whether a catalog is being asked for, whether the last lookup failed. */
   getState(): TlcSizePickerState;
   /** null (or '') waits for a Connection: nothing is looked up without one. */
   setConnection(connectionId: string | null): void;
@@ -969,6 +974,7 @@ export interface TlcLocationPicker {
   getValue(): string;
   /** Whether the places are being asked for, so the value may still move. False once the lookup has ended, failed or not. */
   isLoading(): boolean;
+  /** What the page can use now: the place, whether the places are being asked for, whether the last lookup failed. */
   getState(): TlcLocationPickerState;
   /** False for a place that cannot be chosen. */
   setValue(location: string): boolean;

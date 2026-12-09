@@ -34,7 +34,10 @@ available::
       onState: ready,
     });
     // A node starts with a size the current catalog offers, once the places have answered.
-    function ready() { start.disabled = !sizes.getSelected() || places.isLoading(); }
+    function ready() {
+      var place = places.getState();
+      start.disabled = !sizes.getSelected() || place.loading || place.failed;
+    }
     ready();
 
 **The size picker** lists the catalog's offers in a table: name, GPU model, count and memory (for
@@ -63,8 +66,9 @@ price and availability were answered for something else; the size stays marked i
 chosen again if the new catalog offers it. ``onSelect(offer, {loading})`` is called every time
 ``getSelected()`` changes: with the size when the person chooses one and when a new catalog
 reprices it, and with ``null`` when a lookup starts with a size chosen (``loading`` true: the
-answer is on its way) and when the chosen size is no longer listed, cannot start, or the lookup
-failed (``loading`` false). ``isLoading()`` says whether a catalog is being asked for. The rest of the handle:
+answer is on its way) and when that lookup ends without the size, which is no longer listed or
+cannot start, or fails (``loading`` false). A lookup that starts and ends with no size chosen is
+not told here. ``isLoading()`` says whether a catalog is being asked for. The rest of the handle:
 ``getState()``, ``setConnection(id)``, ``setLocation(id)``, ``setKind(kind)``,
 ``setPricing(pricing)``, ``reload()`` and ``destroy()``.
 
@@ -83,7 +87,12 @@ be chosen), ``setConnection(id)``, ``setNodeType(id)``, ``reload()`` and ``destr
 failed}`` and ``places.getState()`` is ``{value, loading, failed}``. ``selected`` and ``value``
 are ``getSelected()`` and ``getValue()``; ``loading`` is true from the start of a lookup to its
 end; ``failed`` is true when the last lookup failed or answered with an error, until the next one
-starts. What a failure means is the page's call. ``onState(state)`` is called on every change of
+starts. What a failure means is the page's call; a failed lookup of locations empties the list,
+so the person's place is lost and the page should not start a node until a lookup has answered.
+The size picker's ``failed`` is also true when a catalog answers with an ``error`` and still lists
+its offers (stock that could not be read, say), so on its own it does not mean that nothing can be
+started: a page says that the sizes could not be read only when ``failed`` and no size is chosen.
+``onState(state)`` is called on every change of
 it: when a lookup starts, when it ends (also on the choice already made) or fails, and when the
 choice changes. It is not called for the state a picker is mounted in, which the page reads from
 the handle, as ``ready()`` does above. ``onSelect`` and ``onChange`` are called before it.
