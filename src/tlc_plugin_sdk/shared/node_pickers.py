@@ -30,7 +30,7 @@ available::
     var places = TlcNodePickers.locations(document.getElementById('location'), {
       connectionId: connectionId,
       label: 'Region',
-      onChange: function(id, location) { sizes.setLocation(id); },
+      onChange: function(id, location) { sizes.setLocation(id, location && location.label); },
       onState: ready,
     });
     // A node starts with a size the current catalog offers, once the places have answered.
@@ -54,8 +54,11 @@ filters say.
 
 Prices print in the size's own currency and are never converted: an unknown price is "—", a
 catalog in several currencies sorts each currency apart, and the price filter is offered only
-when every price is in one currency. A price is quoted for one location, so ``setLocation(id)``
-fetches the catalog again; the choice is kept when the size is still offered. While a new answer
+when every price is in one currency. A price is quoted for one location, so ``setLocation(id,
+label)`` fetches the catalog again; the choice is kept when the size is still offered. When no
+size listed can start (quota, or not offered there) the picker says so and names the place, by
+``label`` when the page passes it. A long catalog scrolls inside the picker under its header, and
+the chosen size is kept in view when a catalog arrives. While a new answer
 is on its way the list can be read but not used; another Connection, or a lookup that fails, takes
 the list away, and Retry chooses the same size again when it is back.
 
@@ -69,7 +72,7 @@ reprices it, and with ``null`` when a lookup starts with a size chosen (``loadin
 answer is on its way) and when that lookup ends without the size, which is no longer listed or
 cannot start, or fails (``loading`` false). A lookup that starts and ends with no size chosen is
 not told here. ``isLoading()`` says whether a catalog is being asked for. The rest of the handle:
-``getState()``, ``setConnection(id)``, ``setLocation(id)``, ``setKind(kind)``,
+``getState()``, ``setConnection(id)``, ``setLocation(id, label)``, ``setKind(kind)``,
 ``setPricing(pricing)``, ``reload()`` and ``destroy()``.
 
 **The location picker** is a labelled list of the places the provider answers for the chosen size
@@ -147,6 +150,10 @@ NODE_PICKERS_CSS = r"""
 .tnp-filters input[type="checkbox"] { margin: 0; accent-color: var(--ac, var(--accent, #4f7be8)); }
 .tnp-filters input:focus-visible, .tnp-place select:focus-visible { outline: none; border-color: var(--ac, var(--accent, #4f7be8)); box-shadow: 0 0 0 2px var(--ac-soft, rgba(79,123,232,.18)); }
 .tnp-sizes[aria-busy="true"] .tcl-wrap { opacity: .55; }
+/* A long catalog scrolls inside the picker, under its header, so the page keeps a normal height. In px: inside a
+   frame as tall as its content, a viewport unit is the content's own height. */
+.tnp-sizes .tcl-wrap { max-height: 440px; overflow-y: auto; scroll-padding-top: 38px; }
+.tnp-sizes .tcl thead th { background: var(--bg-card, var(--bg, Canvas)); }
 .tnp-sizes .tcl .tcl-st { white-space: normal; }
 .tnp-sizes .tcl th, .tnp-sizes .tcl td { padding-left: 9px; padding-right: 9px; }
 .tnp-sizes .tcl th.tcl-num, .tnp-sizes .tcl td.tcl-num, .tnp-sizes .tcl th.tcl-price, .tnp-sizes .tcl td.tcl-price { min-width: 0; }
@@ -267,6 +274,7 @@ NODE_PICKERS_JS = (
       connectionId: connection(opts.connectionId),
       kind: String(opts.kind || kinds[0]),
       location: String(opts.location || ''),
+      locationLabel: String(opts.locationLabel || ''),   // the place's name, for what the picker says about it
       pricing: opts.pricing === 'spot' ? 'spot' : 'on_demand',
       wanted: String(opts.value || ''),   // the size to choose, by id, once a catalog lists it
       selected: null,                     // the chosen offer, as the current catalog answers it
@@ -412,6 +420,20 @@ NODE_PICKERS_JS = (
       told();
     }
 
+    // The chosen size is in view in a list that scrolls. Only the list moves, never the page.
+    function reveal() {
+      var wrap = body.querySelector('.tcl-wrap'), row = body.querySelector('tr.tcl-row.sel'), head = body.querySelector('thead');
+      if (!wrap || !row) return;
+      var top = wrap.getBoundingClientRect().top + (head ? head.getBoundingClientRect().height : 0);
+      var bottom = wrap.getBoundingClientRect().top + wrap.clientHeight, at = row.getBoundingClientRect();
+      if (at.top < top) wrap.scrollTop -= top - at.top;
+      else if (at.bottom > bottom) wrap.scrollTop += at.bottom - bottom;
+    }
+    function noneCanStart(catalog) {
+      var place = state.locationLabel || text(catalog.location) || state.location;
+      return place ? 'No size in ' + place + ' can be started. Choose another location.' : 'None of these sizes can be started.';
+    }
+
     function show(catalog) {
       state.offers = (Array.isArray(catalog.offers) ? catalog.offers : []).filter(function(o) { return o && typeof o.id === 'string' && o.id; });
       var columns = columnsFor(catalog);
@@ -437,8 +459,10 @@ NODE_PICKERS_JS = (
       // A size that cannot start here is listed but not chosen.
       var again = state.wanted ? state.offers.filter(function(o) { return o.id === state.wanted && o.available !== false; })[0] : null;
       select(again || null, true);
+      reveal();
       state.failed = !!text(catalog.error);
-      if (state.failed) status.fail(text(catalog.error)); else status.say('');
+      var none = state.offers.length > 0 && state.offers.every(function(o) { return o.available === false; });
+      if (state.failed) status.fail(text(catalog.error)); else status.say(none ? noneCanStart(catalog) : '');
     }
 
     // Nothing is listed and nothing is chosen: what was listed was answered for another Connection, kind or location.
@@ -501,7 +525,12 @@ NODE_PICKERS_JS = (
         // Another Connection's sizes are not this one's: they go before the new ones are asked for.
         state.connectionId = id; state.loading = id !== null; state.failed = false; clear(); load();
       },
-      setLocation: function(id) { id = String(id || ''); if (id === state.location) return; state.location = id; load(); },
+      setLocation: function(id, label) {
+        id = String(id || '');
+        state.locationLabel = String(label || '');
+        if (id === state.location) return;
+        state.location = id; load();
+      },
       setKind: function(kind) {
         kind = String(kind || '');
         if (!kind || kind === state.kind) return;

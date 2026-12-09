@@ -876,7 +876,7 @@ const sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
 });
 const places = TlcNodePickers.locations(document.getElementById('location'), {
   connectionId: connection.id, label: 'Region',
-  onChange: id => sizes.setLocation(id),                           // the price follows the location
+  onChange: (id, place) => sizes.setLocation(id, place && place.label), // the price follows the location
   onState: ready,
 });
 // A node starts with a size the current catalog offers, once the places have answered.
@@ -910,7 +910,10 @@ ready();
   Connection's default (the answer's `default`) selected and the places the size is not offered
   disabled. A provider that answers no default gets a first entry that leaves the choice to it.
 - A size that cannot start now (`available` false) is listed with your reason and cannot be
-  chosen.
+  chosen. When none of the sizes listed can start, the picker says so and names the location, by
+  the label your page passes to `setLocation`.
+- A long catalog scrolls inside the size picker, under its header, so the page keeps a normal
+  height.
 - Both wait, and look nothing up, while `connectionId` is `null` or `''`, say that they are
   loading, and show a failed lookup with Retry. Each lookup takes out a grant for the Connection,
   so answers are kept per Connection for the page's life. Stock and quota words age with them:

@@ -15,6 +15,8 @@ _PROVIDER = r"""
 window.calls = [];
 window.fail = '';
 window.hold = null;
+window.many = 0;            // this many CPU sizes
+window.noneAt = '';         // the location where no size can be started
 var PRICES = { westeurope: 1, norwayeast: 1.25 };
 var SIZES = [
   { id: 'NC4as_T4_v3', label: 'NC4as T4 v3', description: 'Entry GPU', vcpus: 4, memory_gb: 28, gpu_name: 'T4', gpu_count: 1,
@@ -44,10 +46,16 @@ window.PLUGIN_API = { nodes: {
   catalog: function(q) {
     window.calls.push(['catalog', q.connection_id, q.kind, q.location]);
     var where = q.location || 'westeurope', factor = PRICES[where] || 1.5;
+    if (q.kind === 'cpu' && window.many) {
+      var many = [];
+      for (var i = 0; i < window.many; i++) many.push({ id: 'cpu-' + i, label: 'CPU ' + i, vcpus: i + 1, memory_gb: 4, hourly: 0.01 * (i + 1), currency: 'USD', available: true });
+      return answer('catalog', { offers: many, location: where });
+    }
     if (q.kind === 'cpu') return answer('catalog', { offers: CPU, location: where });
     var offers = SIZES.filter(function(s) { return !s.only || s.only === where; }).map(function(s) {
       var o = Object.assign({ currency: 'USD' }, s);
       if (o.hourly) o.hourly = Math.round(o.hourly * factor * 100) / 100;
+      if (window.noneAt === where) { o.available = false; o.unavailable_reason = 'Quota: 0 vCPUs'; }
       return o;
     });
     return answer('catalog', { offers: offers, location: where, columns: [

@@ -965,7 +965,8 @@ export interface TlcSizePicker {
   /** null (or '') waits for a Connection: nothing is looked up without one. */
   setConnection(connectionId: string | null): void;
   /** Prices follow the location: the catalog is fetched again, and the choice kept when still offered. */
-  setLocation(location: string): void;
+  /** `label` is the place's name, for what the picker says about it (no size there can be started). */
+  setLocation(location: string, label?: string): void;
   setKind(kind: string): void;
   setPricing(pricing: 'on_demand' | 'spot'): void;
   /** Ask the provider again, forgetting everything kept for the Connection, the location picker's answers included. */
@@ -1006,6 +1007,8 @@ export interface TlcNodePickersApi {
     /** The kind to start with; the first of `kinds` when left out. */
     kind?: string;
     location?: string;
+    /** The location's name, for what the picker says about it. */
+    locationLabel?: string;
     pricing?: 'on_demand' | 'spot';
     /** The size to start with, by id; one that cannot start now stays unchosen. */
     value?: string;

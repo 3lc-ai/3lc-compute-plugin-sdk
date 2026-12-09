@@ -649,3 +649,58 @@ def test_a_place_to_start_with_is_the_value_once_the_places_answer(page: Any) ->
     assert page.evaluate("places.getValue()") == ""
     page.wait_for_function("!places.isLoading()")
     assert page.evaluate("places.getValue()") == "norwayeast"
+
+
+def test_a_long_catalog_scrolls_inside_the_picker_and_the_chosen_size_is_in_view(page: Any) -> None:
+    page.evaluate("""() => {
+      window.many = 206;
+      window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: 'c1', kinds: ['cpu'], value: 'cpu-180' });
+    }""")
+    page.wait_for_function("sizes.getSelected() && !sizes.isLoading()")
+    assert page.locator("#sizes tr.tcl-row").count() == 206
+    box = page.evaluate("""() => {
+      const wrap = document.querySelector('#sizes .tcl-wrap').getBoundingClientRect();
+      const head = document.querySelector('#sizes thead th').getBoundingClientRect();
+      const row = document.querySelector('#sizes tr.tcl-row.sel').getBoundingClientRect();
+      return { picker: document.getElementById('sizes').getBoundingClientRect().height, wrap: wrap.height,
+        headAtTop: Math.abs(head.top - wrap.top) < 2, rowInView: row.top >= head.bottom - 1 && row.bottom <= wrap.bottom + 1 };
+    }""")
+    assert box["wrap"] <= 442 and box["picker"] < 600
+    assert box["headAtTop"] and box["rowInView"]
+    # The keyboard still moves the choice, and the list follows it under the header.
+    page.get_by_label("Choose CPU 180").focus()
+    for _ in range(12):
+        page.keyboard.press("ArrowUp")
+    chosen = page.evaluate("sizes.getSelected().id")
+    assert chosen != "cpu-180"
+    assert page.evaluate("""() => {
+      const head = document.querySelector('#sizes thead th').getBoundingClientRect();
+      const wrap = document.querySelector('#sizes .tcl-wrap').getBoundingClientRect();
+      const row = document.querySelector('#sizes tr.tcl-row.sel').getBoundingClientRect();
+      return row.top >= head.bottom - 1 && row.bottom <= wrap.bottom + 1;
+    }""")
+    # A click chooses a row as before.
+    page.locator('#sizes tr.tcl-row[data-id="cpu-3"]').scroll_into_view_if_needed()
+    page.locator('#sizes tr.tcl-row[data-id="cpu-3"] td').nth(1).click()
+    assert page.evaluate("sizes.getSelected().id") == "cpu-3"
+
+
+def test_a_location_where_no_size_can_start_is_said(page: Any) -> None:
+    page.evaluate("() => { window.noneAt = 'norwayeast'; }")
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    assert page.locator("#sizes [role=status]").inner_text() == ""
+    page.evaluate("() => { sizes.setLocation('norwayeast', 'Norway East'); }")
+    page.wait_for_function("!sizes.isLoading()")
+    status = page.locator("#sizes [role=status]")
+    assert status.inner_text() == "No size in Norway East can be started. Choose another location."
+    assert page.evaluate("[sizes.getSelected(), sizes.getState().failed]") == [None, False]
+    assert page.locator("#sizes .tnp-retry").is_hidden()
+    assert page.locator("#sizes tr.tcl-row").count() == 3
+    # Without a name the location's id is used; a place where sizes can start says nothing.
+    page.evaluate("() => { sizes.setLocation('westeurope'); }")
+    page.wait_for_function("!sizes.isLoading()")
+    assert status.inner_text() == ""
+    page.evaluate("() => { window.noneAt = 'westeurope'; sizes.reload(); }")
+    page.wait_for_function("!sizes.isLoading()")
+    assert status.inner_text() == "No size in westeurope can be started. Choose another location."
