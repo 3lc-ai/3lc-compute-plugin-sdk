@@ -208,7 +208,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 - Explicit host wheel failures stop boot instead of selecting another build. Host secrets and
   undeclared inherited node controls are removed at launch boundaries.
-
+- A stopped job is reported stopped, not failed, when it ends by raising: a job that unwinds its work
+  with an exception, or calls `ctx.fail` once it sees the stop, was reported failed with the error as its
+  message.
 - The data-source picker says why a provider's storage is missing: under the list it shows "Storage
   of <Connection> could not be listed." with the provider's reason.
 
