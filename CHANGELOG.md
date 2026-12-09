@@ -208,6 +208,12 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   or by a link that names them, go into its `<tlc-table-field>`s, in order, before its scripts run.
 - **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
   it is no longer abstract.
+- **A plugin tests its page, its job and its model with the harness.**
+  `tlc_plugin_sdk.page_harness.open_page(browser, harness)` opens the plugin's page in a browser
+  (Playwright) on the packaged runtime, with the plugin itself answering its check and routes;
+  `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
+  `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
+  disagree.
 - **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
   raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document

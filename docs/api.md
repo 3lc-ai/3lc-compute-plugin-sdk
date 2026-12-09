@@ -99,6 +99,15 @@ A plugin's own routes, called in-process without a compute service.
    :members:
 ```
 
+## The page harness
+
+A plugin's page in a real browser, on the packaged runtime, answered by the plugin itself.
+
+```{eval-rst}
+.. automodule:: tlc_plugin_sdk.page_harness
+   :members:
+```
+
 ## The UI lint
 
 A UI fragment checked against the Hub's styling conventions.

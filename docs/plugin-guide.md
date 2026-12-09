@@ -1803,7 +1803,7 @@ tools = "mcp-tools.json"
 python -m tlc_plugin_sdk.mcp src/tlc_plugin_splitter
 ```
 
-A test keeps it current (`stale_tools`, see [Exposing plugin tools](mcp.md)). A call goes through
+A test keeps it current (`request_page_problems`, below; see [Exposing plugin tools](mcp.md)). A call goes through
 the plugin's check first: a refusal is the answer the Assistant gets, in the check's words, and an
 accepted call is shown to the person for approval with the job's title and the check's facts.
 The job it starts runs exactly as one started from the page.
@@ -1814,12 +1814,45 @@ always the model's tool.
 
 ### Testing it
 
-- The tool's document is current: `assert stale_tools(PLUGIN_DIR) is None`.
-- The page names the model's fields: its options are the model's `Literal`, and every `name` in
-  the form is one of the model's fields.
-- The check, through `PluginHarness`: `harness.post("/check", json_body=body).json()` answers the
-  facts for a good body and the problems, by field, for a bad one.
-- The job with a real `JobContext`: a body the model refuses fails before anything is written.
+The harness runs each of the three without a Compute Service or a Hub:
+
+```python
+from tlc_plugin_sdk.harness import PluginHarness, request_page_problems
+from tlc_plugin_sdk.page_harness import open_page
+
+
+def test_the_page_and_the_tool_are_the_request_model():
+    assert request_page_problems(PLUGIN_DIR) == []
+
+
+def test_a_split_job_reports_its_tables():
+    with PluginHarness.from_manifest(PLUGIN_DIR) as harness:
+        events = harness.run_job({"table_url": TABLE})
+    outputs = {e["name"]: e["value"] for e in events if e["event"] == "output"}
+    assert [part["rows"] for part in outputs["splits"]] == [74, 21, 10]
+
+
+def test_the_page_shows_what_a_split_would_make_and_starts_it(browser):
+    with PluginHarness.from_manifest(PLUGIN_DIR) as harness, open_page(browser, harness) as page:
+        page.set("#splitter-table-url", TABLE)
+        page.frame.wait_for_function("() => document.getElementById('splitter-facts').textContent")
+        page.frame.click("[data-start]")
+        assert page.started() == [{"table_url": TABLE, "mode": "random", ...}]
+```
+
+- **`request_page_problems(plugin_dir)`** says where the page, the model and the tool file
+  disagree: a field of one the other lacks, a field that sets its own default or range, a select
+  whose options are not its `Literal`, a stale tool file. One test, and the three stay one.
+- **`harness.run_job(body)`** runs a job as a worker does, the model and `check()` first, and
+  returns its events: a body the model refuses ends in an `error` event with its sentence, before
+  anything is written.
+- **`harness.post("/check", json_body=body).json()`** answers the facts for a good body and the
+  problems, by field, for a bad one; a plan's rules are quicker to test on the plan itself.
+- **`open_page(browser, harness)`** opens the page in a real browser (Playwright) on the packaged
+  runtime, the plugin itself answering its check and its routes: test what the page draws from a
+  verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
+  `state=` as a kept page, `run_answer={"error": …}` refuses the start. The gate, the kept form
+  and the launched table are the runtime's and tested there; a page's test is about its own widgets.
 
 ---
 
