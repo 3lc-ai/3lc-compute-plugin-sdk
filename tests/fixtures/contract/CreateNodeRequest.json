@@ -26,6 +26,10 @@
         "role": "project_root"
       }
     ],
-    "storage_id": ""
+    "storage_id": "",
+    "options": {
+      "image": "fake-os-2",
+      "disk_gb": "100"
+    }
   }
 }

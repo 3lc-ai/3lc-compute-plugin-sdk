@@ -1,0 +1,9 @@
+{
+  "type": "CatalogColumn",
+  "route": "Catalog.columns[]",
+  "example": {
+    "key": "family",
+    "label": "Family",
+    "type": "text"
+  }
+}

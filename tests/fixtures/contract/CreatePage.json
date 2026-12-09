@@ -1,0 +1,10 @@
+{
+  "type": "CreatePage",
+  "route": "NodeCapabilities.create_page",
+  "example": {
+    "intents": [
+      "like_node",
+      "for_plugin"
+    ]
+  }
+}

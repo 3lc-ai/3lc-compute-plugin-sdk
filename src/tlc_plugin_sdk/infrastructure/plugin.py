@@ -33,6 +33,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     CONTRACT_GENERATION,
     DEPLOYMENT_NODES_OPTION,
     FIELD_KEY_PATTERN,
+    NODE_CREATE_INTENTS,
     NODE_OPERATIONS,
     OPERATIONS,
     PROVIDER_PATTERN,
@@ -46,6 +47,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     GrantUpdate,
     GrantUpdateRequest,
     NodeAccessRequest,
+    NodeCapabilities,
     NodeStorageInheritance,
     PermissionEnforcement,
     PermissionOption,
@@ -53,6 +55,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     StorageCandidates,
     StorageLocationSchema,
     VerifyRequest,
+    node_option_problems,
 )
 
 if TYPE_CHECKING:
@@ -359,6 +362,36 @@ def _field_problems(where: str, fields: list[FormField]) -> list[str]:
     return problems
 
 
+def _nodes_problems(nodes: NodeCapabilities) -> list[str]:
+    """What is wrong with a provider's per-create options and its create page."""
+    problems = _field_problems("nodes.options", nodes.options)
+    for f in nodes.options:
+        where = f"nodes.options: field {f.key!r}"
+        if f.kind == "secret":
+            problems.append(f"{where} is a secret, and an option is kept on the node and shown")
+        if f.kind == "select" and not f.choices:
+            problems.append(f"{where} is a select without choices")
+        try:
+            re.compile(f.pattern)
+        except re.error:
+            problems.append(f"{where} has a pattern that is not a regular expression")
+        else:
+            unusable = node_option_problems([dataclasses.replace(f, required=False)], {f.key: f.default})
+            problems += [f"{where} has a default the option does not accept: {problem}" for problem in unusable]
+    intents = nodes.create_page.intents if nodes.create_page is not None else []
+    problems += [
+        f"nodes.create_page: intent {str(intent)[:40]!r} is not one of {', '.join(NODE_CREATE_INTENTS)}"
+        for intent in intents
+        if intent not in NODE_CREATE_INTENTS
+    ]
+    problems += [
+        f"nodes.create_page: intent {intent!r} is listed twice"
+        for intent in NODE_CREATE_INTENTS
+        if intents.count(intent) > 1
+    ]
+    return problems
+
+
 def _option_problems(permissions: PermissionSchema) -> list[str]:
     problems: list[str] = []
     enforcements = get_args(PermissionEnforcement)
@@ -532,7 +565,11 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
     ``option`` and names a declared ``grant`` option of purpose ``nodes`` that does not enable
     ``node.create``; a ``node_storage`` other than ``never`` needs a storage schema and a
     ``NodeProvider``; a storage schema allows 1 to 20 rules; the storage a ``StorageFacet``
-    declares is of a kind in :data:`~tlc_plugin_sdk.infrastructure.types.STORAGE_KINDS`; ``nodes``
+    declares is of a kind in :data:`~tlc_plugin_sdk.infrastructure.types.STORAGE_KINDS`; a node's
+    ``options`` follow the field rules, none is a ``secret``, a select lists choices, a
+    ``pattern`` compiles and a ``default`` is a value the field itself accepts; a ``create_page``
+    lists each of its intents once, all of
+    :data:`~tlc_plugin_sdk.infrastructure.types.NODE_CREATE_INTENTS`; ``nodes``
     is set exactly when the class is a ``NodeProvider`` and ``deployments`` exactly when it is a
     ``DeploymentProvider``.
 
@@ -582,6 +619,8 @@ def capabilities_problems(plugin: InfrastructurePlugin, caps: CapabilitiesRespon
         problems.append(f"storage.kind: {caps.storage.kind!r} is not one of {', '.join(STORAGE_KINDS)}")
     if storage is not None:
         problems += _scheme_problems(storage)
+    if caps.nodes is not None:
+        problems += _nodes_problems(caps.nodes)
     if (caps.nodes is not None) != isinstance(plugin, NodeProvider):
         problems.append("nodes must be set exactly when the class is a NodeProvider")
     if (caps.deployments is not None) != isinstance(plugin, DeploymentProvider):

@@ -11,6 +11,12 @@
         "access": "read_write",
         "role": "project_root"
       }
-    ]
+    ],
+    "kind": "gpu",
+    "storage_id": "fake-data",
+    "options": {
+      "image": "fake-os-2",
+      "disk_gb": "100"
+    }
   }
 }

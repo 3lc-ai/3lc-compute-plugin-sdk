@@ -44,7 +44,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,6 +81,7 @@ from tlc_plugin_sdk.infrastructure.errors import ERROR_CODES, Conflict, InvalidR
 from tlc_plugin_sdk.infrastructure.facets import CatalogFacet, DeploymentProvider, DnsFacet, NodeProvider, StorageFacet
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin, capabilities_problems, provided_operations
 from tlc_plugin_sdk.infrastructure.types import (
+    CHECK_LEVELS,
     CONTRACT_GENERATION,
     STORAGE_KINDS,
     AccessMethod,
@@ -88,6 +89,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     Address,
     CapabilitiesResponse,
     Catalog,
+    CatalogColumn,
     CatalogRequest,
     Choice,
     ConnectionNodeAccess,
@@ -96,6 +98,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     CostNote,
     CreateNodeRequest,
     CreateNodeResponse,
+    CreatePage,
     CreateStorageRequest,
     DeleteObjectsRequest,
     DeploymentBootstrap,
@@ -109,6 +112,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     DeploymentPrepareRequest,
     DeploymentRequest,
     DeploymentResponse,
+    DetailRow,
     DnsChange,
     DnsRecord,
     DnsRecords,
@@ -127,6 +131,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     NodeAccessRequest,
     NodeCapabilities,
     NodeCheckRequest,
+    NodeSize,
     NodeStateResponse,
     ObjectListing,
     Offer,
@@ -344,6 +349,7 @@ class _Run:
         live_storage: bool,
         unattended_s: float = 0.0,
         node_storage_probe: Callable[[CreateNodeResponse], bool] | None = None,
+        node_options: Mapping[str, str] | None = None,
     ) -> None:
         self.plugin = plugin
         self.h = harness
@@ -355,6 +361,7 @@ class _Run:
         self.create_nodes = create_nodes
         self.unattended_s = unattended_s
         self.node_storage_probe = node_storage_probe
+        self.given_options = node_options
         self.create_deployments = create_deployments
         self.dns_zone = dns_zone
         self.live_storage = live_storage
@@ -422,6 +429,35 @@ class _Run:
     def default_node_type(self) -> str:
         types_ = self.caps.nodes.types if self.caps.nodes is not None else []
         return self.node_type or (types_[0] if types_ else "")
+
+    def node_options(self) -> dict[str, str]:
+        """The options a node is created and checked with: the ones given, else each declared default."""
+        if self.given_options is not None:
+            return dict(self.given_options)
+        declared = self.caps.nodes.options if self.caps.nodes is not None else []
+        return {f.key: f.default for f in declared if f.default}
+
+    def check_levels(self, group: str, checks: Any) -> None:
+        """Every check of an answer has one of the three levels, and a blocked one says what to do."""
+        found = [c for c in checks if isinstance(c, dict)] if isinstance(checks, list) else []
+        levels = [c.get("level") for c in found]
+        self.check(
+            f"{group}: every check is ok, warning or blocked",
+            all(level in CHECK_LEVELS for level in levels),
+            f"levels {levels!r}",
+        )
+        unexplained = [str(c.get("name")) for c in found if c.get("level") == "blocked" and not c.get("remedy")]
+        self.check(
+            f"{group}: every blocked check says what to do (remedy)", not unexplained, ", ".join(unexplained[:5])
+        )
+
+    def nothing_left_out(self, problems: list[str]) -> None:
+        """The routes served every node answer and catalog whole: none had a part that breaks its bounds."""
+        self.check(
+            "facts: no node answer or catalog had a part left out for breaking its bounds",
+            not problems,
+            "; ".join(problems[:5]),
+        )
 
     # ── groups ──
 
@@ -650,6 +686,7 @@ class _Run:
             token="conformance-token",
             owner="conformance",
             host_id="conformance",
+            options=self.node_options(),
         ).to_dict()
         from tlc_plugin_sdk.infrastructure.node_boot import rendered_boots
 
@@ -668,6 +705,11 @@ class _Run:
             return
         self.check("lifecycle: create answers provider_id", bool(created.provider_id), r.text[:200])
         self.check("lifecycle: create answers agent_url", bool(created.agent_url), r.text[:200])
+        self.check(
+            "lifecycle: the create answer round-trips through CreateNodeResponse",
+            CreateNodeResponse.from_dict(created.to_dict()) == created,
+            r.text[:200],
+        )
         self.check(
             "lifecycle: create answers a storage_access the capabilities declare",
             created.storage_access == "none"
@@ -711,6 +753,13 @@ class _Run:
             r.status_code == 200 and is_node_state(self.body(r).get("state")),
             self.status_detail(r),
         )
+        if r.status_code == 200:
+            state = NodeStateResponse.from_dict(self.body(r))
+            self.check(
+                "lifecycle: the state answer round-trips through NodeStateResponse",
+                NodeStateResponse.from_dict(state.to_dict()) == state,
+                r.text[:200],
+            )
         said = self.body(r).get("restartable")
         self.check(
             "lifecycle: a node's state says restartable only as true or false, and only when it reads exited",
@@ -749,6 +798,7 @@ class _Run:
             owner="conformance",
             host_id="conformance",
             idle_ttl_s=UNATTENDED_IDLE_TTL_S,
+            options=self.node_options(),
         ).to_dict()
         r = self.call("POST", "/infra/nodes", json_body=body)
         if not self.check(
@@ -788,18 +838,23 @@ class _Run:
     def node_check(self) -> None:
         if not self.listed("node.check"):
             return
-        request = NodeCheckRequest(node_type=self.default_node_type())
+        request = NodeCheckRequest(node_type=self.default_node_type(), options=self.node_options())
+        r = self.call(
+            "POST", "/infra/nodes/check", json_body={**request.to_dict(), "options": {"conformance_undeclared": "1"}}
+        )
+        self.check(
+            "check: an option the provider does not declare answers 400", r.status_code == 400, self.status_detail(r)
+        )
         r = self.call("POST", "/infra/nodes/check", json_body=request.to_dict())
         if not self.check("check: POST /infra/nodes/check answers 200", r.status_code == 200, self.status_detail(r)):
             return
         resp = PreflightResponse.from_dict(self.body(r))
         self.check("check: round-trip through PreflightResponse", PreflightResponse.from_dict(resp.to_dict()) == resp)
-        failed_errors = [c for c in resp.checks if not c.ok and c.level == "error"]
-        agrees = (not resp.ok) if failed_errors else True
-        if resp.ok is False and resp.checks and all(c.ok for c in resp.checks):
-            agrees = False
+        self.check_levels("check", self.body(r).get("checks"))
         self.check(
-            "check: ok agrees with the checks", agrees, f"ok={resp.ok} checks={[c.to_dict() for c in resp.checks]}"
+            "check: ok is false exactly when a check is blocked",
+            resp.ok == all(c.level != "blocked" for c in resp.checks),
+            f"ok={resp.ok} checks={[c.to_dict() for c in resp.checks]}",
         )
 
     def errors(self) -> None:
@@ -1341,6 +1396,7 @@ def check_provider(
     headers: dict[str, str] | None = None,
     unattended_s: float = 0.0,
     node_storage_probe: Callable[[CreateNodeResponse], bool] | None = None,
+    node_options: Mapping[str, str] | None = None,
 ) -> ConformanceReport:
     """Drive ``plugin`` through its routes and report every check.
 
@@ -1350,6 +1406,9 @@ def check_provider(
         config_root: A scratch settings root (see :class:`~tlc_plugin_sdk.harness.PluginHarness`);
             a temporary directory when ``None``. The real ``~/.3lc-plugin-configs`` is never used.
         node_type: The node type to create and check (default: the first in ``nodes.types``).
+        node_options: The ``options`` to create and check a node with, by field key (default:
+            every declared option that has a ``default``). Give them for a provider with a
+            required option that has none.
         create_nodes: Run the node lifecycle checks (create, state, diagnostics, delete).
         create_deployments: Run the deployment lifecycle checks (prepare, create, state, list,
             delete, sweep), naming the deployment by its address.
@@ -1395,6 +1454,7 @@ def check_provider(
                 live_storage=live_storage,
                 unattended_s=unattended_s,
                 node_storage_probe=node_storage_probe,
+                node_options=node_options,
             )
             loaded = run.load_capabilities()
             if "shape" not in skipped:
@@ -1412,12 +1472,14 @@ def check_provider(
                     ("errors", run.errors),
                 )
                 from tlc_plugin_sdk.infrastructure.deployment_boot import rendered_scripts
+                from tlc_plugin_sdk.infrastructure.routes import left_out
 
-                with rendered_scripts() as scripts:
+                with rendered_scripts() as scripts, left_out() as dropped:
                     for group, fn in groups:
                         if group not in skipped and fn is not None:
                             fn()
                 run.script_schemes(scripts)
+                run.nothing_left_out(dropped)
     return ConformanceReport(checks=[*run.checks, *route_checks], operations=provided_operations(plugin))
 
 
@@ -1587,7 +1649,56 @@ class FakeCredential:
 _FAKE_URL = re.compile(r"^fake://([^/]+)/?(.*)$")
 _FAKE_ACCOUNT = {"account_id": "000000000000"}
 _FAKE_LOCATIONS = ("fake-1", "fake-2")
+_FAKE_IMAGES = {"fake-os-1": "Fake OS 1", "fake-os-2": "Fake OS 2"}
 _FAKE_HOST = "fake-host-principal"
+
+
+def _fake_offers() -> dict[str, list[Offer]]:
+    """What the fake offers, by catalog purpose."""
+    return {
+        "gpu_node": [
+            Offer(
+                id="fake-gpu",
+                label="Fake GPU",
+                description="One fake GPU.",
+                vcpus=8,
+                memory_gb=32.0,
+                gpu_name="Fake T1000",
+                gpu_count=1,
+                gpu_memory_gb=24.0,
+                hourly=1.5,
+                hourly_spot=0.5,
+                available=True,
+                capacity="High",
+                recommended=True,
+                cells={"family": "Fake T", "disk_gb": 100},
+            ),
+            Offer(
+                id="fake-gpu-xl",
+                label="Fake GPU XL",
+                vcpus=32,
+                memory_gb=128.0,
+                gpu_name="Fake T1000",
+                gpu_count=4,
+                gpu_memory_gb=24.0,
+                hourly=6.0,
+                available=False,
+                unavailable_reason="Your fake quota for this family is zero.",
+            ),
+        ],
+        "cpu_node": [Offer(id="fake-cpu", label="Fake CPU", vcpus=4, memory_gb=16.0, hourly=0.2, available=True)],
+        "deployment": [
+            Offer(id="fake-small", label="Small", vcpus=2, memory_gb=8.0, hourly=0.1, available=True, recommended=True),
+            Offer(id="fake-large", label="Large", vcpus=8, memory_gb=32.0, hourly=0.4, available=True),
+        ],
+    }
+
+
+def _fake_columns() -> list[CatalogColumn]:
+    return [
+        CatalogColumn(key="family", label="Family"),
+        CatalogColumn(key="disk_gb", label="Disk (GB)", type="num"),
+    ]
 
 
 def _split(url: str) -> tuple[str, str]:
@@ -1800,6 +1911,27 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
                 type_label="Fake machine",
                 pricing=["on_demand", "spot"],
                 storage_access=["identity", "ambient"],
+                options=[
+                    FormField(
+                        key="image",
+                        label="Image",
+                        kind="select",
+                        required=False,
+                        help="What the node boots from.",
+                        choices=[Choice(id=image, label=label) for image, label in _FAKE_IMAGES.items()],
+                        default="fake-os-1",
+                    ),
+                    FormField(
+                        key="disk_gb",
+                        label="Disk size (GB)",
+                        required=False,
+                        help="A disk of the node's own, billed while the node exists.",
+                        example="100",
+                        pattern=r"[1-9][0-9]{0,3}",
+                        max_length=4,
+                    ),
+                ],
+                create_page=CreatePage(intents=["like_node", "for_plugin"]),
             ),
             deployments=DeploymentCapabilities(certificate="provider", shared_ingress=True, sslip=True),
             **self.readiness(),
@@ -1883,8 +2015,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             checks.append(
                 PreflightCheck(
                     name=root.url,
-                    ok=reachable,
-                    level="info" if reachable else "warn",
+                    level="ok" if reachable else "warning",
                     detail="" if reachable else "Not found.",
                 )
             )
@@ -1917,7 +2048,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             if state["ready"]
             else "The fake node identity is not set up.",
             action_label="" if state["ready"] else "Set up node access",
-            checks=[PreflightCheck(name=root.url, ok=True, detail=root.access) for root in request.storage_roots],
+            checks=[PreflightCheck(name=root.url, detail=root.access) for root in request.storage_roots],
             storage_access={"rules": list(state["rules"])},
             revision=str(state["revision"]),
         )
@@ -1966,14 +2097,22 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         identity = (
             (binding.access.get("node_identity", "") if binding is not None else "") if access == "identity" else ""
         )
+        offer = next((o for offers in _fake_offers().values() for o in offers if o.id == request.node_type), None)
+        rows = [DetailRow(label="Image", value=_FAKE_IMAGES[request.options.get("image") or "fake-os-1"])]
+        if request.options.get("disk_gb"):
+            rows.append(DetailRow(label="Disk", value=f"{request.options['disk_gb']} GB, billed by Fake"))
         node["response"] = CreateNodeResponse(
             provider_id=provider_id,
             agent_url=f"http://fake:{request.agent_port}",
             pricing=node["pricing"],
             hourly_rate=0.5 if node["pricing"] == "spot" else 1.5,
-            location=location,
+            currency="USD",
+            location=f"Fake region {location[-1]}",
+            location_id=location,
             identity=identity or ("fake-node" if access == "identity" else ""),
             storage_access="identity" if access == "identity" else "ambient" if access == "ambient" else "none",
+            size=NodeSize.from_offer(offer) if offer is not None else None,
+            rows=rows,
         )
         self.nodes[provider_id] = node
         created: CreateNodeResponse = node["response"]
@@ -1986,7 +2125,17 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         ends_at = node.get("ends_at")
         if node["state"] == "running" and ends_at is not None and time.monotonic() >= ends_at:
             node["state"] = "terminated"
-        return NodeStateResponse(state=node["state"])
+        created: CreateNodeResponse = node["response"]
+        return NodeStateResponse(
+            state=node["state"],
+            pricing=created.pricing,
+            hourly_rate=created.hourly_rate,
+            currency=created.currency,
+            location=created.location,
+            location_id=created.location_id,
+            size=created.size,
+            rows=list(created.rows),
+        )
 
     def node_diagnostics(self, provider_id: str) -> NodeStateResponse:
         state = self.node_state(provider_id)
@@ -2009,20 +2158,24 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         node_type = request.node_type or (s.node_types[0] if s.node_types else "")
         location = request.location or self._default_location()
         checks = [
-            PreflightCheck(
+            PreflightCheck(name="node type", detail=node_type)
+            if node_type in s.node_types
+            else PreflightCheck(
                 name="node type",
-                ok=node_type in s.node_types,
-                level="info" if node_type in s.node_types else "error",
-                detail=node_type,
+                level="blocked",
+                detail=f"'{node_type[:40]}' is not a configured node type.",
+                remedy="Choose one of the configured node types.",
             ),
-            PreflightCheck(
+            PreflightCheck(name="location", detail=location)
+            if location in _FAKE_LOCATIONS
+            else PreflightCheck(
                 name="location",
-                ok=location in _FAKE_LOCATIONS,
-                level="info" if location in _FAKE_LOCATIONS else "error",
-                detail=location,
+                level="blocked",
+                detail=f"'{location[:40]}' is not a fake location.",
+                remedy=f"Choose one of {', '.join(_FAKE_LOCATIONS)}.",
             ),
         ]
-        ok = all(c.ok for c in checks)
+        ok = all(c.level != "blocked" for c in checks)
         return PreflightResponse(ok=ok, checks=checks, summary="ready" if ok else "not ready")
 
     # ── storage ──
@@ -2221,45 +2374,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         location = request.location or self._default_location()
         if location not in _FAKE_LOCATIONS:
             return Catalog(location=location, error=f"'{location[:40]}' is not a fake location")
-        offers = {
-            "gpu_node": [
-                Offer(
-                    id="fake-gpu",
-                    label="Fake GPU",
-                    description="One fake GPU.",
-                    vcpus=8,
-                    memory_gb=32.0,
-                    gpu_name="Fake T1000",
-                    gpu_count=1,
-                    gpu_memory_gb=24.0,
-                    hourly=1.5,
-                    hourly_spot=0.5,
-                    available=True,
-                    capacity="High",
-                    recommended=True,
-                ),
-                Offer(
-                    id="fake-gpu-xl",
-                    label="Fake GPU XL",
-                    vcpus=32,
-                    memory_gb=128.0,
-                    gpu_name="Fake T1000",
-                    gpu_count=4,
-                    gpu_memory_gb=24.0,
-                    hourly=6.0,
-                    available=False,
-                    unavailable_reason="Your fake quota for this family is zero.",
-                ),
-            ],
-            "cpu_node": [Offer(id="fake-cpu", label="Fake CPU", vcpus=4, memory_gb=16.0, hourly=0.2, available=True)],
-            "deployment": [
-                Offer(
-                    id="fake-small", label="Small", vcpus=2, memory_gb=8.0, hourly=0.1, available=True, recommended=True
-                ),
-                Offer(id="fake-large", label="Large", vcpus=8, memory_gb=32.0, hourly=0.4, available=True),
-            ],
-        }
-        return Catalog(offers=offers[request.purpose], location=location)
+        return Catalog(offers=_fake_offers()[request.purpose], location=location, columns=_fake_columns())
 
     def locations(self, *, node_type: str = "") -> Locations:
         return Locations(
@@ -2314,7 +2429,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
 
     def check_deployment(self, request: DeploymentCheckRequest) -> DeploymentCheck:
         location = request.placement.get("location") or self._default_location()
-        checks = [PreflightCheck(name="quota", ok=True, detail="1 of 10 fake machines in use")]
+        checks = [PreflightCheck(name="quota", detail="1 of 10 fake machines in use")]
         if len(request.label) > 40:
             return DeploymentCheck(
                 ok=False, reason="The name is too long for the fake ingress (40 characters).", checks=checks
@@ -2323,7 +2438,14 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         allowed = binding.permissions.storage if binding is not None and binding.permissions is not None else None
         root = request.storage.root.rstrip("/")
         if allowed is not None and root and not any(root.startswith(rule.location.rstrip("*")) for rule in allowed):
-            checks.append(PreflightCheck(name="storage", ok=False, level="error", detail=root))
+            checks.append(
+                PreflightCheck(
+                    name="storage",
+                    level="blocked",
+                    detail=root,
+                    remedy="Choose a project root the Connection's storage rules allow.",
+                )
+            )
             return DeploymentCheck(ok=False, reason="The Connection may not reach the project root.", checks=checks)
         key = f"{location}-{request.zone.id}".lower() if self.shared_ingress and request.zone is not None else ""
         return DeploymentCheck(ok=True, ingress_key=key, checks=checks)

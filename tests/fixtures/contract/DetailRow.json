@@ -1,0 +1,8 @@
+{
+  "type": "DetailRow",
+  "route": "CreateNodeResponse.rows[]",
+  "example": {
+    "label": "Image",
+    "value": "Fake OS 2"
+  }
+}

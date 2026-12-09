@@ -326,7 +326,8 @@
       "storage_access": [
         "identity"
       ],
-      "type_connections": {}
+      "type_connections": {},
+      "options": []
     },
     "deployments": {
       "certificate": "machine",

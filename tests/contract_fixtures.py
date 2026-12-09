@@ -197,7 +197,15 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         )
         r.call("GET", "/infra/storage/candidates", "StorageCandidates")
 
-        check = NodeCheckRequest(node_type="fake-gpu", pricing="spot", location="fake-1", storage_roots=_ROOTS)
+        check = NodeCheckRequest(
+            node_type="fake-gpu",
+            pricing="spot",
+            location="fake-1",
+            storage_roots=_ROOTS,
+            kind="gpu",
+            storage_id="fake-data",
+            options={"image": "fake-os-2", "disk_gb": "100"},
+        )
         r.call("POST", "/infra/nodes/check", "PreflightResponse", body=check.to_dict(), request="NodeCheckRequest")
         node = CreateNodeRequest(
             node_id="node-1",
@@ -211,6 +219,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
             pricing="spot",
             compute_spec="3lc-compute==1.3.0",
             storage_roots=_ROOTS,
+            options={"image": "fake-os-2", "disk_gb": "100"},
         )
         r.call("POST", "/infra/nodes", "CreateNodeResponse", body=node.to_dict(), request="CreateNodeRequest")
         r.call("GET", "/infra/nodes/fake-node-1?diagnostics=true", "NodeStateResponse")
@@ -335,6 +344,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         "PermissionOption": ("PermissionSchema.options[]", caps.permissions.options[0]),
         "StorageLocationSchema": ("PermissionSchema.storage", caps.permissions.storage),
         "NodeCapabilities": ("CapabilitiesResponse.nodes", caps.nodes),
+        "CreatePage": ("NodeCapabilities.create_page", caps.nodes.create_page if caps.nodes else None),
         "DeploymentCapabilities": ("CapabilitiesResponse.deployments", caps.deployments),
         "StorageCapabilities": ("CapabilitiesResponse.storage", caps.storage),
     }
@@ -346,6 +356,8 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         ("ConnectionVerification", "checks", "PreflightCheck"),
         ("StorageCandidates", "items", "StorageCandidate"),
         ("Catalog", "offers", "Offer"),
+        ("Catalog", "columns", "CatalogColumn"),
+        ("CreateNodeResponse", "rows", "DetailRow"),
         ("Locations", "locations", "Location"),
         ("DeploymentOptions", "placement", "PlacementField"),
         ("DeploymentOptions", "costs", "CostNote"),
@@ -356,6 +368,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         ("StorageListing", "regions", "Region"),
     ):
         r.keep(name, f"{parent}.{key}[]", r.examples[parent]["example"][key][0])
+    r.keep("NodeSize", "CreateNodeResponse.size", r.examples["CreateNodeResponse"]["example"]["size"])
     listed = r.examples["StorageItem"]["example"]
     r.keep("StorageAccess", "StorageItem.access", listed["access"])
     r.keep("StorageGrant", "StorageAccess.grants[]", listed["access"]["grants"][0])
