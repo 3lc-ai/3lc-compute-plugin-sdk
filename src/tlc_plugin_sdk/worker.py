@@ -496,12 +496,18 @@ class _Job:
                 self._plugin.run_job(self.ctx)
             status = "cancelled" if self.ctx.cancelled else "completed"
             terminal: dict[str, Any] = {"event": "done", "status": status, "job_id": self.job_id}
-        except JobFailed as exc:  # a clean, user-facing failure (ctx.fail / raise JobFailed)
-            logger.info("run_job for job %s failed: %s", self.job_id, exc)
-            terminal = {"event": "error", "message": str(exc), "job_id": self.job_id}
-        except Exception as exc:  # any other exception: surfaced with its type prefix
-            logger.exception("run_job failed for job %s", self.job_id)
-            terminal = {"event": "error", "message": f"{type(exc).__name__}: {exc}", "job_id": self.job_id}
+        except Exception as exc:
+            if self.ctx.cancelled:
+                # A stopped job was stopped, however it ended: its host requests are refused once it is cancelled,
+                # so one waiting on the host when the stop came ends by raising.
+                logger.info("run_job for job %s ended after it was stopped: %s", self.job_id, exc)
+                terminal = {"event": "done", "status": "cancelled", "job_id": self.job_id}
+            elif isinstance(exc, JobFailed):  # a clean, user-facing failure (ctx.fail / raise JobFailed)
+                logger.info("run_job for job %s failed: %s", self.job_id, exc)
+                terminal = {"event": "error", "message": str(exc), "job_id": self.job_id}
+            else:  # any other exception: surfaced with its type prefix
+                logger.exception("run_job failed for job %s", self.job_id)
+                terminal = {"event": "error", "message": f"{type(exc).__name__}: {exc}", "job_id": self.job_id}
         # Reclaim *before* announcing the terminal state, not after: the host may dispatch
         # the next GPU job the moment it sees this event, and it would then be racing this
         # job's still-cached allocation. Runs for the error path too — see

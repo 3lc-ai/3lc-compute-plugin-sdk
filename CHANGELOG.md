@@ -251,6 +251,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 ### Fixed
 
+- A stopped job is reported stopped, not failed, when it ends by raising: its host requests are refused
+  once it is stopped, so a job waiting on the host when the stop came ended as a `RuntimeError`.
 - The data-source picker says why a provider's storage is missing: under the list it shows "Storage
   of <Connection> could not be listed." with the provider's reason.
 
