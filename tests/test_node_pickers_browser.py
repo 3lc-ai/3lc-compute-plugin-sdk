@@ -450,3 +450,145 @@ def test_the_chosen_size_starts_no_node_while_a_new_catalog_is_on_its_way(page: 
         False,
         [["size", None, None, "loading"], ["size", None, None]],
     ]
+
+
+_MOUNT_STATES = """() => {
+  window.told = [];
+  window.states = [];
+  window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: 'c1', kinds: ['gpu', 'cpu'],
+    onSelect: (offer, state) => {
+      told.push(['size', offer && offer.id, offer && offer.hourly].concat(state.loading ? ['loading'] : []));
+      if (!state.loading) places.setNodeType(offer ? offer.id : '');
+    },
+    onState: s => states.push(['sizes', s.selected && s.selected.id, s.loading, s.failed]) });
+  window.places = TlcNodePickers.locations(document.getElementById('place'), { connectionId: 'c1', label: 'Region',
+    onChange: (id, place) => { told.push(['place', id, place && place.label]); sizes.setLocation(id); },
+    onState: s => states.push(['places', s.value, s.loading, s.failed]) });
+}"""
+
+_QUIET = "!sizes.isLoading() && !places.isLoading()"
+_OF_SIZES = "states.filter(s => s[0] === 'sizes')"
+_OF_PLACES = "states.filter(s => s[0] === 'places')"
+
+
+def _chosen_and_quiet(page: Any) -> None:
+    page.evaluate(_MOUNT_STATES)
+    _settled(page)
+    page.get_by_label("Choose NC4as T4 v3").check()
+    page.wait_for_function(_QUIET)
+    page.evaluate("() => { told.length = 0; states.length = 0; }")
+
+
+def test_the_page_hears_a_lookup_that_ends_on_the_choice_already_made(page: Any) -> None:
+    page.evaluate(_MOUNT_STATES)
+    # The state a picker is mounted in is read, not told.
+    assert page.evaluate("[states, sizes.getState(), places.getState()]") == [
+        [],
+        {"selected": None, "loading": True, "failed": False},
+        {"value": "", "loading": True, "failed": False},
+    ]
+    _settled(page)
+    page.wait_for_function(_QUIET)
+    page.evaluate("() => { told.length = 0; states.length = 0; }")
+    # A size: its places are asked for and answer the place already chosen. onChange has nothing to say.
+    page.get_by_label("Choose NC4as T4 v3").check()
+    page.wait_for_function(_QUIET)
+    assert page.evaluate("[told, states]") == [
+        [["size", "NC4as_T4_v3", 0.53]],
+        [
+            ["places", "westeurope", True, False],
+            ["sizes", "NC4as_T4_v3", False, False],
+            ["places", "westeurope", False, False],
+        ],
+    ]
+    assert page.evaluate("sizes.getState().selected === sizes.getSelected()") is True
+
+
+def test_a_failed_lookup_of_places_is_over_and_says_that_it_failed(page: Any) -> None:
+    _chosen_and_quiet(page)
+    page.evaluate("() => { window.fail = 'The cloud did not answer.'; places.reload(); }")
+    page.locator("#place .tnp-bad").wait_for()
+    assert page.evaluate(f"[places.isLoading(), places.getState(), {_OF_PLACES}.slice(0, 2)]") == [
+        False,
+        {"value": "", "loading": False, "failed": True},
+        [["places", "westeurope", True, False], ["places", "", False, True]],
+    ]
+    # The size picker's own lookup failed with it, and says the same; the places asked for again fail again.
+    page.locator("#sizes .tnp-bad").wait_for()
+    page.wait_for_function(_QUIET)
+    assert page.evaluate("[sizes.getState(), places.getState()]") == [
+        {"selected": None, "loading": False, "failed": True},
+        {"value": "", "loading": False, "failed": True},
+    ]
+    # Retry: the failure is over when the next lookup starts.
+    page.evaluate("() => { window.fail = ''; states.length = 0; }")
+    page.locator("#place .tnp-retry").click()
+    assert page.evaluate("places.getState()") == {"value": "", "loading": True, "failed": False}
+    page.wait_for_function(_QUIET)
+    # The place is back, then the size with it, whose places are asked for and leave the place as it is.
+    assert page.evaluate(_OF_PLACES) == [
+        ["places", "", True, False],
+        ["places", "westeurope", False, False],
+        ["places", "westeurope", True, False],
+        ["places", "westeurope", False, False],
+    ]
+    assert page.evaluate("sizes.getState().selected.id") == "NC4as_T4_v3"
+
+
+def test_no_connection_while_a_catalog_is_on_its_way_is_told_once_as_it_is(page: Any) -> None:
+    _chosen_and_quiet(page)
+    page.evaluate(
+        "() => { window.hold = new Promise(done => { window.release = done; }); sizes.setLocation('norwayeast'); }"
+    )
+    assert page.evaluate("[told, sizes.isLoading()]") == [[["size", None, None, "loading"]], True]
+    page.evaluate("() => { sizes.setConnection(null); }")
+    assert page.evaluate(f"[told.filter(t => t[0] === 'size'), sizes.isLoading(), {_OF_SIZES}]") == [
+        [["size", None, None, "loading"], ["size", None, None]],
+        False,
+        [["sizes", None, True, False], ["sizes", None, False, False]],
+    ]
+    # The answer that was on its way is for no one.
+    page.evaluate("() => { window.hold = null; release(); }")
+    page.wait_for_timeout(50)
+    assert page.evaluate(f"[sizes.getSelected(), told.filter(t => t[0] === 'size').length, {_OF_SIZES}.length]") == [
+        None,
+        2,
+        2,
+    ]
+    assert page.locator("#sizes tr.tcl-row").count() == 0
+
+
+def test_another_connection_is_told_once_as_loading(page: Any) -> None:
+    _chosen_and_quiet(page)
+    page.evaluate("() => { sizes.setConnection('c2'); }")
+    assert page.evaluate(f"[told, sizes.isLoading(), {_OF_SIZES}]") == [
+        [["size", None, None, "loading"]],
+        True,
+        [["sizes", None, True, False]],
+    ]
+    page.wait_for_function("!sizes.isLoading()")
+    assert page.evaluate(f"[told.filter(t => t[0] === 'size'), {_OF_SIZES}]") == [
+        [["size", None, None, "loading"], ["size", "NC4as_T4_v3", 0.53]],
+        [["sizes", None, True, False], ["sizes", "NC4as_T4_v3", False, False]],
+    ]
+    # The places follow: asked for as the other Connection, told as loading at once.
+    page.evaluate("() => { states.length = 0; places.setConnection('c2'); }")
+    assert page.evaluate(f"[places.isLoading(), {_OF_PLACES}]") == [True, [["places", "", True, False]]]
+    page.wait_for_function(_QUIET)
+    assert page.evaluate(f"{_OF_PLACES}.pop()") == ["places", "westeurope", False, False]
+
+
+def test_an_answer_overtaken_by_a_later_lookup_is_dropped(page: Any) -> None:
+    _chosen_and_quiet(page)
+    # Norway East is slow; West Europe, asked for after it, is answered from what is kept.
+    page.evaluate(
+        "() => { window.hold = new Promise(done => { window.release = done; }); sizes.setLocation('norwayeast'); sizes.setLocation('westeurope'); }"
+    )
+    page.wait_for_function("!sizes.isLoading()")
+    page.evaluate("() => { window.hold = null; release(); }")
+    page.wait_for_timeout(50)
+    assert page.evaluate(f"[sizes.getSelected().hourly, told, {_OF_SIZES}]") == [
+        0.53,
+        [["size", None, None, "loading"], ["size", "NC4as_T4_v3", 0.53]],
+        [["sizes", None, True, False], ["sizes", "NC4as_T4_v3", False, False]],
+    ]

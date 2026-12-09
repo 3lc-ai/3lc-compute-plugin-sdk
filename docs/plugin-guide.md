@@ -870,14 +870,18 @@ if (!connection) return;
 const sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
   connectionId: connection.id, kinds: ['gpu', 'cpu'],
   onSelect: (offer, state) => {
-    start.disabled = !offer;                                        // only a size the current catalog offers
     if (!state.loading) places.setNodeType(offer ? offer.id : ''); // the places this size is offered
   },
+  onState: ready,
 });
 const places = TlcNodePickers.locations(document.getElementById('location'), {
   connectionId: connection.id, label: 'Region',
   onChange: id => sizes.setLocation(id),                           // the price follows the location
+  onState: ready,
 });
+// A node starts with a size the current catalog offers, once the places have answered.
+function ready() { start.disabled = !sizes.getSelected() || places.isLoading(); }
+ready();
 ```
 
 - **`TlcNodePickers.sizes`** lists your `catalog` answer as the chosen Connection: the typed facts
@@ -888,6 +892,12 @@ const places = TlcNodePickers.locations(document.getElementById('location'), {
   {loading})` hears every change of it: the offer on a choice and when a new location reprices it,
   `null` while a new catalog is on its way (`loading` true) and when the size is no longer listed.
   Start a node only with `getSelected()`, and keep Start disabled while it is `null`.
+- **`onState(state)`** on either picker hears every change of what the page can use, and
+  `getState()` reads it: `{selected, loading, failed}` for sizes, `{value, loading, failed}` for
+  locations. `loading` is true from the start of a lookup to its end, also when the answer leaves
+  the choice as it was; `failed` is true when the last lookup failed or answered with an error,
+  until the next one starts, and what a failure means is your page's call. It is not called for
+  the state a picker is mounted in, so set the page up once from the handles, as `ready()` does.
 - **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
   Connection's default (the answer's `default`) selected and the places the size is not offered
   disabled. A provider that answers no default gets a first entry that leaves the choice to it.

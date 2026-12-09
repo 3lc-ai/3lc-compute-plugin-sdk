@@ -923,6 +923,26 @@ export interface PluginNodeCheck {
   remedy?: string;
 }
 
+/** What a page can use of the size picker. */
+export interface TlcSizePickerState {
+  /** `getSelected()`. */
+  selected: PluginNodeOffer | null;
+  /** A catalog is being asked for. */
+  loading: boolean;
+  /** The last lookup failed or answered with an error; false again when the next one starts. */
+  failed: boolean;
+}
+
+/** What a page can use of the location picker. */
+export interface TlcLocationPickerState {
+  /** `getValue()`. */
+  value: string;
+  /** The places are being asked for. */
+  loading: boolean;
+  /** The last lookup failed or answered with an error; false again when the next one starts. */
+  failed: boolean;
+}
+
 /** The size picker of a provider's create page (`TlcNodePickers.sizes`). */
 export interface TlcSizePicker {
   /**
@@ -932,6 +952,7 @@ export interface TlcSizePicker {
   getSelected(): PluginNodeOffer | null;
   /** Whether a catalog is being asked for. */
   isLoading(): boolean;
+  getState(): TlcSizePickerState;
   /** null (or '') waits for a Connection: nothing is looked up without one. */
   setConnection(connectionId: string | null): void;
   /** Prices follow the location: the catalog is fetched again, and the choice kept when still offered. */
@@ -946,8 +967,9 @@ export interface TlcSizePicker {
 /** The location picker of a provider's create page (`TlcNodePickers.locations`). */
 export interface TlcLocationPicker {
   getValue(): string;
-  /** Whether the places are being asked for, so the value may still move. */
+  /** Whether the places are being asked for, so the value may still move. False once the lookup has ended, failed or not. */
   isLoading(): boolean;
+  getState(): TlcLocationPickerState;
   /** False for a place that cannot be chosen. */
   setValue(location: string): boolean;
   setConnection(connectionId: string | null): void;
@@ -975,9 +997,15 @@ export interface TlcNodePickersApi {
     value?: string;
     /**
      * Called whenever `getSelected()` changes: the size on a choice and when a new catalog reprices it; null
-     * when a lookup starts (`loading` true) and when the size is no longer listed or the lookup failed.
+     * when a lookup starts with a size chosen (`loading` true) and when the size is no longer listed or the
+     * lookup failed.
      */
     onSelect?(offer: PluginNodeOffer | null, state: { loading: boolean }): void;
+    /**
+     * Called on every change of `getState()` after the picker is mounted: a lookup starts, ends or fails, or
+     * the choice changes. Called after `onSelect`.
+     */
+    onState?(state: TlcSizePickerState): void;
   }): TlcSizePicker;
   locations(container: HTMLElement, options?: {
     connectionId?: string | null;
@@ -988,6 +1016,11 @@ export interface TlcNodePickersApi {
     /** The entry that leaves the choice to a provider without a default location. */
     anyLabel?: string;
     onChange?(location: string, place: PluginNodeLocation | null): void;
+    /**
+     * Called on every change of `getState()` after the picker is mounted: a lookup starts, ends (also on the
+     * place already chosen) or fails, or the place changes. Called after `onChange`.
+     */
+    onState?(state: TlcLocationPickerState): void;
   }): TlcLocationPicker;
 }
 

@@ -23,15 +23,19 @@ available::
       pricing: 'on_demand',                  // or 'spot': which of a size's two prices the table shows
       value: 'Standard_NC4as_T4_v3',         // a size to start with (a node being copied)
       onSelect: function(offer, state) {
-        start.disabled = !offer;             // only a size the current catalog offers starts a node
         if (!state.loading) places.setNodeType(offer ? offer.id : '');
       },
+      onState: ready,
     });
     var places = TlcNodePickers.locations(document.getElementById('location'), {
       connectionId: connectionId,
       label: 'Region',
       onChange: function(id, location) { sizes.setLocation(id); },
+      onState: ready,
     });
+    // A node starts with a size the current catalog offers, once the places have answered.
+    function ready() { start.disabled = !sizes.getSelected() || places.isLoading(); }
+    ready();
 
 **The size picker** lists the catalog's offers in a table: name, GPU model, count and memory (for
 GPU sizes), vCPUs, RAM, the provider's own declared columns, the price per hour and whether the
@@ -58,11 +62,11 @@ being asked for (another location or kind, a reload) it is ``null``, since the c
 price and availability were answered for something else; the size stays marked in the list and is
 chosen again if the new catalog offers it. ``onSelect(offer, {loading})`` is called every time
 ``getSelected()`` changes: with the size when the person chooses one and when a new catalog
-reprices it, and with ``null`` when a lookup starts (``loading`` true: the answer is on its way)
-and when the chosen size is no longer listed, cannot start, or the lookup failed (``loading``
-false). ``isLoading()`` says whether a catalog is being asked for. The rest of the handle:
-``setConnection(id)``, ``setLocation(id)``, ``setKind(kind)``, ``setPricing(pricing)``,
-``reload()`` and ``destroy()``.
+reprices it, and with ``null`` when a lookup starts with a size chosen (``loading`` true: the
+answer is on its way) and when the chosen size is no longer listed, cannot start, or the lookup
+failed (``loading`` false). ``isLoading()`` says whether a catalog is being asked for. The rest of the handle:
+``getState()``, ``setConnection(id)``, ``setLocation(id)``, ``setKind(kind)``,
+``setPricing(pricing)``, ``reload()`` and ``destroy()``.
 
 **The location picker** is a labelled list of the places the provider answers for the chosen size
 (``setNodeType(id)``; every place before a size is chosen). A place where the size is not offered
@@ -71,9 +75,18 @@ a new size is not offered where the person had chosen, which the picker then say
 lookup, or another Connection, empties the list and reports ``''``. A provider that places each node itself
 (no default) gets a first entry that leaves the choice to it. ``onChange(id, location)`` is
 called whenever the chosen place changes, the first answer included. The handle: ``getValue()``,
-``isLoading()`` (the places are being asked for, so the value may still move),
-``setValue(id)`` (false for a place that cannot be chosen), ``setConnection(id)``,
-``setNodeType(id)``, ``reload()`` and ``destroy()``.
+``isLoading()`` (the places are being asked for, so the value may still move; false once the
+lookup has ended, failed or not), ``getState()``, ``setValue(id)`` (false for a place that cannot
+be chosen), ``setConnection(id)``, ``setNodeType(id)``, ``reload()`` and ``destroy()``.
+
+**What the page can use** is each picker's state: ``sizes.getState()`` is ``{selected, loading,
+failed}`` and ``places.getState()`` is ``{value, loading, failed}``. ``selected`` and ``value``
+are ``getSelected()`` and ``getValue()``; ``loading`` is true from the start of a lookup to its
+end; ``failed`` is true when the last lookup failed or answered with an error, until the next one
+starts. What a failure means is the page's call. ``onState(state)`` is called on every change of
+it: when a lookup starts, when it ends (also on the choice already made) or fails, and when the
+choice changes. It is not called for the state a picker is mounted in, which the page reads from
+the handle, as ``ready()`` does above. ``onSelect`` and ``onChange`` are called before it.
 
 Both pickers wait, and look nothing up, while ``connectionId`` is ``null``, ``undefined`` or
 ``''`` (no Connection chosen yet); they say that they are loading, and show a failed lookup with a
@@ -242,8 +255,8 @@ NODE_PICKERS_JS = (
       pricing: opts.pricing === 'spot' ? 'spot' : 'on_demand',
       wanted: String(opts.value || ''),   // the size to choose, by id, once a catalog lists it
       selected: null,                     // the chosen offer, as the current catalog answers it
-      withheld: false,                    // a chosen offer is held back until the catalog being asked for answers
       loading: false,
+      failed: false,                      // the last lookup failed, or answered with an error
       offers: [],
       limits: {},                         // filter key -> number
       availableOnly: false,
@@ -353,22 +366,35 @@ NODE_PICKERS_JS = (
       return columns;
     }
 
-    function told(offer) { if (typeof opts.onSelect === 'function') opts.onSelect(offer, { loading: state.loading }); }
+    // The page hears every change of what it can use: the size, whether an answer is on its way, whether the last
+    // lookup failed. The state the picker is mounted in is read from the handle.
+    var heard = null;
+    function usable() { return { selected: state.selected, loading: state.loading, failed: state.failed }; }
+    function announce() {
+      var now = usable(), first = !heard;
+      var same = heard && heard.selected === now.selected && heard.loading === now.loading && heard.failed === now.failed;
+      heard = now;
+      if (!first && !same && typeof opts.onState === 'function') opts.onState(now);
+    }
+    // onSelect hears each change of the size, or of whether its answer is on its way, once.
+    var toldOffer = null, toldLoading = false;
+    function told() {
+      if (state.selected === toldOffer && state.loading === toldLoading) return;
+      toldOffer = state.selected; toldLoading = state.loading;
+      if (typeof opts.onSelect === 'function') opts.onSelect(toldOffer, { loading: toldLoading });
+    }
     function select(offer, tell) {
-      var before = state.selected || state.withheld;
       state.selected = offer || null;
-      state.withheld = false;
       if (offer) state.wanted = String(offer.id);
       if (table) table.setSelected(offer ? offer.id : '');
-      if (tell && (before || offer)) told(state.selected);
+      if (tell) told();
     }
     // The chosen size was answered for what was asked before: until the new answer it is no size to start a node
     // with. It stays marked in the list, and is chosen again when the new catalog offers it.
     function withhold() {
       if (!state.selected) return;
       state.selected = null;
-      state.withheld = true;
-      told(null);
+      told();
     }
 
     function show(catalog) {
@@ -387,7 +413,7 @@ NODE_PICKERS_JS = (
           disabled: function(o) { return o.available === false ? (text(o.unavailable_reason) || 'Not available') : false; },
           selectHeader: 'Use', selectTitle: 'The size of the new node',
           selectLabel: function(o) { return 'Choose ' + name(o); },
-          onSelect: function(o) { select(o, true); },
+          onSelect: function(o) { select(o, true); announce(); },
         });
       }
       filterBox.hidden = body.hidden = false;
@@ -396,7 +422,8 @@ NODE_PICKERS_JS = (
       // A size that cannot start here is listed but not chosen.
       var again = state.wanted ? state.offers.filter(function(o) { return o.id === state.wanted && o.available !== false; })[0] : null;
       select(again || null, true);
-      if (catalog.error) status.fail(text(catalog.error)); else status.say('');
+      state.failed = !!text(catalog.error);
+      if (state.failed) status.fail(text(catalog.error)); else status.say('');
     }
 
     // Nothing is listed and nothing is chosen: what was listed was answered for another Connection, kind or location.
@@ -415,17 +442,20 @@ NODE_PICKERS_JS = (
       var request = ++state.request;
       if (state.connectionId === null) {
         busy(false);
-        state.loading = false;
+        state.loading = state.failed = false;
         clear();
         status.say('Choose a Connection to see its sizes.');
+        announce();
         return;
       }
       status.say('Loading sizes…');
       state.loading = true;
+      state.failed = false;
       withhold();
       // A list that cannot be used drops the focus: one on a size's radio button returns to the chosen size after.
       var focused = document.activeElement, onRadio = !!(focused && body.contains(focused) && focused.type === 'radio');
       busy(true);
+      announce();
       var cache = lookups(state.connectionId);
       new Promise(function(resolve) { resolve(cache.catalog(state.kind, state.location)); }).then(function(catalog) {
         if (!state.alive || request !== state.request) return;
@@ -434,23 +464,27 @@ NODE_PICKERS_JS = (
         show(catalog);
         var chosen = onRadio ? body.querySelector('td.tcl-pick input:checked') : null;
         if (chosen) chosen.focus({ preventScroll: true });
+        announce();
       }, function(error) {
         if (!state.alive || request !== state.request) return;
         busy(false);
         state.loading = false;
+        state.failed = true;
         clear();
         status.fail(reason(error));
+        announce();
       });
     }
 
     var handle = {
       getSelected: function() { return state.selected; },
       isLoading: function() { return state.loading; },
+      getState: usable,
       setConnection: function(id) {
         id = connection(id);
         if (id === state.connectionId) return;
         // Another Connection's sizes are not this one's: they go before the new ones are asked for.
-        state.connectionId = id; clear(); load();
+        state.connectionId = id; state.loading = id !== null; state.failed = false; clear(); load();
       },
       setLocation: function(id) { id = String(id || ''); if (id === state.location) return; state.location = id; load(); },
       setKind: function(kind) {
@@ -485,7 +519,9 @@ NODE_PICKERS_JS = (
       value: String(opts.value || ''),
       told: undefined,                    // the value onChange last heard
       places: [],
-      loaded: false,
+      loaded: false,                      // the places are listed
+      loading: false,
+      failed: false,                      // the last lookup failed, or answered with an error
       request: 0,
       alive: true,
     };
@@ -504,7 +540,16 @@ NODE_PICKERS_JS = (
       if (typeof opts.onChange !== 'function') return;
       opts.onChange(state.value, state.places.filter(function(p) { return p.id === state.value; })[0] || null);
     }
-    select.addEventListener('change', function() { state.value = select.value; tell(); });
+    // As the size picker's: every change of what the page can use, after the state the picker is mounted in.
+    var heard = null;
+    function usable() { return { value: state.value, loading: state.loading, failed: state.failed }; }
+    function announce() {
+      var now = usable(), first = !heard;
+      var same = heard && heard.value === now.value && heard.loading === now.loading && heard.failed === now.failed;
+      heard = now;
+      if (!first && !same && typeof opts.onState === 'function') opts.onState(now);
+    }
+    select.addEventListener('change', function() { state.value = select.value; tell(); announce(); });
 
     function show(answer) {
       state.places = (Array.isArray(answer.locations) ? answer.locations : []).filter(function(p) { return p && typeof p.id === 'string' && p.id; });
@@ -533,7 +578,8 @@ NODE_PICKERS_JS = (
       select.value = state.value;
       select.disabled = !select.options.length;
       state.loaded = true;
-      if (answer.error) status.fail(text(answer.error));
+      state.failed = !!text(answer.error);
+      if (state.failed) status.fail(text(answer.error));
       else if (state.places.length && !first) status.say('This size is not offered in any location.');
       else status.say(moved);
       tell();
@@ -548,46 +594,55 @@ NODE_PICKERS_JS = (
     }
     function load() {
       var request = ++state.request;
-      state.loaded = false;
+      state.loaded = state.loading = state.failed = false;
       if (state.connectionId === null) {
         container.removeAttribute('aria-busy');
         clear();
         status.say('Choose a Connection to see its locations.');
+        announce();
         return;
       }
       status.say('Loading locations…');
+      state.loading = true;
       container.setAttribute('aria-busy', 'true');
       select.disabled = true;   // the places still listed can be read, not chosen, until the new answer
+      announce();
       var cache = lookups(state.connectionId);
       new Promise(function(resolve) { resolve(cache.locations(state.nodeType)); }).then(function(answer) {
         if (!state.alive || request !== state.request) return;
         container.removeAttribute('aria-busy');
+        state.loading = false;
         show(answer);
+        announce();
       }, function(error) {
         if (!state.alive || request !== state.request) return;
         container.removeAttribute('aria-busy');
+        state.loading = false;
+        state.failed = true;
         clear();
         status.fail(reason(error));
+        announce();
       });
     }
 
     var handle = {
       getValue: function() { return state.value; },
-      isLoading: function() { return !!state.connectionId && !state.loaded; },
+      isLoading: function() { return state.loading; },
+      getState: usable,
       setValue: function(id) {
         id = String(id || '');
         // Before the places are known this is the place to start with; after, only a place that can be chosen.
-        if (!state.loaded) { state.value = id; return true; }
+        if (!state.loaded) { state.value = id; announce(); return true; }
         var option = Array.prototype.filter.call(select.options, function(o) { return o.value === id && !o.disabled; })[0];
         if (!option) return false;
-        state.value = id; select.value = id; tell();
+        state.value = id; select.value = id; tell(); announce();
         return true;
       },
       setConnection: function(id) {
         id = connection(id);
         if (id === state.connectionId) return;
         // Another Connection has its own places and its own default.
-        state.connectionId = id; clear(); load();
+        state.connectionId = id; state.loading = id !== null; state.failed = false; clear(); load();
       },
       setNodeType: function(id) { id = String(id || ''); if (id === state.nodeType) return; state.nodeType = id; load(); },
       reload: function() { if (state.connectionId !== null) lookups(state.connectionId).forget(); load(); },
