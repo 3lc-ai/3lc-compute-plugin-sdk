@@ -113,6 +113,7 @@ PLUGIN_API.state.check(verdict => verdicts.push(verdict));</script>"""
 CUT_HOST = """<!doctype html><iframe src="https://compute.test/frame?hub=https://hub.test"></iframe><script>
 window.requests = [];
 window.toasts = [];
+window.starts = [];
 window.runAnswer = {job_id: 'j1', status: 'queued'};
 addEventListener('message', event => {
   if (event.origin !== 'https://compute.test' || event.data.type !== 'ready') return;
@@ -120,6 +121,7 @@ addEventListener('message', event => {
   channel.port1.onmessage = message => {
     const data = message.data;
     if (data.type === 'call' && data.method === 'ui.toast') toasts.push(data.args);
+    if (data.type === 'start') starts.push([data.action, data.ready, data.reason]);
     if (data.type !== 'call' || data.method !== 'compute.request') return;
     const [url, options] = data.args, body = options.body ? JSON.parse(options.body) : null;
     requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
@@ -181,6 +183,13 @@ SET = """([id, value]) => { const el = document.getElementById(id); el.value = v
   el.dispatchEvent(new Event('input', {bubbles: true})); }"""
 
 
+def _hub_heard(page: Any, frame: Any) -> None:
+    """The Hub has heard what the start button shows: its text, whether it can be pressed and the line under it."""
+    disabled, _, why = frame.evaluate(BUTTON)
+    shown = ["Cut Table", not disabled, why]
+    page.wait_for_function("shown => JSON.stringify(starts.at(-1)) === JSON.stringify(shown)", arg=shown)
+
+
 def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) -> None:
     page = browser.new_page()
     errors: list[str] = []
@@ -189,6 +198,7 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     frame.wait_for_function("() => window.loaded && document.getElementById('cut-go').disabled")
     needs = "Choose a table to enable Cut Table."
     assert frame.evaluate(BUTTON) == [True, needs, needs]
+    _hub_heard(page, frame)
     assert page.evaluate("requests") == [], "nothing asked while the table is missing"
 
     frame.evaluate(SET, ["cut-table", "s3://b/t"])
@@ -199,15 +209,22 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     frame.evaluate(SET, ["cut-share", "95"])
     frame.wait_for_function("() => document.getElementById('cut-go').disabled")
     assert frame.evaluate(BUTTON) == [True, "Share: Too much", "Share: Too much"]
+    _hub_heard(page, frame)
 
     frame.evaluate(SET, ["cut-table", "s3://b/gone"])
     gone = "This table no longer exists. Choose another."
     assert frame.evaluate(BUTTON) == [True, gone, gone], "the field's own sentence"
+    _hub_heard(page, frame)
 
     frame.evaluate(SET, ["cut-table", "s3://b/t"])
     frame.evaluate(SET, ["cut-share", "80"])
     frame.evaluate(SET, ["cut-seed", ""])
     frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    _hub_heard(page, frame)
+    said = page.evaluate("starts.length")
+    frame.evaluate(SET, ["cut-seed", ""])
+    page.wait_for_timeout(100)
+    assert page.evaluate("starts.length") == said, "said again only when what it shows changes"
     frame.click("#cut-go")
     page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
     assert page.evaluate("requests.at(-1)") == [

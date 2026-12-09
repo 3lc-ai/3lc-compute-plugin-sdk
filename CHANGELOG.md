@@ -203,7 +203,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   job with the form, and stays disabled, with the reason as its title and in the element marked
   `data-start-why`, while a required field is empty, a field is not valid, the plugin's check
   refuses the form, or a start is under way; a refused start is a toast. An empty number field is
-  left out of the body, so the model's default applies.
+  left out of the body, so the model's default applies. The Assistant reads what the button shows:
+  its text, whether it can be pressed, and the reason it cannot.
 - **A page opened for a table starts with it.** The tables a page is launched with, from the Hub
   or by a link that names them, go into its `<tlc-table-field>`s, in order, before its scripts run.
 - **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;

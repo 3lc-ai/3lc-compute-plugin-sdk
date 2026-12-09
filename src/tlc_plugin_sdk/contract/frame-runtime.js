@@ -19,6 +19,9 @@
 // description, inputSchema, timeoutMs}]} says them, again whenever they change and on a new port; the Hub, having
 // checked a call's arguments against its inputSchema, runs one with {v, type: 'tool', id, name, args, timeoutMs},
 // answered {v, type: 'tool-result', id, value}.
+// A page's start button (`data-start`) tells the Hub what it shows, for the Assistant: {v, type: 'start', action,
+// ready, reason}, the button's text, whether it can be pressed and the line under it, again whenever that changes
+// and on a new port.
 // Canonical SDK-owned runtime. Compute serves the assembled package asset.
 (function () {
   'use strict';
@@ -54,6 +57,8 @@
   var disposers = [];
   var pageTools = {};
   var toolsQueued = false, toolsSaid = false;
+  // What the page's start button shows ({action, ready, reason}) and the message last said with it.
+  var startShown = null, startSaid = '';
   // The run's request model, as the page carries it (applyRequestModel); null when the plugin has none.
   var requestSchema = null;
   // Wires the page's start button (buildApi sets it; start() calls it once the page's scripts ran).
@@ -214,6 +219,7 @@
       notify('nav', now);
     }
     if (Object.keys(pageTools).length) sayTools();
+    sayStart();
     Object.keys(pending).forEach(function (id) {
       var message = pending[id].unsent;
       if (!message) return;
@@ -221,6 +227,18 @@
       send(id, message);
     });
     suspenders.slice().forEach(function (h) { try { h.resume(); } catch (error) { console.error(error); } });
+  }
+
+  // What the start button shows, said to the Hub when it changes (`shown`), and again as it is on a new port.
+  function sayStart(shown) {
+    if (shown) startShown = shown;
+    if (!startShown || !port) return;
+    var message = { v: PROTOCOL, type: 'start', action: startShown.action, ready: startShown.ready,
+      reason: startShown.reason };
+    var text = JSON.stringify(message);
+    if (shown && text === startSaid) return;
+    startSaid = text;
+    port.postMessage(message);
   }
 
   // The page's commands, said to the Hub once per change (several handle() calls in one script are one message), and
@@ -789,6 +807,7 @@
         button.disabled = starting || !!reason;
         button.title = reason;
         if (why) why.textContent = reason;
+        sayStart({ action: action, ready: !button.disabled, reason: reason });
       }
       button.addEventListener('click', function () {
         starting = true;
