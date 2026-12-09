@@ -218,6 +218,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title;
   `table_name(url)` is a table's own name, the last part of its URL, and `PLUGIN_API.format.tableName(url)`
   the same on a page; `TableName` is the type of a request field that names a new table (one name, never a path).
+- **`PLUGIN_API.markdown.render(text, {copyAll})`**: Markdown as page elements, rendered by the Hub's
+  own renderer, which comes with its libraries; what it supports is in `plugin-api.d.ts`. Optional:
+  absent with a Hub that sends none.
 - **A refusal can carry what the check found.** `RequestProblems.one(message, field, facts={...})`;
   `/check` answers them as `facts` beside the problems, for the page to show.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document

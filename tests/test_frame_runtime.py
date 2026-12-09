@@ -118,6 +118,20 @@ def test_a_page_form_is_a_run_body_and_a_kept_page_form_comes_back(tmp_path: Pat
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_markdown_is_the_hubs_renderer_with_this_frames_hub_and_dashboard(tmp_path: Path) -> None:
+    """PLUGIN_API.markdown wraps the renderer the Hub sends with its libraries; a Hub that sends none leaves it out."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_markdown.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_hub_path_links_go_to_the_hub(tmp_path: Path) -> None:
     """A relative Hub link in the page (e.g. Open in Project) navigates the Hub, not the frame's compute origin."""
     script = tmp_path / "frame.js"

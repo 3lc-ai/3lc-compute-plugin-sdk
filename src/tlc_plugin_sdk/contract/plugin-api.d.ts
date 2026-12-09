@@ -490,6 +490,19 @@ export interface PluginApi {
    */
   format?: { date(value: string | number, mode?: string): string; tableName(url: string): string };
   /**
+   * Markdown as page elements, as the Hub shows the Assistant's replies. `render(text)` returns a `div.tlc-md` to
+   * put in the page (its styles come with the Hub's); `copyAll` adds a copy button for the whole text. No text is
+   * ever read as HTML and nothing is fetched. A link to a run or a Hub page goes to the Hub like any Hub path on the
+   * page; a table, to the Dashboard when the Hub has one.
+   * <summary>
+   * Paragraphs, headings, lists, code blocks, quotes, tables and rules; bold, italic, struck and code. HTML and images
+   * are shown as written, never loaded. A table opens in the Dashboard, a run or a Hub page in the Hub, a web page in a
+   * new tab, and every address has a copy button.
+   * </summary>
+   * Absent when the Hub sent no Markdown renderer: feature-detect. Framed hosts (SDK 0.8).
+   */
+  markdown?: { render(text: string, options?: { copyAll?: boolean }): HTMLElement };
+  /**
    * `toast` shows a Hub notification. `confirm` asks the Hub's yes/no question over the whole window,
    * headed with the plugin's name, and resolves true when the person confirms; Cancel, Escape and a
    * click beside it resolve false. `danger` styles the answer button as destructive. It rejects with

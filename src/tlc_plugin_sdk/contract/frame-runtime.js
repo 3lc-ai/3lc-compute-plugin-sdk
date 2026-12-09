@@ -909,6 +909,17 @@
       };
     }
     if (has('identity:name')) api.identity = { name: function () { return call('identity.name', []); } };
+    // The Hub's Markdown (its markdown.js, sent with its libraries), with this frame's Hub and Dashboard: a Hub link
+    // in it goes through this runtime's link handling, a table to the Dashboard when the Hub has one.
+    if (window.TlcMarkdown && typeof window.TlcMarkdown.render === 'function') {
+      var dashboard = /^https?:\/\//i.test(init.dashboardBase || '');
+      api.markdown = {
+        render: function (text, options) {
+          return window.TlcMarkdown.render(text, { copyAll: !!(options && options.copyAll), hubOrigin: hubOrigin,
+            dashboardUrl: dashboard ? api.dashboardUrl : null });
+        },
+      };
+    }
 
     // The names pages already use, kept as aliases of the namespaced calls.
     api.authFetch = computeRequest;
