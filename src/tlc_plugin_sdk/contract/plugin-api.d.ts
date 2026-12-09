@@ -484,7 +484,11 @@ export interface PluginApi {
    * scrolls inside itself, so `100dvh` and `innerHeight` are that space. Framed hosts only.
    */
   layout?: { mode: 'flow' | 'fill' };
-  format?: { date(value: string | number, mode?: string): string };
+  /**
+   * `date` writes a time in the person's local time. `tableName` is a table's own name, the last part of its
+   * URL or path: the rule of `tlc_plugin_sdk.shared.tables.table_name`.
+   */
+  format?: { date(value: string | number, mode?: string): string; tableName(url: string): string };
   /**
    * `toast` shows a Hub notification. `confirm` asks the Hub's yes/no question over the whole window,
    * headed with the plugin's name, and resolves true when the person confirms; Cancel, Escape and a

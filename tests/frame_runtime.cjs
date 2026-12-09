@@ -59,6 +59,8 @@ async function main() {
   events.message({...init, data:{...init.data,v:2}}); assert(!context.PLUGIN_API);
   events.message(init); await new Promise(setImmediate);
   const API = context.PLUGIN_API;
+  assert.deepEqual(['s3://b/projects/p/datasets/d/tables/initial/', 'C:\\data\\t1', 'flowers'].map(API.format.tableName),
+    ['initial', 't1', 'flowers'], "a table's own name is the last part of its URL");
   assert.equal(API.protocol, 1); assert(!API.frameVersion.includes('__'));
   assert.equal(typeof API.jobs.run, 'function');
   // The job list's needs: the page's plugin, its jobs kept current, and who "you" is.

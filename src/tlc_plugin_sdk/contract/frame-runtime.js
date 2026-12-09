@@ -350,6 +350,12 @@
     return (cut >= 0 ? base.slice(0, cut) : base) + (pairs.length ? '?' + pairs.join('&') : '');
   }
 
+  // A table's own name: the last part of its URL or path. The same rule as the SDK's `table_name`.
+  function tableName(url) {
+    var text = String(url == null ? '' : url);
+    return text.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || text;
+  }
+
   // Same output as the Hub's formatLocalDate (main.js).
   function formatLocalDate(utc, mode) {
     if (!utc) return '-';
@@ -871,7 +877,7 @@
         href: navHref,
       },
       layout: { mode: init.layout === 'fill' ? 'fill' : 'flow' },
-      format: { date: formatLocalDate },
+      format: { date: formatLocalDate, tableName: tableName },
       ui: { toast: toast, confirm: confirm },
       // The page's named fields as a run body (their names are the body's keys), the plugin's check of them, and the
       // job they start.

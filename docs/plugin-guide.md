@@ -1713,7 +1713,8 @@ class SplitterPlugin(ComputePlugin):
 - **That is the whole plugin class**: no `get_ui_fragment` (the page is the `ui.html` beside it), no
   routes, no job store. `open_table` (`tlc_plugin_sdk.shared.tables`) opens the table a request
   names or raises `RequestProblems` about its field; `table_label` there names a table for a
-  `title()`, and `TableName` is the type of a field that names a new table (one name, never a
+  `title()`, `table_name` is a table's own name (the last part of its URL; `PLUGIN_API.format.tableName`
+  on the page), and `TableName` is the type of a field that names a new table (one name, never a
   path).
 - **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
   plan's facts and the job makes its tables, so the job refuses what the check refuses, in the same

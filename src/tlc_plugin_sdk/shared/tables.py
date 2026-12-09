@@ -58,6 +58,15 @@ def open_table(url: str, field: str = "table_url") -> Table:
         raise RequestProblems.one(msg, field) from None
 
 
+def table_name(url: str) -> str:
+    """A table's own name: the last part of its URL or path.
+
+    The name a table has in its dataset, and the one a job reads back from the URL of a table it made. It reads
+    the URL only, never the table. ``PLUGIN_API.format.tableName`` is the same rule for a page.
+    """
+    return url.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or url
+
+
 def table_label(url: str) -> str:
     """A table's name as a person knows it: its dataset and table, from the URL's layout.
 
@@ -67,4 +76,4 @@ def table_label(url: str) -> str:
     found = re.search(r"/datasets/([^/]+)/tables/([^/]+)", url)
     if found:
         return f"{found.group(1)}/{found.group(2)}"
-    return url.rstrip("/").rsplit("/", 1)[-1] or url
+    return table_name(url)

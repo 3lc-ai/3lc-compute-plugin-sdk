@@ -10,7 +10,7 @@ import types
 import pytest
 
 from tlc_plugin_sdk.request import RequestProblems, RunRequest, validate_request
-from tlc_plugin_sdk.shared.tables import TableName, open_table, table_label
+from tlc_plugin_sdk.shared.tables import TableName, open_table, table_label, table_name
 
 
 def test_a_table_is_named_by_its_dataset_and_table() -> None:
@@ -18,6 +18,13 @@ def test_a_table_is_named_by_its_dataset_and_table() -> None:
     assert table_label("s3://b/projects/p/datasets/flowers/tables/initial/") == "flowers/initial"
     assert table_label("/data/flowers/") == "flowers"
     assert table_label("flowers") == "flowers"
+
+
+def test_a_tables_own_name_is_the_last_part_of_its_url() -> None:
+    assert table_name("s3://b/projects/p/datasets/flowers/tables/initial/") == "initial"
+    assert table_name("C:\\data\\t1") == "t1"
+    assert table_name("flowers") == "flowers"
+    assert table_label("C:\\data\\t1") == "t1"
 
 
 def _tlc(monkeypatch: pytest.MonkeyPatch, from_url: object) -> None:
