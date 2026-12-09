@@ -140,8 +140,9 @@ DEPLOYMENT_STAGES = (
 
 def read_deployment_console(text: str, *, secrets: Iterable[str] = ()) -> BootProgress:
     """The deployment script's progress from the machine's console: its :data:`DEPLOYMENT_STAGES`, a failure with
-    its exit code and log, and the journal tails of failing services (``BootProgress.journals``)."""
-    return read_boot_lines(text, DEPLOYMENT_STAGES, secrets=secrets)
+    its exit code and log, and the journal tails of failing services (``BootProgress.journals``), which are
+    read once the script is starting the services: a failure before that is told with the script's log."""
+    return read_boot_lines(text, DEPLOYMENT_STAGES, secrets=secrets, journals_from="starting the services")
 
 
 #: Where the deployment's uv lives; the Compute Service provisions plugin environments with it.
@@ -472,11 +473,15 @@ def render_deployment_script(
             derive from the address, and for ``wait_for_dns``.
         download_command: Shell that downloads the storage URL ``$1`` into the directory ``$2`` with the
             machine's identity. Needed with ``wheel_urls``.
-        wheel_urls: Storage URLs of wheels installed in place of the ``3lc-compute`` requirement, each
-            ``<url>#sha256=<hex>`` (:func:`pinned_wheel`). When a download fails the requirement is
-            installed from the index instead; a downloaded file with another digest fails the boot.
-        wheel_fallback: Explicitly allow configured wheel download failure to use the index. Host directives
-            always fail closed, regardless of this option. Digest mismatch never falls back.
+        wheel_urls: Addresses of wheels installed in place of the ``3lc-compute`` requirement, each
+            ``<url>#sha256=<hex>`` (:func:`pinned_wheel`), as ``download_command`` fetches them. Without
+            any, the wheels the host names in the request's :data:`AGENT_WHEEL_URLS_ENV` are downloaded as
+            written. A provider whose download command takes another address than the host writes (an
+            ``https://`` endpoint for an ``abfss://`` URL, say) passes the host's wheels here in that form.
+            A downloaded file with another digest fails the boot.
+        wheel_fallback: Explicitly allow configured wheel download failure to use the index. When the host
+            names wheels the boot always fails closed, regardless of this option and of who passes their
+            addresses. Digest mismatch never falls back.
         max_bytes: The provider's script channel limit in UTF-8 bytes.
         before_install: Shell lines run before the first package install (a mirror choice, say).
         after_services: Shell lines run once the services are started (enabling a cloud's agent, say).
@@ -500,9 +505,13 @@ def render_deployment_script(
             cannot go into the script, a parameter a chosen variant needs is missing, or central storage comes without a
             Config Service bootstrap.
     """
+    # Wheels the host names are the build that must run: a download that fails ends the boot. The provider's
+    # own addresses for them are the ones its download command fetches.
     host_wheels = wheel_directives(request.env)
     if host_wheels:
-        wheel_urls, wheel_fallback = host_wheels, False
+        wheel_fallback = False
+    if not wheel_urls:
+        wheel_urls = host_wheels
     env = {**request.env, **(identity_env or {})}
     env.pop(AGENT_WHEEL_URLS_ENV, None)
     mode = request.mode or "full"

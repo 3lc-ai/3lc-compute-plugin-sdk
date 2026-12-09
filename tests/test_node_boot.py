@@ -179,6 +179,25 @@ def test_an_agent_wheel_replaces_the_requirement_and_another_wheel_does_not() ->
         _render(wheel_urls=["s3://b/3lc_compute-1.3-py3-none-any.whl"], download_command="true")
 
 
+def test_the_providers_addresses_for_the_hosts_wheels_are_the_ones_downloaded() -> None:
+    host = pin_wheel("abfss://c@acct.dfs.core.windows.net/w/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
+    blob = pin_wheel("https://acct.blob.core.windows.net/c/w/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
+    request = _request(env={"TLC_NODE_AGENT_WHEEL_URLS": host})
+    # The provider's download command fetches the Blob endpoint, so that is the address it passes.
+    mapped = _render(request, wheel_urls=[blob], download_command="true", wheel_fallback=True)
+    assert "https://acct.blob.core.windows.net/c/w/3lc_compute-1.3-py3-none-any.whl" in mapped
+    assert "abfss://" not in mapped
+    # They are still the host's wheels: a download that fails ends the boot.
+    assert "installing from the index" not in mapped
+    # A provider that passes none has the host's downloaded as written, ahead of its settings'.
+    setting = pin_wheel("s3://b/3lc_compute-1.2-py3-none-any.whl", "b" * 64)
+    as_written = _render(request, download_command="true", settings_env={"TLC_NODE_AGENT_WHEEL_URLS": setting})
+    assert "abfss://c@acct.dfs.core.windows.net/w/3lc_compute-1.3-py3-none-any.whl" in as_written
+    assert "s3://b/" not in as_written
+    from_settings = _render(download_command="true", settings_env={"TLC_NODE_AGENT_WHEEL_URLS": setting})
+    assert "s3://b/3lc_compute-1.2-py3-none-any.whl" in from_settings
+
+
 @pytest.mark.parametrize(
     "spec", ["--index-url=https://evil.example.test/simple", "-e .", "pkg; rm -rf /", "http://x/a.whl"]
 )

@@ -520,7 +520,7 @@ class BootProgress:
         gpus: What ``nvidia-smi`` named, one entry per GPU.
         log: The redacted last lines of the script's or the agent's log, printed when it failed.
         journals: Per service unit, the redacted journal lines of its newest dump
-            (``3LC_JOURNAL_BEGIN`` … ``3LC_JOURNAL_END``).
+            (``3LC_JOURNAL_BEGIN`` … ``3LC_JOURNAL_END``). A failure is told with them in place of the log.
     """
 
     history: tuple[str, ...] = ()
@@ -570,12 +570,19 @@ class BootProgress:
         return " ".join(sentences)
 
 
-def read_boot_lines(text: str, stages: Sequence[str], *, secrets: Iterable[str] = ()) -> BootProgress:
+def read_boot_lines(
+    text: str, stages: Sequence[str], *, secrets: Iterable[str] = (), journals_from: str = ""
+) -> BootProgress:
     """A boot script's progress from the text its ``3LC_BOOT`` lines went to, recognising ``stages``.
 
     Only stage names from ``stages``, GPU names and the script's quoted log and journal lines are kept;
     anything else a line carries is left out. A script that starts again (``initializing`` after other
     lines, a container restarted) starts the reading afresh.
+
+    ``journals_from`` is the stage of ``stages`` that starts the services whose journals the console
+    carries. Journals are kept only when the script reached that stage or a later one, or failed in one:
+    a boot that failed before it has the script's log to explain it, and a journal line on its console says
+    nothing about that failure. Without it every journal is kept.
     """
     text = scrub(text, secrets)
     history: list[str] = []
@@ -622,6 +629,10 @@ def read_boot_lines(text: str, stages: Sequence[str], *, secrets: Iterable[str] 
             if known not in history:
                 history.append(known)
     failed = exit_code is not None
+    if journals_from in stages:
+        since = stages[list(stages).index(journals_from) :]
+        if not any(reached in since for reached in (*history, failed_stage)):
+            journals = {}
     return BootProgress(
         history=tuple(history),
         stage=stage,

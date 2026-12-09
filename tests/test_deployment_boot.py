@@ -596,3 +596,40 @@ def test_host_wheel_directive_is_private_and_never_falls_back() -> None:
     assert "TLC_NODE_AGENT_WHEEL_URLS" not in _env_file(script)
     with pytest.raises(InvalidBootInput, match="over the"):
         _render(max_bytes=1)
+
+
+def test_the_providers_addresses_for_the_hosts_wheels_are_the_ones_downloaded() -> None:
+    host = pin_wheel("abfss://c@acct.dfs.core.windows.net/w/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    blob = pin_wheel("https://acct.blob.core.windows.net/c/w/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    request = _request(env={"TLC_NODE_AGENT_WHEEL_URLS": host})
+    script = _render(request, wheel_urls=[blob], download_command="true", wheel_fallback=True)
+    assert "https://acct.blob.core.windows.net/c/w/3lc_compute-1-py3-none-any.whl" in script
+    assert "abfss://c@acct" not in script
+    # They are still the host's wheels: a download that fails ends the boot.
+    assert "service wheels unavailable: installing from the index" not in script
+    assert "abfss://c@acct.dfs.core.windows.net/w/" in _render(request, download_command="true")
+
+
+def test_a_failure_before_the_services_start_is_told_with_the_log_not_a_journal() -> None:
+    from tlc_plugin_sdk.infrastructure.deployment_boot import read_deployment_console
+
+    journal = "3LC_JOURNAL_BEGIN 3lc-compute watch\n3LC_JOURNAL 3lc-compute stale line\n3LC_JOURNAL_END 3lc-compute\n"
+    early = read_deployment_console(
+        "3LC_BOOT installing the services\n"
+        + journal
+        + "3LC_BOOT failed: installing the services (exit 2)\n3LC_BOOT_LOG error: no solution for 3lc-compute\n"
+    )
+    assert early.journals == ()
+    assert early.detail == (
+        "The boot script failed while installing the services (exit 2). Log: error: no solution for 3lc-compute"
+    )
+    # Once the services are started their journals say why they do not answer.
+    late = read_deployment_console(
+        "3LC_BOOT installing the services\n3LC_BOOT starting the services\n3LC_BOOT obtaining certificates\n"
+        + journal
+        + "3LC_BOOT failed: obtaining certificates (exit 1)\n3LC_BOOT_LOG caddy: no certificate\n"
+    )
+    assert late.journals == (("3lc-compute", ("stale line",)),)
+    assert late.detail == (
+        "The boot script failed while obtaining certificates (exit 1). Compute Service's journal: stale line."
+    )

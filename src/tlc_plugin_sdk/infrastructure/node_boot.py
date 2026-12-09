@@ -597,10 +597,15 @@ def render_node_script(
         drop_env: Names never copied onto the node, whoever put them in the environment (credential variables).
         wheel_urls: Wheels to download with ``download_command`` and install as files, each
             ``<url>#sha256=<hex>``; the ``3lc-compute`` requirement is left out when one of them holds it.
+            Without any, the wheels the host names in the request's :data:`AGENT_WHEEL_URLS_ENV` are
+            downloaded as written, else those ``settings_env`` names. A provider whose download command
+            takes another address than the host writes (an ``https://`` endpoint for an ``abfss://`` URL,
+            say) passes the host's wheels here in that form.
         download_command: Shell that downloads the URL ``$1`` into the directory ``$2`` with the machine's
             identity. Needed with ``wheel_urls``.
         wheel_fallback: When a download fails after three tries, install from the index instead of failing.
-            A file with another digest than its address names always fails the boot.
+            Never when the host names wheels, whoever passes their addresses. A file with another digest
+            than its address names always fails the boot.
         terminate_command: Shell that removes this machine at its provider, which the agent runs when nothing
             has talked to it for the idle TTL (``TLC_NODE_TERMINATE_CMD``, through
             :attr:`NodeLayout.terminate_script`). A layout with :attr:`NodeLayout.power_off` tries it three
@@ -661,12 +666,13 @@ def render_node_script(
         if _has_idle_ttl(agent_env):
             terminate += _deadline_block(layout, address, int(request.agent_port))
             on_failure = _failure_block(layout)
+    # Wheels the host names are the build that must run: a download that fails ends the boot. The provider's
+    # own addresses for them are the ones its download command fetches.
     host_wheels = wheel_directives(request.env)
     if host_wheels:
-        wheel_urls = host_wheels
         wheel_fallback = False
-    elif not wheel_urls:
-        wheel_urls = wheel_directives(settings_env or {})
+    if not wheel_urls:
+        wheel_urls = host_wheels or wheel_directives(settings_env or {})
     spec = requirement_spec(request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION)
     core = core_spec(install_env, default="")
     venv = shell_path(layout.venv)
