@@ -987,9 +987,9 @@ export interface TlcTableFieldElement extends HTMLElement {
  * `<tlc-table-list>` — the tables a page takes when it takes several (table-list.js in the Hub): one row per table
  * with its name, URL and row count from the Hub's index ("0 rows", or "-" while the count is not known), the page's
  * own detail and ×, and a table field under the rows that adds one, by URL or from Browse Tables, which marks the
- * listed tables "Added". A table already listed is not added again. With `ordered` the rows are numbered and move up
- * and down. Each add, remove and move fires one `input`, then one `change`, from the element; `focus()` focuses the
- * add field.
+ * listed tables "Added". A table already listed is not added again. With `ordered` the rows are numbered and dragged
+ * by a handle to reorder them, or moved with the arrow keys on it. Each add, remove and move fires one `input`, then
+ * one `change`, from the element; `focus()` focuses the add field.
  *
  * It is a field of the page's form: its `name` is the run body's key, and its value goes there as a list of URLs, and
  * into a kept page's form. A request model's `minItems` (`Field(min_length=2)` on a `list[str]`) becomes its `min`.
