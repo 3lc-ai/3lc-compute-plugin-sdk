@@ -975,12 +975,16 @@ export interface TlcSizePicker {
 
 /** The location picker of a provider's create page (`TlcNodePickers.locations`). */
 export interface TlcLocationPicker {
+  /** The chosen place, as the current answer lists it; '' with none, and until an answer lists the places. */
   getValue(): string;
   /** Whether the places are being asked for, so the value may still move. False once the lookup has ended, failed or not. */
   isLoading(): boolean;
   /** What the page can use now: the place, whether the places are being asked for, whether the last lookup failed. */
   getState(): TlcLocationPickerState;
-  /** False for a place that cannot be chosen. */
+  /**
+   * False for a place that cannot be chosen. While no answer lists the places (one is on its way, or the last
+   * lookup failed) the place is kept as wanted and becomes the value when an answer offers it.
+   */
   setValue(location: string): boolean;
   setConnection(connectionId: string | null): void;
   /** Limit the places to where this size is offered. */

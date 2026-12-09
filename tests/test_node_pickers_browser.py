@@ -592,3 +592,60 @@ def test_an_answer_overtaken_by_a_later_lookup_is_dropped(page: Any) -> None:
         [["size", None, None, "loading"], ["size", "NC4as_T4_v3", 0.53]],
         [["sizes", None, True, False], ["sizes", "NC4as_T4_v3", False, False]],
     ]
+
+
+def test_a_place_set_after_a_failed_lookup_is_wanted_not_chosen(page: Any) -> None:
+    page.evaluate(_MOUNT_STATES)
+    _settled(page)
+    page.wait_for_function(_QUIET)
+    page.evaluate("() => { window.fail = 'The cloud did not answer.'; places.reload(); }")
+    page.locator("#place .tnp-bad").wait_for()
+    page.wait_for_function(_QUIET)
+    # The page sets the place of a node being copied: no answer lists it, so it is no value to start with.
+    page.evaluate("() => { told.length = 0; states.length = 0; }")
+    assert page.evaluate("[places.setValue('norwayeast'), places.getValue(), places.getState(), told, states]") == [
+        True,
+        "",
+        {"value": "", "loading": False, "failed": True},
+        [],
+        [],
+    ]
+    # The same Connection again changes nothing; Retry answers, and the wanted place is chosen.
+    page.evaluate("() => { window.fail = ''; places.setConnection('c1'); }")
+    assert page.evaluate("places.getValue()") == ""
+    page.locator("#place .tnp-retry").click()
+    page.wait_for_function(_QUIET)
+    assert page.evaluate("[places.getValue(), places.getState(), told[0]]") == [
+        "norwayeast",
+        {"value": "norwayeast", "loading": False, "failed": False},
+        ["place", "norwayeast", "Norway East"],
+    ]
+    assert page.get_by_label("Region").input_value() == "norwayeast"
+
+
+def test_the_chosen_place_is_chosen_again_after_a_lookup_that_failed(page: Any) -> None:
+    page.evaluate(_MOUNT_STATES)
+    _settled(page)
+    page.get_by_label("Region").select_option("norwayeast")
+    page.wait_for_function(_QUIET)
+    page.evaluate("() => { window.fail = 'The cloud did not answer.'; places.reload(); }")
+    page.locator("#place .tnp-bad").wait_for()
+    assert page.evaluate("places.getValue()") == ""
+    page.evaluate("() => { window.fail = ''; }")
+    page.locator("#place .tnp-retry").click()
+    page.wait_for_function(f"{_QUIET} && places.getValue() !== ''")
+    assert page.evaluate("places.getValue()") == "norwayeast"
+    # Another Connection has its own places: nothing is wanted there.
+    page.evaluate("() => { places.setConnection('c2'); }")
+    page.wait_for_function(_QUIET)
+    assert page.evaluate("places.getValue()") == "westeurope"
+    assert page.locator("#place [role=status]").inner_text() == ""
+
+
+def test_a_place_to_start_with_is_the_value_once_the_places_answer(page: Any) -> None:
+    page.evaluate(
+        "() => { window.places = TlcNodePickers.locations(document.getElementById('place'), { connectionId: 'c1', value: 'norwayeast' }); }"
+    )
+    assert page.evaluate("places.getValue()") == ""
+    page.wait_for_function("!places.isLoading()")
+    assert page.evaluate("places.getValue()") == "norwayeast"

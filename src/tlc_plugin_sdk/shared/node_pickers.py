@@ -82,6 +82,10 @@ called whenever the chosen place changes, the first answer included. The handle:
 ``isLoading()`` (the places are being asked for, so the value may still move; false once the
 lookup has ended, failed or not), ``getState()``, ``setValue(id)`` (false for a place that cannot
 be chosen), ``setConnection(id)``, ``setNodeType(id)``, ``reload()`` and ``destroy()``.
+``getValue()`` is a place the current answer lists, or ``''``. A ``value`` to start with, and a
+``setValue(id)`` while no answer lists the places (one is on its way, or the last lookup failed),
+is the place wanted: it becomes the value when an answer offers it, a Retry or ``reload()``
+included, and the chosen place is wanted again in the same way after a lookup that failed.
 
 **What the page can use** is each picker's state: ``sizes.getState()`` is ``{selected, loading,
 failed}`` and ``places.getState()`` is ``{value, loading, failed}``. ``selected`` and ``value``
@@ -527,7 +531,8 @@ NODE_PICKERS_JS = (
     var state = {
       connectionId: connection(opts.connectionId),
       nodeType: String(opts.nodeType || ''),
-      value: String(opts.value || ''),
+      wanted: String(opts.value || ''),   // the place to choose, by id, once an answer offers it
+      value: '',                          // the chosen place, as the current answer lists it
       told: undefined,                    // the value onChange last heard
       places: [],
       loaded: false,                      // the places are listed
@@ -560,7 +565,7 @@ NODE_PICKERS_JS = (
       heard = now;
       if (!first && !same && typeof opts.onState === 'function') opts.onState(now);
     }
-    select.addEventListener('change', function() { state.value = select.value; tell(); announce(); });
+    select.addEventListener('change', function() { state.value = state.wanted = select.value; tell(); announce(); });
 
     function show(answer) {
       state.places = (Array.isArray(answer.locations) ? answer.locations : []).filter(function(p) { return p && typeof p.id === 'string' && p.id; });
@@ -581,8 +586,9 @@ NODE_PICKERS_JS = (
       var first = state.places.filter(function(p) { return open[p.id]; })[0];
       function named(id) { var p = state.places.filter(function(q) { return q.id === id; })[0]; return p ? (text(p.label) || p.id) : id; }
       // The person's choice while the size is offered there, else the Connection's default, else the first place it is.
-      var before = state.value, moved = '';
-      if (!open[state.value]) state.value = open[fallback] || !fallback ? fallback : (first ? first.id : '');
+      var before = state.wanted, moved = '';
+      state.value = open[before] ? before : (open[fallback] || !fallback ? fallback : (first ? first.id : ''));
+      state.wanted = state.value;
       if (before && before !== state.value) {
         moved = named(before) + (state.nodeType ? ' does not offer this size. ' : ' is not offered. ') + (state.value ? 'Moved to ' + named(state.value) + '.' : 'The provider chooses the place.');
       }
@@ -596,7 +602,8 @@ NODE_PICKERS_JS = (
       tell();
     }
 
-    // No place is listed and none is chosen: what was listed was answered for another Connection or size.
+    // No place is listed and none is chosen: what was listed was answered for another Connection or size. The
+    // place stays wanted, and is chosen again when an answer offers it.
     function clear() {
       state.places = [];
       select.textContent = ''; select.disabled = true;
@@ -642,18 +649,18 @@ NODE_PICKERS_JS = (
       getState: usable,
       setValue: function(id) {
         id = String(id || '');
-        // Before the places are known this is the place to start with; after, only a place that can be chosen.
-        if (!state.loaded) { state.value = id; announce(); return true; }
+        // Without an answer that lists the places this is the place wanted: it is the value once one offers it.
+        if (!state.loaded) { state.wanted = id; return true; }
         var option = Array.prototype.filter.call(select.options, function(o) { return o.value === id && !o.disabled; })[0];
         if (!option) return false;
-        state.value = id; select.value = id; tell(); announce();
+        state.value = state.wanted = id; select.value = id; tell(); announce();
         return true;
       },
       setConnection: function(id) {
         id = connection(id);
         if (id === state.connectionId) return;
         // Another Connection has its own places and its own default.
-        state.connectionId = id; state.loading = id !== null; state.failed = false; clear(); load();
+        state.connectionId = id; state.wanted = ''; state.loading = id !== null; state.failed = false; clear(); load();
       },
       setNodeType: function(id) { id = String(id || ''); if (id === state.nodeType) return; state.nodeType = id; load(); },
       reload: function() { if (state.connectionId !== null) lookups(state.connectionId).forget(); load(); },
