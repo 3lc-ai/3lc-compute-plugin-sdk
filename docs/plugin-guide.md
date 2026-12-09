@@ -882,7 +882,7 @@ const places = TlcNodePickers.locations(document.getElementById('location'), {
 // A node starts with a size the current catalog offers, once the places have answered.
 function ready() {
   const place = places.getState();
-  start.disabled = !sizes.getSelected() || place.loading || place.failed;
+  start.disabled = !sizes.getSelected() || place.loading || (place.failed && !place.value);
 }
 ready();
 ```
@@ -899,11 +899,12 @@ ready();
   `getState()` reads it: `{selected, loading, failed}` for sizes, `{value, loading, failed}` for
   locations. `loading` is true from the start of a lookup to its end, also when the answer leaves
   the choice as it was; `failed` is true when the last lookup failed or answered with an error,
-  until the next one starts, and what a failure means is your page's call. A failed lookup of
-  locations should block the start: the list is emptied, so the person's place is lost. The
-  size picker's `failed` is also true when your catalog answers with an `error` and still lists
-  offers (stock that could not be read, say), so say that the sizes could not be read only when
-  `failed` and `getSelected()` is `null`. It is not called for
+  until the next one starts, and what a failure means is your page's call. `failed` is also
+  true when your answer carries an `error` and still lists what it could: a catalog whose stock
+  could not be read, or the Connection's default place when it may not list the others. Only a
+  failure that leaves no size or no place chosen stops a start (a lookup of locations that fails
+  empties the list, and the person's place is lost with it), so say that the sizes or the places
+  could not be read only when `failed` and nothing is chosen. It is not called for
   the state a picker is mounted in, so set the page up once from the handles, as `ready()` does.
 - **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
   Connection's default (the answer's `default`) selected and the places the size is not offered

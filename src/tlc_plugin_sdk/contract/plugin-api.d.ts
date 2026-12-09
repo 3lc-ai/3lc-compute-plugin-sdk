@@ -943,7 +943,11 @@ export interface TlcLocationPickerState {
   value: string;
   /** The places are being asked for. */
   loading: boolean;
-  /** The last lookup failed or answered with an error; false again when the next one starts. */
+  /**
+   * The last lookup failed or answered with an error; false again when the next one starts. An answer with an
+   * `error` may still list places (the Connection's default, say), so a place can be chosen while this is true:
+   * only `failed` with no `value` stops a start.
+   */
   failed: boolean;
 }
 

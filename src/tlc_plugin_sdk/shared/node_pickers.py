@@ -36,7 +36,7 @@ available::
     // A node starts with a size the current catalog offers, once the places have answered.
     function ready() {
       var place = places.getState();
-      start.disabled = !sizes.getSelected() || place.loading || place.failed;
+      start.disabled = !sizes.getSelected() || place.loading || (place.failed && !place.value);
     }
     ready();
 
@@ -87,11 +87,13 @@ be chosen), ``setConnection(id)``, ``setNodeType(id)``, ``reload()`` and ``destr
 failed}`` and ``places.getState()`` is ``{value, loading, failed}``. ``selected`` and ``value``
 are ``getSelected()`` and ``getValue()``; ``loading`` is true from the start of a lookup to its
 end; ``failed`` is true when the last lookup failed or answered with an error, until the next one
-starts. What a failure means is the page's call; a failed lookup of locations empties the list,
-so the person's place is lost and the page should not start a node until a lookup has answered.
-The size picker's ``failed`` is also true when a catalog answers with an ``error`` and still lists
-its offers (stock that could not be read, say), so on its own it does not mean that nothing can be
-started: a page says that the sizes could not be read only when ``failed`` and no size is chosen.
+starts. What a failure means is the page's call. ``failed`` is also true when an answer carries
+an ``error`` and still lists what it could: a catalog whose stock could not be read, or the
+Connection's default place when it may not list the others. So on its own it does not mean that
+nothing can be started. Only a failure that leaves no size or no place chosen stops a start: a
+lookup of locations that fails empties the list, and the person's place is lost with it. A page
+says that the sizes could not be read only when ``failed`` and no size is chosen, and the same
+for the places.
 ``onState(state)`` is called on every change of
 it: when a lookup starts, when it ends (also on the choice already made) or fails, and when the
 choice changes. It is not called for the state a picker is mounted in, which the page reads from
