@@ -40,6 +40,8 @@
   var UNKEPT_INPUT_TYPES = ['password', 'file', 'hidden', 'submit', 'button', 'reset', 'image'];
   var RESET_LABEL = 'Reset';
   var RESET_TITLE = 'Clear this form and start again';
+  // The toast when a start is refused without a reason.
+  var START_FAILED = 'The job could not start. Try again in a moment.';
 
   var hubOrigin = new URLSearchParams(location.search).get('hub') || '';
   var port = null;
@@ -54,6 +56,8 @@
   var toolsQueued = false, toolsSaid = false;
   // The run's request model, as the page carries it (applyRequestModel); null when the plugin has none.
   var requestSchema = null;
+  // Wires the page's start button (buildApi sets it; start() calls it once the page's scripts ran).
+  var wireStart = function () {};
   function onDispose(callback) {
     if (disposed) { callback(); return function () {}; }
     disposers.push(callback);
@@ -667,39 +671,56 @@
 
     // The plugin's check (POST /check: its request model, then its check()) of the form as it is, and again a moment
     // after each edit: onVerdict(null) while none holds for the form as it is, then the check's answer, with its
-    // problems as one sentence (`text`), each field named by its label. Nothing is asked while a field the model
-    // requires is empty. Returns a function that stops it.
+    // problems as one sentence (`text`), each field named by its label. Nothing is asked while a required field is
+    // empty. The page has one check, whoever listens: a later listener hears the verdict that holds. Returns a
+    // function that stops the listener hearing.
+    var check = { asked: 0, timer: null, verdict: null, hearers: [], on: false };
+    function say(mine, verdict) {
+      if (mine !== check.asked) return;
+      check.verdict = verdict;
+      check.hearers.slice().forEach(function (hear) { hear(verdict); });
+    }
+    function ask() {
+      var mine = ++check.asked, values = formValues(root);
+      if (!requestSchema || emptyRequired(values)) { say(mine, null); return; }
+      computeRequest('/api/plugins/' + encodeURIComponent(api.pluginId) + '/check', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values),
+      }).then(function (response) { return response.ok ? response.json() : null; }).then(function (answer) {
+        say(mine, verdictOf(answer));
+      }, function () { say(mine, null); });
+    }
+    function soon() {
+      clearTimeout(check.timer);
+      say(++check.asked, null);
+      check.timer = setTimeout(ask, CHECK_DELAY_MS);
+    }
     function checkForm(onVerdict) {
-      var asked = 0, timer = null, stopped = false;
-      function heard(mine, verdict) { if (!stopped && mine === asked) onVerdict(verdict); }
-      function ask() {
-        var mine = ++asked, values = formValues(root);
-        var missing = ((requestSchema && requestSchema.required) || []).some(function (name) {
-          return name in values && empty(values[name]);
+      check.hearers.push(onVerdict);
+      if (check.on) {
+        onVerdict(check.verdict);
+      } else {
+        check.on = true;
+        root.addEventListener('input', soon, true);
+        root.addEventListener('change', soon, true);
+        onDispose(function () {
+          clearTimeout(check.timer);
+          check.asked++;
+          check.hearers = [];
+          root.removeEventListener('input', soon, true);
+          root.removeEventListener('change', soon, true);
         });
-        if (missing) { heard(mine, null); return; }
-        computeRequest('/api/plugins/' + encodeURIComponent(api.pluginId) + '/check', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values),
-        }).then(function (response) { return response.ok ? response.json() : null; }).then(function (answer) {
-          heard(mine, verdictOf(answer));
-        }, function () { heard(mine, null); });
+        ask();
       }
-      function soon() {
-        clearTimeout(timer);
-        heard(++asked, null);
-        timer = setTimeout(ask, CHECK_DELAY_MS);
-      }
-      root.addEventListener('input', soon, true);
-      root.addEventListener('change', soon, true);
-      ask();
-      function stop() {
-        stopped = true;
-        clearTimeout(timer);
-        root.removeEventListener('input', soon, true);
-        root.removeEventListener('change', soon, true);
-      }
-      onDispose(stop);
-      return stop;
+      return function () { check.hearers = check.hearers.filter(function (hear) { return hear !== onVerdict; }); };
+    }
+    // The first field a start waits for that is empty: one the model requires or the markup marks `required`.
+    function emptyRequired(values) {
+      var required = (requestSchema && requestSchema.required) || [];
+      var waiting = formGroups(root, true).filter(function (group) {
+        var marked = group.els.some(function (el) { return el.hasAttribute('required'); });
+        return (marked || required.indexOf(group.key) >= 0) && empty(values[group.key]);
+      })[0];
+      return waiting ? waiting.els[0] : null;
     }
     function empty(value) {
       return value === null || value === undefined || (typeof value === 'string' && !value.trim())
@@ -709,15 +730,17 @@
       if (!answer || typeof answer.ok !== 'boolean') return null;
       if (answer.ok) return answer;
       var text = (answer.problems || []).map(function (problem) {
-        var label = problem.field ? labelOf(problem.field) : '';
+        var label = problem.field ? labelOf(named(problem.field)) : '';
         return (label ? label + ': ' : '') + problem.message;
       }).join(' ');
       return Object.assign({}, answer, { text: text });
     }
-    function labelOf(name) {
-      var field = Array.prototype.filter.call(root.querySelectorAll('[name]'), function (el) {
+    function named(name) {
+      return Array.prototype.filter.call(root.querySelectorAll('[name]'), function (el) {
         return el.getAttribute('name') === name;
       })[0];
+    }
+    function labelOf(field) {
       var label = field && field.id ? root.querySelector('label[for="' + CSS.escape(field.id) + '"]') : null;
       return label ? label.textContent.trim() : '';
     }
@@ -729,6 +752,57 @@
         throw new Error(String((answer && (answer.error || answer.detail)) || ''));
       });
     }
+
+    // The page's start button: the button marked `data-start` starts the plugin's job with the form. It waits,
+    // disabled, with the reason as its title and in the element marked `data-start-why`, while a required field is
+    // empty, a field is not valid, the plugin's check refuses the form, or a start is under way. A start the
+    // service refuses is a toast. A page with such a button writes no gate and no start of its own.
+    wireStart = function () {
+      var button = root.querySelector('[data-start]');
+      if (!button) return;
+      var why = root.querySelector('[data-start-why]');
+      var action = button.textContent.replace(/^[^\w\s]\s*/, '').trim();
+      var starting = false, verdict = null;
+      // What an empty field asks for: its own `data-needs`, a table for a table field, else its label filled in.
+      function needOf(field) {
+        return field.getAttribute('data-needs')
+          || (field.tagName === 'TLC-TABLE-FIELD' ? 'Choose a table' : 'Fill in ' + (labelOf(field) || field.getAttribute('name')));
+      }
+      // Why the job cannot start yet, as what to do; '' when it can.
+      function blocker() {
+        var waiting = emptyRequired(formValues(root));
+        if (waiting) return needOf(waiting) + ' to enable ' + action + '.';
+        var invalid = fieldsIn(root).filter(function (el) {
+          return typeof el.checkValidity === 'function' && !el.checkValidity();
+        })[0];
+        if (invalid) return invalid.validationMessage || ((labelOf(invalid) || invalid.getAttribute('name')) + ' is not valid.');
+        return verdict && verdict.ok === false ? verdict.text : '';
+      }
+      function draw() {
+        var reason = blocker();
+        button.disabled = starting || !!reason;
+        button.title = reason;
+        if (why) why.textContent = reason;
+      }
+      button.addEventListener('click', function () {
+        starting = true;
+        draw();
+        startJob().catch(function (error) {
+          toast(error.message || START_FAILED, 'error');
+        }).then(function () {
+          starting = false;
+          draw();
+        });
+      });
+      root.addEventListener('input', draw, true);
+      root.addEventListener('change', draw, true);
+      onDispose(function () {
+        root.removeEventListener('input', draw, true);
+        root.removeEventListener('change', draw, true);
+      });
+      checkForm(function (heard) { verdict = heard; draw(); });
+      draw();
+    };
 
     var api = {
       lifecycle: { onDispose: onDispose },
@@ -1003,6 +1077,16 @@
     }
   }
 
+  // A page opened for tables (a table's action in the Hub, a link that names one): they go into the page's table
+  // fields, in order, before the page's scripts run. The Hub reads them from the launch or the address.
+  function placeLaunched(root, context) {
+    if (!context || context.resourceType !== 'table') return;
+    var urls = context.resourceUrls || [];
+    Array.prototype.forEach.call(root.querySelectorAll('tlc-table-field[name]'), function (field, index) {
+      if (urls[index] && !field.value) field.value = String(urls[index]);
+    });
+  }
+
   function placeIcon(root, svg) {
     var heading = svg && root.querySelector('.plugin-hero h2');
     if (!heading) return;
@@ -1180,12 +1264,16 @@
     return out;
   }
 
-  // The named fields as a run body: numbers for number and range inputs (null when empty), the rest as kept.
+  // The named fields as a run body: numbers for number and range inputs, the rest as kept. An empty number field
+  // is left out, so the request model's default applies.
   function formValues(root) {
     var out = {};
     formGroups(root, true).forEach(function (group) {
       var value = readGroup(group.els), kind = fieldKind(group.els[0]);
-      if (kind === 'number' || kind === 'range') value = Array.isArray(value) ? value.map(toNumber) : toNumber(value);
+      if (kind === 'number' || kind === 'range') {
+        value = Array.isArray(value) ? value.map(toNumber) : toNumber(value);
+        if (value === null) return;
+      }
       out[group.key] = value;
     });
     return out;
@@ -1343,10 +1431,12 @@
       var root = document.getElementById('tlc-plugin-root');
       root.innerHTML = init.html;
       applyRequestModel(root);
+      placeLaunched(root, init.context);
       placeIcon(root, init.icon);
       if (init.layout !== 'fill') reportHeight(root);
       return runScripts(root).then(function () {
         if (disposed) return;
+        wireStart();
         keepForm(root, init);
         if (!toolsSaid) sayTools();
       });

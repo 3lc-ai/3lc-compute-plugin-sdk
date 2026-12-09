@@ -213,8 +213,54 @@ def test_the_tool_is_the_model() -> None:
     assert "title" not in schema
     assert tool.outputSchema is None
     assert tool.jobOutputs is not None
-    assert tool.jobOutputs["parts"]["type"] == "array"
+    assert tool.jobOutputs["parts"] == {
+        "$defs": {
+            "Part": {
+                "properties": {"name": {"type": "string"}, "rows": {"type": "integer"}},
+                "required": ["name", "rows"],
+                "type": "object",
+            }
+        },
+        "items": {"$ref": "#/$defs/Part"},
+        "type": "array",
+    }, "no titles made up from names, as in the input schema"
     assert Tool.from_dict(json.loads(json.dumps(tool.to_dict()))) == tool
+
+
+def test_an_output_field_named_title_is_described() -> None:
+    class Book(BaseModel):
+        title: str
+
+    class ShelveRequest(RunRequest):
+        """Shelve books."""
+
+        tool = "shelve"
+        outputs: ClassVar[Mapping[str, Any]] = {"books": list[Book]}
+
+    books = request_tool(ShelveRequest).jobOutputs
+    assert books is not None
+    assert books["books"]["$defs"]["Book"]["properties"] == {"title": {"type": "string"}}
+
+
+def test_text_is_taken_without_the_spaces_around_it() -> None:
+    assert validate_request(CutRequest, {"table_url": "  s3://b/t \n"}).table_url == "s3://b/t"
+
+
+def test_a_plugins_page_is_the_ui_html_beside_its_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    package = tmp_path / "tlc_plugin_beside"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from tlc_plugin_sdk.contract import ComputePlugin\n\nclass Beside(ComputePlugin):\n    pass\n",
+        encoding="utf-8",
+    )
+    (package / "ui.html").write_text("<p>Beside</p>", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import importlib
+
+    plugin = importlib.import_module("tlc_plugin_beside").Beside()
+    assert plugin.get_ui_fragment() == "<p>Beside</p>"
+    (package / "ui.html").write_text("<p>Edited</p>", encoding="utf-8")
+    assert plugin.get_ui_fragment() == "<p>Edited</p>", "an edit shows without a restart"
 
 
 def test_job_outputs_belong_to_job_tools() -> None:

@@ -69,7 +69,8 @@ class RunRequest(BaseModel):
 
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # Closed, and text without the spaces around it: a page's field and a pasted URL often carry some.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     tool: ClassVar[str] = ""
     tool_title: ClassVar[str] = ""

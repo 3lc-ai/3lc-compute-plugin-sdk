@@ -198,7 +198,18 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
   `PLUGIN_API.state.check(onVerdict)` gives the page that check of its form as it is edited (the
   problems as one sentence, each field named by its label), and `PLUGIN_API.state.start()` starts
-  the job with the form.
+  the job with the form. A request's text fields are taken without the spaces around them.
+- **A page's start button needs no script.** The button marked `data-start` starts the plugin's
+  job with the form, and stays disabled, with the reason as its title and in the element marked
+  `data-start-why`, while a required field is empty, a field is not valid, the plugin's check
+  refuses the form, or a start is under way; a refused start is a toast. An empty number field is
+  left out of the body, so the model's default applies.
+- **A page opened for a table starts with it.** The tables a page is launched with, from the Hub
+  or by a link that names them, go into its `<tlc-table-field>`s, in order, before its scripts run.
+- **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
+  it is no longer abstract.
+- **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
+  raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
   of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
   with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it

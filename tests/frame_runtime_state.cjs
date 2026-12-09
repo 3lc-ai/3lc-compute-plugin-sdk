@@ -157,7 +157,7 @@ async function main() {
   });
   page.fields.seed.value = '';
   page.fields.modeA.checked = false;
-  assert.equal(page.API.state.values().seed, null, 'an empty number is null');
+  assert.equal('seed' in page.API.state.values(), false, "an empty number is left out: the model's default applies");
   assert.equal(page.API.state.values().mode, null, 'a radio group with none chosen is null');
   // A page that is not kept: no Reset, and the Hub keeps nothing.
   assert.equal(page.head.children.length, 0);

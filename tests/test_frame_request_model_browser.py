@@ -102,6 +102,7 @@ class CutRequest(RunRequest):
     tool: ClassVar[str] = "cut"
     table_url: str = Field(min_length=1)
     share: int = Field(70, ge=1, le=98)
+    seed: int = Field(42, ge=0)
 
 
 CUT_PAGE = """<input id="cut-table" name="table_url"><label for="cut-share">Share</label>
@@ -111,12 +112,14 @@ PLUGIN_API.state.check(verdict => verdicts.push(verdict));</script>"""
 # A Hub that answers the frame's requests as Compute: the plugin's check (a share over 90 is too much) and its run.
 CUT_HOST = """<!doctype html><iframe src="https://compute.test/frame?hub=https://hub.test"></iframe><script>
 window.requests = [];
+window.toasts = [];
 window.runAnswer = {job_id: 'j1', status: 'queued'};
 addEventListener('message', event => {
   if (event.origin !== 'https://compute.test' || event.data.type !== 'ready') return;
   const channel = new MessageChannel();
   channel.port1.onmessage = message => {
     const data = message.data;
+    if (data.type === 'call' && data.method === 'ui.toast') toasts.push(data.args);
     if (data.type !== 'call' || data.method !== 'compute.request') return;
     const [url, options] = data.args, body = options.body ? JSON.parse(options.body) : null;
     requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
@@ -126,18 +129,33 @@ addEventListener('message', event => {
     channel.port1.postMessage({v: 1, type: 'reply', id: data.id, ok: true, value: {status: 200, statusText: 'OK',
       headers: {'content-type': 'application/json'}, body: JSON.stringify(answer)}});
   };
-  event.source.postMessage({v: 1, type: 'init', pluginId: 'cut', html: HTML,
+  event.source.postMessage({v: 1, type: 'init', pluginId: 'cut', html: HTML, context: CONTEXT,
+    components: {tableField: TABLE_FIELD},
     config: {compute_service_url: 'https://compute.test'}}, event.origin, [channel.port2]);
 });
 </script>"""
 
 
-def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(browser: Any) -> None:
-    page = browser.new_page()
-    errors: list[str] = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    html = json.dumps(request_schema_block(CutRequest) + CUT_PAGE).replace("</", "<\\/")
-    host = CUT_HOST.replace("HTML", html)
+# The Hub's table field, as far as a page's start depends on it: a value, and not valid once its table is gone.
+TABLE_FIELD = """customElements.define('tlc-table-field', class extends HTMLElement {
+  static formAssociated = true;
+  constructor() { super(); this.text = ''; }
+  get value() { return this.text; }
+  set value(text) { this.text = String(text); }
+  checkValidity() { return this.text !== 's3://b/gone'; }
+  get validationMessage() { return this.checkValidity() ? '' : 'This table no longer exists. Choose another.'; }
+});"""
+
+
+def _cut_frame(page: Any, fragment: str, context: dict[str, Any] | None = None) -> Any:
+    """The Cut plugin's page in the packaged runtime, under a Hub that answers as Compute."""
+    html = json.dumps(request_schema_block(CutRequest) + fragment).replace("</", "<\\/")
+    host = (
+        CUT_HOST
+        .replace("HTML", html)
+        .replace("CONTEXT", json.dumps(context or {}))
+        .replace("TABLE_FIELD", json.dumps(TABLE_FIELD))
+    )
     page.route("https://hub.test/**", lambda route: route.fulfill(content_type="text/html", body=host))
     page.route(
         "https://compute.test/**",
@@ -147,7 +165,87 @@ def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(brow
         ),
     )
     page.goto("https://hub.test/")
-    frame = next(frame for frame in page.frames if frame.url.startswith("https://compute.test/"))
+    return next(frame for frame in page.frames if frame.url.startswith("https://compute.test/"))
+
+
+START_PAGE = """<label for="cut-table">Source</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<label for="cut-share">Share</label><input type="range" id="cut-share" name="share">
+<input type="number" id="cut-seed" name="seed">
+<button type="button" id="cut-go" data-start>✂ Cut Table</button><div id="cut-why" data-start-why></div>
+<script>window.loaded = true;</script>"""
+
+# The start button as a person sees it: whether it waits, its title and the line under it.
+BUTTON = """() => { const b = document.getElementById('cut-go');
+  return [b.disabled, b.title, document.getElementById('cut-why').textContent]; }"""
+SET = """([id, value]) => { const el = document.getElementById(id); el.value = value;
+  el.dispatchEvent(new Event('input', {bubbles: true})); }"""
+
+
+def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, START_PAGE)
+    frame.wait_for_function("() => window.loaded && document.getElementById('cut-go').disabled")
+    needs = "Choose a table to enable Cut Table."
+    assert frame.evaluate(BUTTON) == [True, needs, needs]
+    assert page.evaluate("requests") == [], "nothing asked while the table is missing"
+
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    assert frame.evaluate(BUTTON) == [False, "", ""], "no verdict yet: the job checks"
+    page.wait_for_function("() => requests.length === 1")
+    assert page.evaluate("requests") == [["/api/plugins/cut/check", {"table_url": "s3://b/t", "share": 70, "seed": 42}]]
+
+    frame.evaluate(SET, ["cut-share", "95"])
+    frame.wait_for_function("() => document.getElementById('cut-go').disabled")
+    assert frame.evaluate(BUTTON) == [True, "Share: Too much", "Share: Too much"]
+
+    frame.evaluate(SET, ["cut-table", "s3://b/gone"])
+    gone = "This table no longer exists. Choose another."
+    assert frame.evaluate(BUTTON) == [True, gone, gone], "the field's own sentence"
+
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.evaluate(SET, ["cut-share", "80"])
+    frame.evaluate(SET, ["cut-seed", ""])
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("requests.at(-1)") == [
+        "/api/plugins/cut/run",
+        {"table_url": "s3://b/t", "share": 80},
+    ], "the form is the body; an empty number is left to the model's default"
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert page.evaluate("toasts") == []
+
+    page.evaluate("runAnswer = {error: 'No room'}")
+    frame.click("#cut-go")
+    page.wait_for_function("() => toasts.length === 1")
+    assert page.evaluate("toasts") == [["No room", "error"]]
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert errors == []
+    page.close()
+
+
+def test_a_page_opened_for_a_table_starts_with_it(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    seen = START_PAGE.replace("window.loaded = true;", "window.first = document.getElementById('cut-table').value;")
+    frame = _cut_frame(page, seen, {"resourceType": "table", "resourceUrls": ["s3://b/launched"]})
+    frame.wait_for_function("() => window.first !== undefined")
+    assert frame.evaluate("first") == "s3://b/launched", "there before the page's scripts run"
+    page.wait_for_function("() => requests.length === 1")
+    assert page.evaluate("requests[0][1].table_url") == "s3://b/launched"
+    assert frame.evaluate(BUTTON) == [False, "", ""]
+    assert errors == []
+    page.close()
+
+
+def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, CUT_PAGE)
     frame.wait_for_function("() => verdicts.length === 1")
     assert frame.evaluate("verdicts") == [None]
     assert page.evaluate("requests") == [], "the table the model requires is empty: nothing asked"

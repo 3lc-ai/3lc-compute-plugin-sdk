@@ -32,7 +32,9 @@ job-queue *lane* (``[runtime] long_running``); each is set independently. There 
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import inspect
+from abc import ABC
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
@@ -57,10 +59,14 @@ class HubPlugin(ABC):
 
     id: str
 
-    @abstractmethod
     def get_ui_fragment(self) -> str:
-        """Return a self-contained HTML+JS+CSS fragment for the plugin UI."""
-        ...
+        """Return a self-contained HTML+JS+CSS fragment for the plugin UI.
+
+        The default is the ``ui.html`` beside the module that defines the plugin class, read each time
+        it is asked for. Override it to serve a fragment made another way (shared scripts injected,
+        a page per configuration).
+        """
+        return (Path(inspect.getfile(type(self))).parent / "ui.html").read_text(encoding="utf-8")
 
     # ── Optional behavior (safe defaults) ─────────────────────────────────────
 

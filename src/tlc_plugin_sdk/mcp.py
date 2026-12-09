@@ -222,6 +222,22 @@ def load_tools(directory: Path, document: str) -> tuple[Tool, ...]:
     return tools
 
 
+def _untitled(schema: Any) -> Any:
+    """An output's schema without pydantic's titles, which repeat the names; a property named ``title`` stays."""
+    if isinstance(schema, list):
+        return [_untitled(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for key, value in schema.items():
+        if key == "title" and isinstance(value, str):
+            continue
+        # The names under these are the model's own (a field may be called "title"), not schema keywords.
+        named = key in {"properties", "$defs"} and isinstance(value, dict)
+        out[key] = {name: _untitled(sub) for name, sub in value.items()} if named else _untitled(value)
+    return out
+
+
 def _without_generated_titles(schema: dict[str, Any], model: type[RunRequest]) -> dict[str, Any]:
     """The model's schema without the titles pydantic makes up from names: noise to a reader."""
     schema = dict(schema)
@@ -258,7 +274,7 @@ def request_tool(model: type[RunRequest]) -> Tool:
     if not model.tool:
         msg = f"{model.__name__} names no tool"
         raise ValueError(msg)
-    outputs = {name: TypeAdapter(kind).json_schema() for name, kind in model.outputs.items()}
+    outputs = {name: _untitled(TypeAdapter(kind).json_schema()) for name, kind in model.outputs.items()}
     return Tool(
         name=model.tool,
         title=model.tool_title or model.tool.replace("_", " ").capitalize(),

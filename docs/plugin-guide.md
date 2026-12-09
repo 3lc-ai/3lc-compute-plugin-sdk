@@ -35,7 +35,7 @@ Browser                         Compute Service (port 5020)
                                │  │  plugin.toml (manifest)  ││ ← all metadata
                                │  │  + ComputePlugin subclass││
                                │  │  ComputePlugin (ABC)     ││
-                               │  │  ├── get_ui_fragment()   ││ ← abstract
+                               │  │  ├── get_ui_fragment()   ││ ← ui.html (default)
                                │  │  ├── compute()           ││ ← override (default)
                                │  │  ├── id                  ││ ← host-stamped
                                │  │  ├── run_job(ctx)        ││ ← override (default)
@@ -204,11 +204,12 @@ on the CPU queue. Both are host-owned; the plugin never picks a queue or names a
 ### 3. Implement the plugin object
 
 A plugin is a **subclass of `ComputePlugin`** (imported from `tlc_plugin_sdk`) —
-there is no `register()` call. You must implement the one abstract method,
-`get_ui_fragment()`; `id` is hydrated onto the instance from the manifest by the host.
-Everything else — `compute()`, custom routes, jobs, lifecycle hooks — ships as a safe
-default on the base, so you override only what you need and the host calls every hook
-directly. (`compute()`'s default returns an error dict; implement it only if you expose a
+there is no `register()` call. Its page is the `ui.html` beside the module that defines the
+class: `get_ui_fragment()` reads it by default, and a plugin overrides it only to make the
+fragment another way (shared scripts injected, say). `id` is hydrated onto the instance from
+the manifest by the host. Everything else — `compute()`, custom routes, jobs, lifecycle
+hooks — ships as a safe default on the base, so you override only what you need and the host
+calls every hook directly. (`compute()`'s default returns an error dict; implement it only if you expose a
 synchronous `GET /compute` endpoint.)
 
 ```python
@@ -216,7 +217,6 @@ synchronous `GET /compute` endpoint.)
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from tlc_plugin_sdk import ComputePlugin
@@ -227,17 +227,8 @@ class MyPlugin(ComputePlugin):
 
     Behavior only — all metadata lives in plugin.toml. The host instantiates this
     via the manifest's runtime.entrypoint and stamps id/name/icon/version onto the
-    instance; the class does not declare them.
+    instance; the class does not declare them. Its page is the ui.html beside this file.
     """
-
-    _ui_cache: str | None = None
-
-    def get_ui_fragment(self) -> str:
-        """Return the self-contained UI HTML."""
-        if self._ui_cache is None:
-            ui_path = Path(__file__).resolve().parent / "ui.html"
-            self._ui_cache = ui_path.read_text(encoding="utf-8")
-        return self._ui_cache
 
     def compute(self, params: dict[str, Any]) -> dict[str, Any]:
         """Handle GET /api/plugins/my-plugin/compute requests."""
@@ -1698,7 +1689,7 @@ class SplitRequest(RunRequest):
 
 ```python
 from tlc_plugin_sdk import ComputePlugin, JobContext
-from tlc_plugin_sdk.request import RequestProblems
+from tlc_plugin_sdk.shared.tables import open_table
 
 
 class SplitterPlugin(ComputePlugin):
@@ -1706,21 +1697,26 @@ class SplitterPlugin(ComputePlugin):
 
     def check(self, request: SplitRequest) -> dict[str, Any]:
         """What the split would make: the rows each part gets."""
-        return plan(open_table(request), request).facts()
+        return plan_split(open_table(request.table_url), request).facts()
 
     def run_job(self, ctx: JobContext) -> None:
         request: SplitRequest = ctx.request
-        table = open_table(request)
-        made = cut(ctx, table, plan(table, request))
-        ctx.result(summary(request, made))
-
-
-def open_table(request: SplitRequest) -> Any:
-    try:
-        return tlc.Table.from_url(request.table_url)
-    except Exception:
-        raise RequestProblems.one("The table can't be opened: choose a table that exists", "table_url") from None
+        table = open_table(request.table_url)
+        plan = plan_split(table, request)
+        made = plan.make(ctx, table)            # ctx.output("splits", made) as each table is made
+        if ctx.cancelled or not made:
+            return
+        ctx.result(made[0].url)
+        ctx.output("summary", {"message": plan.message(made), "details": {"source rows": plan.rows}})
 ```
+
+- **That is the whole plugin class**: no `get_ui_fragment` (the page is the `ui.html` beside it), no
+  routes, no job store. `open_table` (`tlc_plugin_sdk.shared.tables`) opens the table a request
+  names or raises `RequestProblems` about its field; `table_label` there names a table for a
+  `title()`.
+- **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
+  plan's facts and the job makes its tables, so the job refuses what the check refuses, in the same
+  words, and neither repeats the other's logic.
 
 - **The worker checks every run body against `request_model` before `run_job`.** A body it refuses
   fails the job with its sentences, one per field, and `run_job` is not called. `ctx.request` is
@@ -1728,8 +1724,7 @@ def open_table(request: SplitRequest) -> Any:
 - **`check(request)` is what the job would find before it changes anything**: open the table,
   plan the parts. It answers facts, plain values the page shows and the approval card lists, or
   raises `RequestProblems` for what the model alone can't see (a table that doesn't exist, no label
-  column to stratify by): `RequestProblems.one(message, field)`, or a list of problems. Let
-  `run_job` go through the same code, so the job refuses what the check refuses, in the same words.
+  column to stratify by): `RequestProblems.one(message, field)`, or a list of problems.
 - **Keep `check()` quick.** It runs when the page opens, after each edit, and before every tool
   call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts"}`,
   or `{"ok": false, "problems": [{"field", "message"}]}`.
@@ -1753,37 +1748,30 @@ the defaults, ranges and `selected` out of the markup:
 <input type="range" id="split-train" name="train_pct">
 <!-- val_pct, test_pct, seed alike -->
 
-<button type="button" class="btn btn-primary" id="split-run" disabled>Split Table</button>
-<div id="split-why" class="text-sm text-muted"></div>
+<button type="button" class="btn btn-primary" data-start disabled>Split Table</button>
+<div class="text-sm text-muted" data-start-why></div>
 <tlc-job-list heading="Split table jobs"></tlc-job-list>
 ```
 
 ```javascript
-var API = window.PLUGIN_API;
-var run = document.getElementById('split-run');
-var why = document.getElementById('split-why');
-var checked = null, starting = false;
-
-function gate() {
-  var reason = checked && !checked.ok ? checked.text : '';
-  run.disabled = starting || !document.getElementById('split-table-url').value || !!reason;
-  why.textContent = reason;
-}
-
-API.state.check(function (verdict) {
-  checked = verdict;
+window.PLUGIN_API.state.check(function (verdict) {
   showFacts(verdict && verdict.ok ? verdict.facts : {});
-  gate();
-});
-
-run.addEventListener('click', function () {
-  starting = true;
-  gate();
-  API.state.start().catch(function (error) {
-    API.showToast(error.message || 'The split could not start. Try again in a moment.', 'error');
-  }).then(function () { starting = false; gate(); });
 });
 ```
+
+That script is all of the page's life cycle; the rest of a page's script is its own widgets.
+
+- **The button marked `data-start` starts the job with the form.** The runtime keeps it disabled,
+  with the reason as its title and in the element marked `data-start-why`, while a required field
+  is empty ("Choose a table to enable Split Table."), a field is not valid (the field's own
+  message), the check refuses the form (its `text`), or a start is under way; a start the service
+  refuses is a toast. A field is required when the model requires it or its markup says
+  `required`. An empty field asks for a table when it is a `<tlc-table-field>`, else for its label
+  to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
+  no gate and no click handler.
+- **A page opened for a table starts with it.** Launched from a table in the Hub, or by a link
+  that names one (`?table=`), the page's first `<tlc-table-field>` holds that table before the
+  page's scripts run (two tables, the first two fields). Nothing else comes from the address.
 
 - **The runtime starts the form from the model.** Each field named after one of its properties gets
   the property's default, and its `minimum`, `maximum` or `maxLength` where the markup sets none,
@@ -1793,9 +1781,10 @@ run.addEventListener('click', function () {
   each edit. `onVerdict` hears `null` while no answer holds for the form as it is, then the
   answer; a refusal's `text` is its problems as one sentence, each field named by its label.
   Nothing is asked while a field the model requires is empty.
-- **`API.state.start()`** starts the job with the form (`API.state.values()`, typed: a number
-  field sends a number) and rejects with the service's reason. The job names itself (`title()`),
-  and `<tlc-job-list>` shows it from the first second.
+- **The job's body is the form** (`API.state.values()`, typed: a number field sends a number,
+  and an empty one is left out, so the model's default applies). The job names itself
+  (`title()`), and `<tlc-job-list>` shows it from the first second. A page that starts its job
+  some other way calls `API.state.start()`, which rejects with the service's reason.
 - **A field that only some modes use** stays in the form and is shown or hidden by the page; the
   model ignores what its mode doesn't read, or says why it needs it.
 

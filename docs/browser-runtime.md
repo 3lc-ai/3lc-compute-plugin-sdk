@@ -261,27 +261,40 @@ await API.jobs.run('my-plugin', API.state.values(), {onUpdate: render});
 ```
 
 `API.state.values()` gives the named fields (not the ones with only an `id`): a number for a
-number or range input (`null` when empty), `true`/`false` for a single checkbox, the checked
+number or range input (an empty one is left out, so the request model's default applies), `true`/`false` for a single checkbox, the checked
 values for several checkboxes of one name, the chosen value of a radio group (`null` when none),
 the selected values of a multiple select, and the text of anything else.
 
-A plugin with a request model (see the plugin guide) checks the form before its job runs. The page
-asks with `API.state.check` and starts with `API.state.start`:
+A plugin with a request model (see the plugin guide) checks the form before its job runs, and the
+page's start button follows that check by itself:
+
+```html
+<button type="button" class="btn btn-primary" data-start disabled>Split Table</button>
+<div class="text-sm text-muted" data-start-why></div>
+```
+
+The button marked `data-start` starts the plugin's job with the form. It stays disabled, with the
+reason as its title and in the element marked `data-start-why`, while a required field is empty
+(one the model requires, or marked `required`), a field is not valid (`checkValidity()`, with the
+field's `validationMessage`), the check refuses the form, or a start is under way. A start the
+service refuses is a toast. An empty table field asks for "a table", any other field for its label
+to be filled in; `data-needs` on the field words it otherwise.
+
+A page that shows what the check found listens to it, and one that starts its job another way
+calls `start` itself:
 
 ```javascript
-API.state.check(verdict => {
-  run.disabled = !verdict || !verdict.ok;
-  problems.textContent = verdict && !verdict.ok ? verdict.text : '';
-});
-run.onclick = () => API.state.start().then(job => follow(job.job_id), error => showToast(error.message));
+API.state.check(verdict => showFacts(verdict && verdict.ok ? verdict.facts : {}));
+API.state.start().then(job => follow(job.job_id), error => showToast(error.message));
 ```
 
 `check` posts the form to the plugin's `/check` when the page starts and again 300 ms after each
 edit. The callback hears `null` while no answer holds for the form as it is (a field the model
 requires is empty, an answer is on its way, the request failed), then the plugin's answer:
 `{ok: true, title, facts}`, or `{ok: false, problems, text}` where `text` is the problems as one
-sentence, each field named by the `<label>` of its input. `check` returns a function that stops it;
-the page's disposal stops it too. `start` runs the plugin's job with `API.state.values()` as its
+sentence, each field named by the `<label>` of its input. The page has one check, whoever listens:
+a later listener hears the verdict that holds. `check` returns a function that stops its listener
+hearing; the page's disposal stops the check. `start` runs the plugin's job with `API.state.values()` as its
 body and resolves the service's answer (`{job_id, ...}`), or rejects with the reason the service
 gave as the error's message.
 
