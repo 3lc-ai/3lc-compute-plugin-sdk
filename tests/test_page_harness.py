@@ -5,9 +5,7 @@
 from __future__ import annotations
 
 import importlib
-from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -126,17 +124,8 @@ def test_a_page_that_strays_from_its_model_is_told_where(plugin_dir: Path) -> No
     assert len(problems) == 5
 
 
-@pytest.fixture
-def browser() -> Iterator[Any]:
-    playwright = pytest.importorskip("playwright.sync_api")
-    with playwright.sync_playwright() as driver:
-        browser = driver.chromium.launch()
-        yield browser
-        browser.close()
-
-
-def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(browser: Any, plugin_dir: Path) -> None:
-    with PluginHarness.from_manifest(plugin_dir) as harness, open_page(browser, harness) as page:
+def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(plugin_dir: Path) -> None:
+    with PluginHarness.from_manifest(plugin_dir) as harness, open_page(harness) as page:
         page.frame.wait_for_function("() => document.querySelector('[data-start]').disabled")
         assert page.start_button() == (
             True,
@@ -162,12 +151,11 @@ def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(browser: Any, pl
         assert page.errors == []
 
 
-def test_the_page_opens_as_a_hub_would_open_it(browser: Any, plugin_dir: Path) -> None:
+def test_the_page_opens_as_a_hub_would_open_it(plugin_dir: Path) -> None:
     launched = {"resourceType": "table", "resourceUrls": ["s3://b/launched"]}
     with (
         PluginHarness.from_manifest(plugin_dir) as harness,
         open_page(
-            browser,
             harness,
             context=launched,
             capabilities=["keep"],

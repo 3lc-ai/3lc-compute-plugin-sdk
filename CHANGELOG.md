@@ -209,13 +209,16 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 - **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
   it is no longer abstract.
 - **A plugin tests its page, its job and its model with the harness.**
-  `tlc_plugin_sdk.page_harness.open_page(browser, harness)` opens the plugin's page in a browser
+  `tlc_plugin_sdk.page_harness.open_page(harness)` opens the plugin's page in a browser
   (Playwright) on the packaged runtime, with the plugin itself answering its check and routes;
   `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
   `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
   disagree.
 - **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
-  raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title.
+  raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title;
+  `TableName` is the type of a request field that names a new table (one name, never a path).
+- **A refusal can carry what the check found.** `RequestProblems.one(message, field, facts={...})`;
+  `/check` answers them as `facts` beside the problems, for the page to show.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
   of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
   with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it

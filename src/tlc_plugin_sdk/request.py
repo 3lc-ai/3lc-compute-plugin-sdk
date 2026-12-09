@@ -98,16 +98,22 @@ class RequestProblems(JobFailed, ValueError):
     Raise it from ``check()`` with :meth:`one` to refuse a request with a sentence of your own. The
     message is the problems' text, one per line, the way a job's error and an MCP answer show it;
     raised in ``run_job`` it fails the job with that text, as ``ctx.fail`` does.
+
+    Attributes:
+        problems: One ``{"field", "message"}`` per problem.
+        facts: What the check found on the way to refusing, for the page to show beside the sentence
+            (Merge: the columns its tables don't share); empty when there is nothing to show.
     """
 
-    def __init__(self, problems: list[dict[str, str]]) -> None:
+    def __init__(self, problems: list[dict[str, str]], facts: Mapping[str, Any] | None = None) -> None:
         self.problems = problems
+        self.facts: dict[str, Any] = dict(facts or {})
         super().__init__("\n".join(_sentence(problem) for problem in problems))
 
     @classmethod
-    def one(cls, message: str, field: str = "") -> RequestProblems:
+    def one(cls, message: str, field: str = "", facts: Mapping[str, Any] | None = None) -> RequestProblems:
         """A single problem: ``message`` about ``field``, or about the whole request when empty."""
-        return cls([{"field": field, "message": message}])
+        return cls([{"field": field, "message": message}], facts)
 
 
 def _sentence(problem: Mapping[str, str]) -> str:

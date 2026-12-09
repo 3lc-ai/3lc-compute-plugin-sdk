@@ -9,8 +9,8 @@ import types
 
 import pytest
 
-from tlc_plugin_sdk.request import RequestProblems
-from tlc_plugin_sdk.shared.tables import open_table, table_label
+from tlc_plugin_sdk.request import RequestProblems, RunRequest, validate_request
+from tlc_plugin_sdk.shared.tables import TableName, open_table, table_label
 
 
 def test_a_table_is_named_by_its_dataset_and_table() -> None:
@@ -41,3 +41,19 @@ def test_a_table_that_cant_be_opened_is_the_fields_problem(monkeypatch: pytest.M
     assert caught.value.problems == [
         {"field": "source_url", "message": "The table can't be opened: choose a table that exists"}
     ]
+
+
+def test_a_table_name_is_one_name() -> None:
+    class NameRequest(RunRequest):
+        """Name a table."""
+
+        table_name: TableName = ""
+
+    assert validate_request(NameRequest, {}).table_name == ""
+    assert validate_request(NameRequest, {"table_name": " parts "}).table_name == "parts"
+    for path in ("a/b", "..", "a%b", "a\\b"):
+        with pytest.raises(RequestProblems) as caught:
+            validate_request(NameRequest, {"table_name": path})
+        assert caught.value.problems == [{"field": "table_name", "message": "Give one name, not a path"}]
+    with pytest.raises(RequestProblems, match="at most 100 characters"):
+        validate_request(NameRequest, {"table_name": "n" * 101})

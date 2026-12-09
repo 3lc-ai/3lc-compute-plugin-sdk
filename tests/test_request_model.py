@@ -135,7 +135,26 @@ def test_check_answers_with_the_title_and_facts_or_problems(tmp_path: Path) -> N
         assert good.json() == {"ok": True, "title": "t · 30", "facts": {"rows": 10, "first": 3}}
         assert "request_check" in harness.get("/health").json()["capabilities"]
         bad = harness.post("/check", json_body={"table_url": "s3://p/empty", "project_name": "p"}).json()
-        assert bad == {"ok": False, "problems": [{"field": "table_url", "message": "The table has no rows"}]}
+        assert bad == {
+            "ok": False,
+            "problems": [{"field": "table_url", "message": "The table has no rows"}],
+            "facts": {},
+        }
+
+
+def test_a_refusal_carries_what_the_check_found(tmp_path: Path) -> None:
+    class Found(CutPlugin):
+        def check(self, request: CutRequest) -> dict[str, Any]:
+            msg = "The tables differ"
+            raise RequestProblems.one(msg, "table_url", facts={"differing": ["label"]})
+
+    with PluginHarness(Found(), plugin_id="cut") as harness:
+        answer = harness.post("/check", json_body={"table_url": "s3://b/t"}).json()
+    assert answer == {
+        "ok": False,
+        "problems": [{"field": "table_url", "message": "The tables differ"}],
+        "facts": {"differing": ["label"]},
+    }
 
 
 def test_a_plugin_without_a_request_model_has_no_check_route(tmp_path: Path) -> None:

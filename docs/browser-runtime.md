@@ -291,8 +291,9 @@ API.state.start().then(job => follow(job.job_id), error => showToast(error.messa
 `check` posts the form to the plugin's `/check` when the page starts and again 300 ms after each
 edit. The callback hears `null` while no answer holds for the form as it is (a field the model
 requires is empty, an answer is on its way, the request failed), then the plugin's answer:
-`{ok: true, title, facts}`, or `{ok: false, problems, text}` where `text` is the problems as one
-sentence, each field named by the `<label>` of its input. The page has one check, whoever listens:
+`{ok: true, title, facts}`, or `{ok: false, problems, facts, text}` where `text` is the problems as
+one sentence, each field named by the `<label>` of its input, and `facts` is what the check found on
+the way to refusing (often nothing). The page has one check, whoever listens:
 a later listener hears the verdict that holds. `check` returns a function that stops its listener
 hearing; the page's disposal stops the check. `start` runs the plugin's job with `API.state.values()` as its
 body and resolves the service's answer (`{job_id, ...}`), or rejects with the reason the service

@@ -9,20 +9,21 @@ recorded and answered as the service would. No Compute Service and no Hub are in
 
     playwright = pytest.importorskip("playwright.sync_api")
 
-    def test_the_page_shows_what_the_check_found(browser):
-        with PluginHarness.from_manifest(PLUGIN_DIR) as harness, open_page(browser, harness) as page:
+    def test_the_page_shows_what_the_check_found():
+        with PluginHarness.from_manifest(PLUGIN_DIR) as harness, open_page(harness) as page:
             page.set("#splitter-table-url", TABLE)
             page.frame.wait_for_function("() => document.getElementById('splitter-facts').textContent")
             page.frame.click("[data-start]")
             assert page.started() == [{"table_url": TABLE, "mode": "random", ...}]
 
-Needs Playwright and a Chromium (``uv run --with playwright pytest``); the SDK does not depend on it.
+Needs Playwright and a Chromium (``uv run --with playwright pytest``); the SDK does not depend on it,
+and a test that opens a page is skipped where Playwright is missing.
 """
 
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -137,10 +138,24 @@ class PluginPage:
 
 
 @contextmanager
+def _browser() -> Iterator[Any]:
+    """A Chromium of this call's own; the test is skipped where Playwright is not installed."""
+    import pytest
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+@contextmanager
 def open_page(
-    browser: Any,
     harness: PluginHarness,
     *,
+    browser: Any = None,
     context: dict[str, Any] | None = None,
     capabilities: list[str] | None = None,
     state: dict[str, Any] | None = None,
@@ -149,8 +164,9 @@ def open_page(
     """Open the harnessed plugin's page in ``browser``.
 
     Args:
-        browser: A Playwright browser (``sync_playwright().chromium.launch()``).
         harness: The plugin, entered; it serves the fragment and answers the page's requests.
+        browser: A Playwright browser to open the page in (``sync_playwright().chromium.launch()``), for
+            a suite that shares one; by default the page gets a Chromium of its own.
         context: The launch context a Hub would give, e.g.
             ``{"resourceType": "table", "resourceUrls": [url]}`` for a page opened for a table.
         capabilities: The manifest capabilities the Hub honours, e.g. ``["keep"]``.
@@ -160,67 +176,73 @@ def open_page(
     Yields:
         The page, once its scripts ran.
     """
-    answer = run_answer if run_answer is not None else {"job_id": "job-1", "status": "queued"}
-    prefix = f"/api/plugins/{harness.plugin_id}"
-    page = browser.new_page()
-    opened = PluginPage(frame=None, hub=page)
-    page.on("pageerror", lambda error: opened.errors.append(str(error)))
+    with ExitStack() as stack:
+        if browser is None:
+            browser = stack.enter_context(_browser())
+        answer = run_answer if run_answer is not None else {"job_id": "job-1", "status": "queued"}
+        prefix = f"/api/plugins/{harness.plugin_id}"
+        page = browser.new_page()
+        opened = PluginPage(frame=None, hub=page)
+        page.on("pageerror", lambda error: opened.errors.append(str(error)))
 
-    def compute(route: Any) -> None:
-        asked = json.loads(route.request.post_data or "{}")
-        target = urlsplit(asked["url"])
-        body = json.loads(asked["body"]) if asked["body"] else None
-        if not target.path.startswith(prefix + "/"):
-            opened.requests.append((asked["method"], target.path, body))
-            route.fulfill(status=404, content_type="application/json", body="{}")
-            return
-        path = target.path[len(prefix) :]
-        opened.requests.append((asked["method"], path, body))
-        if path == "/run":
-            route.fulfill(status=200, content_type="application/json", body=json.dumps(answer))
-            return
-        response = harness.call(
-            asked["method"],
-            path + (f"?{target.query}" if target.query else ""),
-            content=asked["body"].encode() if asked["body"] else None,
-            headers={"content-type": "application/json"} if asked["body"] else None,
-        )
-        route.fulfill(
-            status=response.status_code,
-            content_type=response.headers.get("content-type", "application/json"),
-            body=response.content,
-        )
+        def compute(route: Any) -> None:
+            asked = json.loads(route.request.post_data or "{}")
+            target = urlsplit(asked["url"])
+            body = json.loads(asked["body"]) if asked["body"] else None
+            if not target.path.startswith(prefix + "/"):
+                opened.requests.append((asked["method"], target.path, body))
+                route.fulfill(status=404, content_type="application/json", body="{}")
+                return
+            path = target.path[len(prefix) :]
+            opened.requests.append((asked["method"], path, body))
+            if path == "/run":
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(answer))
+                return
+            response = harness.call(
+                asked["method"],
+                path + (f"?{target.query}" if target.query else ""),
+                content=asked["body"].encode() if asked["body"] else None,
+                headers={"content-type": "application/json"} if asked["body"] else None,
+            )
+            route.fulfill(
+                status=response.status_code,
+                content_type=response.headers.get("content-type", "application/json"),
+                body=response.content,
+            )
 
-    init = {
-        "v": 1,
-        "type": "init",
-        "pluginId": harness.plugin_id,
-        "html": harness.get("/ui").text,
-        "context": context or {},
-        "capabilities": capabilities or [],
-        "components": {"tableField": _TABLE_FIELD},
-        "config": {"compute_service_url": _COMPUTE},
-        **({"state": {"fields": state}} if state is not None else {}),
-    }
-    # In the host's own script, which a "</script>" in the page would end.
-    host = (
-        _HOST.replace("COMPUTE", _COMPUTE).replace("HUB", _HUB).replace("INIT", json.dumps(init).replace("</", "<\\/"))
-    )
-    page.route(f"{_HUB}/compute", compute)
-    page.route(f"{_HUB}/", lambda route: route.fulfill(content_type="text/html", body=host))
-    page.route(
-        f"{_COMPUTE}/**",
-        lambda route: route.fulfill(
-            content_type="text/javascript" if route.request.url.endswith("frame.js") else "text/html",
-            body=frame_runtime_script() if route.request.url.endswith("frame.js") else _FRAME,
-        ),
-    )
-    try:
-        page.goto(f"{_HUB}/")
-        opened.frame = next(frame for frame in page.frames if frame.url.startswith(_COMPUTE))
-        opened.frame.wait_for_function(
-            "() => !!window.PLUGIN_API && document.getElementById('tlc-plugin-root').childNodes.length > 0"
+        init = {
+            "v": 1,
+            "type": "init",
+            "pluginId": harness.plugin_id,
+            "html": harness.get("/ui").text,
+            "context": context or {},
+            "capabilities": capabilities or [],
+            "components": {"tableField": _TABLE_FIELD},
+            "config": {"compute_service_url": _COMPUTE},
+            **({"state": {"fields": state}} if state is not None else {}),
+        }
+        # In the host's own script, which a "</script>" in the page would end.
+        host = (
+            _HOST
+            .replace("COMPUTE", _COMPUTE)
+            .replace("HUB", _HUB)
+            .replace("INIT", json.dumps(init).replace("</", "<\\/"))
         )
-        yield opened
-    finally:
-        page.close()
+        page.route(f"{_HUB}/compute", compute)
+        page.route(f"{_HUB}/", lambda route: route.fulfill(content_type="text/html", body=host))
+        page.route(
+            f"{_COMPUTE}/**",
+            lambda route: route.fulfill(
+                content_type="text/javascript" if route.request.url.endswith("frame.js") else "text/html",
+                body=frame_runtime_script() if route.request.url.endswith("frame.js") else _FRAME,
+            ),
+        )
+        try:
+            page.goto(f"{_HUB}/")
+            opened.frame = next(frame for frame in page.frames if frame.url.startswith(_COMPUTE))
+            opened.frame.wait_for_function(
+                "() => !!window.PLUGIN_API && document.getElementById('tlc-plugin-root').childNodes.length > 0"
+            )
+            yield opened
+        finally:
+            page.close()

@@ -126,8 +126,9 @@ def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteH
     """``POST /check``: the run body through the plugin's request model, then its ``check()``.
 
     Answers 200 either way, ``{"ok": true, "title": "...", "facts": {...}}`` (the title the job will
-    have) or ``{"ok": false, "problems": [{"field", "message"}]}``: a refused request is an answer,
-    not a failure of the route. The page calls it as the person types, the host before an approval
+    have) or ``{"ok": false, "problems": [{"field", "message"}], "facts": {...}}`` (what the check
+    found on the way to refusing, often nothing): a refused request is an answer, not a failure of
+    the route. The page calls it as the person types, the host before an approval
     (whose card shows the title and the facts) and before it queues a run.
     """
     from tlc_plugin_sdk.request import RequestProblems, validate_request
@@ -138,7 +139,7 @@ def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteH
             request = validate_request(model, data)
             facts = plugin.check(request)
         except RequestProblems as problems:
-            return {"ok": False, "problems": problems.problems}
+            return {"ok": False, "problems": problems.problems, "facts": problems.facts}
         return {"ok": True, "title": request.title()[:200], "facts": facts or {}}
 
     return check

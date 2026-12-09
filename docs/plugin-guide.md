@@ -1713,7 +1713,8 @@ class SplitterPlugin(ComputePlugin):
 - **That is the whole plugin class**: no `get_ui_fragment` (the page is the `ui.html` beside it), no
   routes, no job store. `open_table` (`tlc_plugin_sdk.shared.tables`) opens the table a request
   names or raises `RequestProblems` about its field; `table_label` there names a table for a
-  `title()`.
+  `title()`, and `TableName` is the type of a field that names a new table (one name, never a
+  path).
 - **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
   plan's facts and the job makes its tables, so the job refuses what the check refuses, in the same
   words, and neither repeats the other's logic.
@@ -1724,10 +1725,15 @@ class SplitterPlugin(ComputePlugin):
 - **`check(request)` is what the job would find before it changes anything**: open the table,
   plan the parts. It answers facts, plain values the page shows and the approval card lists, or
   raises `RequestProblems` for what the model alone can't see (a table that doesn't exist, no label
-  column to stratify by): `RequestProblems.one(message, field)`, or a list of problems.
+  column to stratify by): `RequestProblems.one(message, field)`, or a list of problems. A refusal
+  the page should show more of than its sentence carries facts too:
+  `RequestProblems.one(message, field, facts={...})` (Merge: the columns its tables don't share).
+  On the page a refusal reads as the field's label, a colon and the sentence ("Split: The table has
+  no categorical label column to stratify by: choose random"), so write the sentence to follow a
+  label.
 - **Keep `check()` quick.** It runs when the page opens, after each edit, and before every tool
   call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts"}`,
-  or `{"ok": false, "problems": [{"field", "message"}]}`.
+  or `{"ok": false, "problems": [{"field", "message"}], "facts"}`.
 
 ### The page
 
@@ -1832,8 +1838,8 @@ def test_a_split_job_reports_its_tables():
     assert [part["rows"] for part in outputs["splits"]] == [74, 21, 10]
 
 
-def test_the_page_shows_what_a_split_would_make_and_starts_it(browser):
-    with PluginHarness.from_manifest(PLUGIN_DIR) as harness, open_page(browser, harness) as page:
+def test_the_page_shows_what_a_split_would_make_and_starts_it():
+    with PluginHarness.from_manifest(PLUGIN_DIR) as harness, open_page(harness) as page:
         page.set("#splitter-table-url", TABLE)
         page.frame.wait_for_function("() => document.getElementById('splitter-facts').textContent")
         page.frame.click("[data-start]")
@@ -1848,9 +1854,9 @@ def test_the_page_shows_what_a_split_would_make_and_starts_it(browser):
   anything is written.
 - **`harness.post("/check", json_body=body).json()`** answers the facts for a good body and the
   problems, by field, for a bad one; a plan's rules are quicker to test on the plan itself.
-- **`open_page(browser, harness)`** opens the page in a real browser (Playwright) on the packaged
-  runtime, the plugin itself answering its check and its routes: test what the page draws from a
-  verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
+- **`open_page(harness)`** opens the page in a real browser (Playwright; the test is skipped where
+  it is missing) on the packaged runtime, the plugin itself answering its check and its routes:
+  test what the page draws from a verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
   `state=` as a kept page, `run_answer={"error": …}` refuses the start. The gate, the kept form
   and the launched table are the runtime's and tested there; a page's test is about its own widgets.
 
