@@ -280,6 +280,7 @@ NODE_PICKERS_JS = (
       selected: null,                     // the chosen offer, as the current catalog answers it
       loading: false,
       failed: false,                      // the last lookup failed, or answered with an error
+      noneIn: null,                       // the catalog the picker says no size of can be started
       offers: [],
       limits: {},                         // filter key -> number
       availableOnly: false,
@@ -431,7 +432,7 @@ NODE_PICKERS_JS = (
     }
     function noneCanStart(catalog) {
       var place = state.locationLabel || text(catalog.location) || state.location;
-      return place ? 'No size in ' + place + ' can be started. Choose another location.' : 'None of these sizes can be started.';
+      return place ? 'No size in ' + place + ' can be started.' : 'None of these sizes can be started.';
     }
 
     function show(catalog) {
@@ -452,6 +453,9 @@ NODE_PICKERS_JS = (
           selectLabel: function(o) { return 'Choose ' + name(o); },
           onSelect: function(o) { select(o, true); announce(); },
         });
+        // The list scrolls, so it is a region with a name.
+        var wrap = body.querySelector('.tcl-wrap');
+        if (wrap) { wrap.setAttribute('role', 'region'); wrap.setAttribute('aria-label', 'Sizes'); }
       }
       filterBox.hidden = body.hidden = false;
       drawFilters();
@@ -462,12 +466,14 @@ NODE_PICKERS_JS = (
       reveal();
       state.failed = !!text(catalog.error);
       var none = state.offers.length > 0 && state.offers.every(function(o) { return o.available === false; });
+      state.noneIn = none && !state.failed ? catalog : null;
       if (state.failed) status.fail(text(catalog.error)); else status.say(none ? noneCanStart(catalog) : '');
     }
 
     // Nothing is listed and nothing is chosen: what was listed was answered for another Connection, kind or location.
     function clear() {
       state.offers = [];
+      state.noneIn = null;
       if (table) table.update([]);
       filterBox.hidden = body.hidden = true;
       select(null, true);
@@ -528,7 +534,10 @@ NODE_PICKERS_JS = (
       setLocation: function(id, label) {
         id = String(id || '');
         state.locationLabel = String(label || '');
-        if (id === state.location) return;
+        if (id === state.location) {
+          if (state.noneIn && !state.loading) status.say(noneCanStart(state.noneIn));   // the same place, by its name
+          return;
+        }
         state.location = id; load();
       },
       setKind: function(kind) {

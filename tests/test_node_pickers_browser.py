@@ -666,6 +666,7 @@ def test_a_long_catalog_scrolls_inside_the_picker_and_the_chosen_size_is_in_view
         headAtTop: Math.abs(head.top - wrap.top) < 2, rowInView: row.top >= head.bottom - 1 && row.bottom <= wrap.bottom + 1 };
     }""")
     assert box["wrap"] <= 442 and box["picker"] < 600
+    assert page.get_by_role("region", name="Sizes").evaluate("el => el.classList.contains('tcl-wrap')") is True
     assert box["headAtTop"] and box["rowInView"]
     # The keyboard still moves the choice, and the list follows it under the header.
     page.get_by_label("Choose CPU 180").focus()
@@ -693,7 +694,7 @@ def test_a_location_where_no_size_can_start_is_said(page: Any) -> None:
     page.evaluate("() => { sizes.setLocation('norwayeast', 'Norway East'); }")
     page.wait_for_function("!sizes.isLoading()")
     status = page.locator("#sizes [role=status]")
-    assert status.inner_text() == "No size in Norway East can be started. Choose another location."
+    assert status.inner_text() == "No size in Norway East can be started."
     assert page.evaluate("[sizes.getSelected(), sizes.getState().failed]") == [None, False]
     assert page.locator("#sizes .tnp-retry").is_hidden()
     assert page.locator("#sizes tr.tcl-row").count() == 3
@@ -703,4 +704,9 @@ def test_a_location_where_no_size_can_start_is_said(page: Any) -> None:
     assert status.inner_text() == ""
     page.evaluate("() => { window.noneAt = 'westeurope'; sizes.reload(); }")
     page.wait_for_function("!sizes.isLoading()")
-    assert status.inner_text() == "No size in westeurope can be started. Choose another location."
+    assert status.inner_text() == "No size in westeurope can be started."
+    # The same place, now with its name: what is said names it.
+    asked = page.evaluate("calls.length")
+    page.evaluate("() => { sizes.setLocation('westeurope', 'West Europe'); }")
+    assert status.inner_text() == "No size in West Europe can be started."
+    assert page.evaluate("[calls.length, sizes.isLoading()]") == [asked, False]
