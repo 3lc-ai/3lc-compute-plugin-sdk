@@ -11,8 +11,8 @@ pip install 3lc-compute-plugin-sdk          # import name: tlc_plugin_sdk
 ## What it gives you
 
 - **{class}`~tlc_plugin_sdk.ComputePlugin`** — the base class you subclass for a plugin that
-  runs jobs. Implement `get_ui_fragment` (and `compute` for a synchronous endpoint); job and
-  lifecycle hooks ship as safe defaults. Its parent {class}`~tlc_plugin_sdk.HubPlugin` is
+  runs jobs. Its page is the `ui.html` beside it; job and lifecycle hooks (and `compute`, for a
+  synchronous endpoint) ship as safe defaults. Its parent {class}`~tlc_plugin_sdk.HubPlugin` is
   enough for a plugin with no jobs; {class}`~tlc_plugin_sdk.InfrastructurePlugin` is the
   typed contract for a provider that creates nodes.
 - **{class}`~tlc_plugin_sdk.JobContext`** — the surface a long-running job programs
