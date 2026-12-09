@@ -30,6 +30,11 @@ boot_exit() {
 trap boot_exit EXIT
 report "$stage"
 (umask 077 && mkdir -p "$HOME/.3lc-node-agent")
+for _tlc_inherited_name in ${!TLC_NODE_@}; do
+unset "$_tlc_inherited_name"
+done
+unset _tlc_inherited_name
+unset TLC_API_KEY TLC_BOOTSTRAP_TOKEN TLC_COMPUTE_TOKEN TLC_CONFIG_API_KEY TLC_NODE_AGENT_WHEEL_URLS TLC_NODE_COPY_ENV_NAMES TLC_NODE_CORE_SPEC TLC_NODE_WORKER_ENV_NAMES
 stage="installing uv"
 report "$stage"
 if [ "$("$HOME/.3lc-node-agent/bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != 0.13.10 ]; then

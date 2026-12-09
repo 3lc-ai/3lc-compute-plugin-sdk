@@ -16,6 +16,13 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 ### Added
 
+- Shared boot helpers provide scrubbed progress and journal summaries, wheel selection, settings
+  environment precedence, Retry-After parsing, script limits, and agent startup for existing machines.
+- Provider conformance checks shared node scripts, exited-state restartability, and explicit storage
+  probes. A missing access probe is reported as unverified.
+- Providers declare separate exact environment names for node workers and storage-copy tools. Typed
+  fields carry help links, host principals, per-method storage-location prompts, and location labels.
+
 - Capabilities are typed end to end: `account`, `access_methods`, `host`, `permissions`, `nodes`,
   `deployments`, `missing_fields` and `requires_connection`, with `contract: 2`. The SDK validates
   the declaration (`capabilities_problems`) and fills `operations` with the operations whose routes
@@ -185,18 +192,22 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   invalid (`checkValidity()`, `validationMessage`) and fires `change`, so a gate reading it runs
   again. The frame's `TlcData` keeps its data readable while `invalidate()` and `load()` read it
   again, as the Hub's own does.
-- Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
-  "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
-  operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
-  (`tlc_plugin_sdk.infrastructure.transitional`).
 
 ### Removed
+
+- The unreleased transitional workspace interface, node workspace payloads, and their routes;
+  deployments use the typed deployment contract.
+- Unused `UV_INSTALL`, `CORE_PRERELEASES`, and node-renderer `extra_specs` exports. Deployment boot
+  helpers still used by provider integrations remain available.
 
 - `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
   `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
   alias of `node_type`.
 
 ### Fixed
+
+- Explicit host wheel failures stop boot instead of selecting another build. Host secrets and
+  undeclared inherited node controls are removed at launch boundaries.
 
 - The data-source picker says why a provider's storage is missing: under the list it shows "Storage
   of <Connection> could not be listed." with the provider's reason.

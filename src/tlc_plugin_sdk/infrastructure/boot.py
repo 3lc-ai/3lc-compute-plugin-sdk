@@ -19,12 +19,15 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Literal
 
-from tlc_plugin_sdk.infrastructure.errors import InvalidRequest
+from tlc_plugin_sdk.infrastructure.errors import InvalidRequest, scrub
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from tlc_plugin_sdk.infrastructure.types import NodeStateResponse
 
 __all__ = [
+    "AGENT_WHEEL_URLS_ENV",
     "CORE_SPEC_ENV",
     "INDEX_STRATEGY",
     "NODE_INDEX_PREFIX",
@@ -35,14 +38,18 @@ __all__ = [
     "WHEEL_DIGEST_MARK",
     "BootProgress",
     "InvalidBootInput",
+    "apply_boot_progress",
     "apt_block",
     "core_spec",
+    "env_key",
     "index_install_flags",
     "pin_wheel",
     "pinned_wheel",
     "preamble",
     "read_boot_lines",
+    "script_size",
     "uv_install_block",
+    "wheel_directives",
     "wheels_block",
 ]
 
@@ -57,18 +64,18 @@ class InvalidBootInput(InvalidRequest, ValueError):
 
 # ── environment ──────────────────────────────────────────────────────────────
 
-_ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def env_key(key: str) -> str:
-    """An environment variable name: uppercase letters, digits and underscores, not starting with a digit.
+    """An environment variable name: letters, digits and underscores, not starting with a digit.
 
     Raises:
         InvalidBootInput: When ``key`` is not such a name.
     """
     text = str(key)
     if not _ENV_KEY_RE.fullmatch(text):
-        msg = f"'{text}' is not a valid environment variable name: use uppercase letters, digits and underscores"
+        msg = f"'{text}' is not a valid environment variable name: use letters, digits and underscores"
         raise InvalidBootInput(msg)
     return text
 
@@ -513,7 +520,7 @@ class BootProgress:
         gpus: What ``nvidia-smi`` named, one entry per GPU.
         log: The redacted last lines of the script's or the agent's log, printed when it failed.
         journals: Per service unit, the redacted journal lines of its newest dump
-            (``3LC_JOURNAL_BEGIN`` … ``3LC_JOURNAL_END``).
+            (``3LC_JOURNAL_BEGIN`` … ``3LC_JOURNAL_END``). A failure is told with them in place of the log.
     """
 
     history: tuple[str, ...] = ()
@@ -531,6 +538,8 @@ class BootProgress:
         if self.failed:
             where = f" while {self.failed_stage}" if self.failed_stage else ""
             detail = f"The boot script failed{where} (exit {self.exit_code})."
+            if self.journals:
+                return f"{detail} {self.journal_detail}"
             tail = ""
             for entry in reversed(self.log):
                 if len(tail) + len(entry) + 3 > _LOG_CAP:
@@ -542,14 +551,40 @@ class BootProgress:
         detail = self.stage[0].upper() + self.stage[1:] + "."
         return detail + (" GPU: " + ", ".join(self.gpus) + "." if self.gpus else "")
 
+    @property
+    def journal_detail(self) -> str:
+        """Bounded sentences from each service's latest journal dump."""
+        sentences: list[str] = []
+        labels = {"3lc-object-service": "Object Service", "3lc-compute": "Compute Service"}
+        remaining = _LOG_CAP
+        for unit, lines in self.journals:
+            label = labels.get(unit, unit)
+            prefix = f"{label}'s journal: "
+            if remaining <= len(prefix) + 4:
+                break
+            tail = " | ".join(lines)[-(remaining - len(prefix) - 2) :]
+            sentence = f"{prefix}{tail}." if tail else f"{label} logged nothing."
+            if len(sentence) <= remaining:
+                sentences.append(sentence)
+                remaining -= len(sentence) + 1
+        return " ".join(sentences)
 
-def read_boot_lines(text: str, stages: Sequence[str]) -> BootProgress:
+
+def read_boot_lines(
+    text: str, stages: Sequence[str], *, secrets: Iterable[str] = (), journals_from: str = ""
+) -> BootProgress:
     """A boot script's progress from the text its ``3LC_BOOT`` lines went to, recognising ``stages``.
 
     Only stage names from ``stages``, GPU names and the script's quoted log and journal lines are kept;
     anything else a line carries is left out. A script that starts again (``initializing`` after other
     lines, a container restarted) starts the reading afresh.
+
+    ``journals_from`` is the stage of ``stages`` that starts the services whose journals the console
+    carries. Journals are kept only when the script reached that stage or a later one, or failed in one:
+    a boot that failed before it has the script's log to explain it, and a journal line on its console says
+    nothing about that failure. Without it every journal is kept.
     """
+    text = scrub(text, secrets)
     history: list[str] = []
     gpus: list[str] = []
     log: list[str] = []
@@ -557,11 +592,12 @@ def read_boot_lines(text: str, stages: Sequence[str]) -> BootProgress:
     stage, failed_stage, exit_code = "", "", None
     for line in text.splitlines():
         if "3LC_BOOT_LOG " in line:
-            log.append(line.split("3LC_BOOT_LOG ", 1)[1].strip())
+            log.append(line.split("3LC_BOOT_LOG ", 1)[1].strip()[:1000])
+            log = log[-40:]
             continue
         if "3LC_JOURNAL_BEGIN " in line:
             unit = (line.split("3LC_JOURNAL_BEGIN ", 1)[1].split() or [""])[0]
-            if unit:
+            if re.fullmatch(r"[A-Za-z0-9_.@-]{1,100}", unit) and (unit in journals or len(journals) < 16):
                 journals[unit] = []
             continue
         if "3LC_JOURNAL_END " in line:
@@ -569,7 +605,8 @@ def read_boot_lines(text: str, stages: Sequence[str]) -> BootProgress:
         if "3LC_JOURNAL " in line:
             unit, _, entry = line.split("3LC_JOURNAL ", 1)[1].partition(" ")
             if unit in journals and entry.strip():
-                journals[unit].append(entry.strip())
+                journals[unit].append(entry.strip()[:1000])
+                journals[unit] = journals[unit][-40:]
             continue
         if "3LC_BOOT " not in line:
             continue
@@ -592,6 +629,10 @@ def read_boot_lines(text: str, stages: Sequence[str]) -> BootProgress:
             if known not in history:
                 history.append(known)
     failed = exit_code is not None
+    if journals_from in stages:
+        since = stages[list(stages).index(journals_from) :]
+        if not any(reached in since for reached in (*history, failed_stage)):
+            journals = {}
     return BootProgress(
         history=tuple(history),
         stage=stage,
@@ -602,3 +643,45 @@ def read_boot_lines(text: str, stages: Sequence[str]) -> BootProgress:
         log=tuple(log) if failed else (),
         journals=tuple((unit, tuple(lines)) for unit, lines in journals.items()),
     )
+
+
+def apply_boot_progress(state: NodeStateResponse, progress: BootProgress) -> NodeStateResponse:
+    """Return the provider's lifecycle answer with diagnostics from its boot console.
+
+    Lifecycle state, detail, restartability and provider diagnostics remain the provider's decision.
+    Deployments and nodes use the same state response contract.
+    """
+    return dataclasses.replace(
+        state,
+        bootstrap_history=list(progress.history),
+        bootstrap_detail=progress.detail,
+        bootstrap_failed=progress.failed,
+        bootstrap_stage=progress.failed_stage if progress.failed else progress.stage,
+    )
+
+
+def script_size(script: str, max_bytes: int | None) -> str:
+    """Validate a rendered script against its provider channel's UTF-8 byte limit."""
+    if max_bytes is not None:
+        if max_bytes <= 0:
+            msg = "A script byte limit must be positive"
+            raise InvalidBootInput(msg)
+        size = len(script.encode("utf-8"))
+        if size > max_bytes:
+            msg = f"The boot script is {size} bytes, over the {max_bytes} its channel takes"
+            raise InvalidBootInput(msg)
+    return script
+
+
+#: Digest-pinned wheels selected by the host for a node or deployment boot.
+AGENT_WHEEL_URLS_ENV = "TLC_NODE_AGENT_WHEEL_URLS"
+
+
+def wheel_directives(env: Mapping[str, str]) -> tuple[str, ...]:
+    """Validated, deduplicated wheel addresses selected by the environment directive."""
+    addresses = tuple(
+        dict.fromkeys(part.strip() for part in env.get(AGENT_WHEEL_URLS_ENV, "").split(",") if part.strip())
+    )
+    for address in addresses:
+        pinned_wheel(address)
+    return addresses

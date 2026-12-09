@@ -11,6 +11,7 @@
       "fake-cpu"
     ],
     "type_label": "Fake machine",
+    "location_label": "Location",
     "pricing": [
       "on_demand",
       "spot"

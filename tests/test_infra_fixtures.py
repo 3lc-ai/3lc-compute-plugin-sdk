@@ -18,7 +18,7 @@ from tlc_plugin_sdk.infrastructure import CapabilitiesResponse, capabilities_pro
 _EXAMPLES = contract_fixtures.build_examples()
 
 #: A fixture whose stem is not its type's name: the same type in another role.
-_VARIANTS = {"CreateNodeRequest.workspace": "CreateNodeRequest", "CreateNodeResponse.workspace": "CreateNodeResponse"}
+_VARIANTS: dict[str, str] = {}
 
 
 def _wire_types() -> dict[str, Any]:
@@ -86,7 +86,6 @@ _MAY_BE_ABSENT: dict[str, set[str]] = {
     "ErrorAnswer": set(),
     "Offer": set(),
     "CostNote": {"reused"},
-    "WorkspaceInstance": {"extra"},
     "CreateStorageRequest": {"size_gb"},
 }
 
@@ -113,7 +112,7 @@ def test_the_declared_capabilities_are_valid_and_say_what_their_provider_is(stem
         assert [f.key for f in caps.account.fields] == ["account_id"] if caps.account else False
         assert caps.host is not None and set(caps.host.matches) == {"setup_identity"}
         assert (caps.deployments is not None) == ("deployment.create" in caps.operations)
-        assert ("workspace.create" in caps.operations) != ("deployment.create" in caps.operations)
+        assert "workspace.create" not in caps.operations
     if caps.provider == "azure":
         assert (
             [f.key for f in caps.account.fields] == ["tenant_id", "subscription_id", "resource_group"]

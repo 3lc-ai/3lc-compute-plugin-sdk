@@ -8,6 +8,7 @@
     "required": true,
     "secret": false,
     "help": "The twelve digits of the fake account.",
+    "href": "",
     "example": "000000000000",
     "pattern": "^\\d{12}$",
     "max_length": 12,

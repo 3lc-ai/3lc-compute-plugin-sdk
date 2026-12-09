@@ -29,9 +29,11 @@ import dataclasses
 import json
 import re
 import shlex
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Literal
 
 from tlc_plugin_sdk.infrastructure.boot import (
+    AGENT_WHEEL_URLS_ENV,
     CORE_SPEC_ENV,
     INDEX_STRATEGY,
     NODE_INDEX_PREFIX,
@@ -42,6 +44,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
     WHEEL_DIGEST_MARK,
     BootProgress,
     InvalidBootInput,
+    apply_boot_progress,
     apt_block,
     core_spec,
     env_key,
@@ -52,15 +55,17 @@ from tlc_plugin_sdk.infrastructure.boot import (
     preamble,
     read_boot_lines,
     requirement_spec,
+    script_size,
     snippet,
     uv_install_block,
+    wheel_directives,
     wheels_block,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-    from tlc_plugin_sdk.infrastructure.types import DeploymentRequest, StorageLocationSchema
+    from tlc_plugin_sdk.infrastructure.types import DeploymentRequest, NodeStateResponse, StorageLocationSchema
 
 __all__ = [
     "ALLOWED_URLS_ENV",
@@ -68,7 +73,6 @@ __all__ = [
     "BOOT_STATUS_FILE",
     "COMPUTE_SERVICE_ENV_FILE",
     "COMPUTE_SERVICE_PORT",
-    "CORE_PRERELEASES",
     "CORE_SPEC_ENV",
     "DEMO_PROJECT_ROOT",
     "DEPLOYMENT_STAGES",
@@ -85,13 +89,13 @@ __all__ = [
     "TLC_DIST_SPEC",
     "TLS_HOSTNAMES_FROM_IP",
     "UV_DIR",
-    "UV_INSTALL",
     "UV_VERSION",
     "VERIFY_WHEEL_FUNCTION",
     "WHEEL_DIGEST_MARK",
     "WORKSPACE_DEFAULT_ROOT",
     "BootProgress",
     "InvalidBootInput",
+    "apply_deployment_boot",
     "caddy_block",
     "core_spec",
     "index_install_flags",
@@ -134,20 +138,15 @@ DEPLOYMENT_STAGES = (
 )
 
 
-def read_deployment_console(text: str) -> BootProgress:
+def read_deployment_console(text: str, *, secrets: Iterable[str] = ()) -> BootProgress:
     """The deployment script's progress from the machine's console: its :data:`DEPLOYMENT_STAGES`, a failure with
-    its exit code and log, and the journal tails of failing services (``BootProgress.journals``)."""
-    return read_boot_lines(text, DEPLOYMENT_STAGES)
+    its exit code and log, and the journal tails of failing services (``BootProgress.journals``), which are
+    read once the script is starting the services: a failure before that is told with the script's log."""
+    return read_boot_lines(text, DEPLOYMENT_STAGES, secrets=secrets, journals_from="starting the services")
 
 
 #: Where the deployment's uv lives; the Compute Service provisions plugin environments with it.
 UV_DIR = "/opt/3lc-uv"
-#: The uv installer as one command line, for a boot script of a provider's own.
-UV_INSTALL = f"curl -LsSf https://astral.sh/uv/{UV_VERSION}/install.sh | sh"
-#: A requirement admitting every ``3lc`` pre-release, for a boot script of a provider's own. The SDK's scripts
-#: install the host's :data:`CORE_SPEC_ENV` instead, which the host sends with every staging index.
-CORE_PRERELEASES = "3lc>=0.0.0.dev0"
-
 #: The create request's ``env`` entry that asks a deployment to install plugins from the staging index (see
 #: :func:`_staging_index`). A directive for the boot script: it never reaches the machine's environment.
 STAGING_CATALOG_ENV = "TLC_NODE_STAGING_CATALOG"
@@ -430,12 +429,14 @@ def render_deployment_script(
     public_address_command: str = "",
     download_command: str = "",
     wheel_urls: Sequence[str] = (),
+    wheel_fallback: bool = False,
     before_install: str = "",
     after_services: str = "",
     tls: Literal["machine", "load_balancer", "none"] = "machine",
     backend_tls: bool = False,
     wait_for_dns: bool = True,
     wait_for_health: bool = False,
+    max_bytes: int | None = None,
 ) -> str:
     """The first-boot script of a deployment's machine: install ``3lc`` and ``3lc-compute``, run both as services.
 
@@ -472,9 +473,16 @@ def render_deployment_script(
             derive from the address, and for ``wait_for_dns``.
         download_command: Shell that downloads the storage URL ``$1`` into the directory ``$2`` with the
             machine's identity. Needed with ``wheel_urls``.
-        wheel_urls: Storage URLs of wheels installed in place of the ``3lc-compute`` requirement, each
-            ``<url>#sha256=<hex>`` (:func:`pinned_wheel`). When a download fails the requirement is
-            installed from the index instead; a downloaded file with another digest fails the boot.
+        wheel_urls: Addresses of wheels installed in place of the ``3lc-compute`` requirement, each
+            ``<url>#sha256=<hex>`` (:func:`pinned_wheel`), as ``download_command`` fetches them. Without
+            any, the wheels the host names in the request's :data:`AGENT_WHEEL_URLS_ENV` are downloaded as
+            written. A provider whose download command takes another address than the host writes (an
+            ``https://`` endpoint for an ``abfss://`` URL, say) passes the host's wheels here in that form.
+            A downloaded file with another digest fails the boot.
+        wheel_fallback: Explicitly allow configured wheel download failure to use the index. When the host
+            names wheels the boot always fails closed, regardless of this option and of who passes their
+            addresses. Digest mismatch never falls back.
+        max_bytes: The provider's script channel limit in UTF-8 bytes.
         before_install: Shell lines run before the first package install (a mirror choice, say).
         after_services: Shell lines run once the services are started (enabling a cloud's agent, say).
         tls: ``machine``: Caddy obtains the certificates on the machine and serves 443. ``load_balancer``:
@@ -497,7 +505,15 @@ def render_deployment_script(
             cannot go into the script, a parameter a chosen variant needs is missing, or central storage comes without a
             Config Service bootstrap.
     """
+    # Wheels the host names are the build that must run: a download that fails ends the boot. The provider's
+    # own addresses for them are the ones its download command fetches.
+    host_wheels = wheel_directives(request.env)
+    if host_wheels:
+        wheel_fallback = False
+    if not wheel_urls:
+        wheel_urls = host_wheels
     env = {**request.env, **(identity_env or {})}
+    env.pop(AGENT_WHEEL_URLS_ENV, None)
     mode = request.mode or "full"
     project_root_url = request.storage.root
     project_scan_urls = list(request.storage.scan)
@@ -603,7 +619,9 @@ def render_deployment_script(
     if wheel_urls:
         others = " ".join(shlex.quote(spec) for spec in (core, *extra_specs) if spec)
         install = (
-            wheels_block(wheel_urls, download_command, label="service wheels", fallback=[compute])
+            wheels_block(
+                wheel_urls, download_command, label="service wheels", fallback=[compute] if wheel_fallback else None
+            )
             + 'stage="installing the services"\n'
             + f'{authenticate}uv pip install --python /opt/3lc/bin/python{install_flags} {others} "${{INSTALL[@]}}"\n'
         )
@@ -636,28 +654,29 @@ echo "services=started" >> {BOOT_STATUS_FILE}
 {_supervision_block()}{snippet(after_services)}{caddy}{_health_block(wait_for_health)}echo "3lc workspace ready"
 report "boot finished"
 """
-    for seen in _recorders:
+    script_size(script, max_bytes)
+    for seen in _recorders.get():
         seen.append(script)
     return script
 
 
 #: The lists that are told every script :func:`render_deployment_script` returns (:func:`rendered_scripts`).
-_recorders: list[list[str]] = []
+_recorders: ContextVar[tuple[list[str], ...]] = ContextVar("deployment_scripts", default=())
 
 
 @contextlib.contextmanager
 def rendered_scripts() -> Iterator[list[str]]:
-    """Collect every script :func:`render_deployment_script` returns while the block runs, in any thread.
+    """Collect every script :func:`render_deployment_script` returns in this context and threads inheriting it.
 
     For checks of a provider that never hands its script out, such as the conformance suite: what its
     ``create_deployment`` rendered can be read without a route of its own.
     """
     scripts: list[str] = []
-    _recorders.append(scripts)
+    token = _recorders.set((*_recorders.get(), scripts))
     try:
         yield scripts
     finally:
-        _recorders.remove(scripts)
+        _recorders.reset(token)
 
 
 def _health_block(enabled: bool) -> str:
@@ -838,3 +857,8 @@ systemctl reload caddy || systemctl restart caddy
 echo "tls=ok" >> {BOOT_STATUS_FILE}
 fi
 """
+
+
+def apply_deployment_boot(state: NodeStateResponse, text: str, *, secrets: Iterable[str] = ()) -> NodeStateResponse:
+    """Fill deployment boot diagnostics without replacing its lifecycle state."""
+    return apply_boot_progress(state, read_deployment_console(text, secrets=secrets))

@@ -28,7 +28,6 @@ from typing import Any, ClassVar, Literal, Self, cast
 from tlc_plugin_sdk.connections import ConnectionKind, ConnectionPermissions, StorageAccessMode, StorageRule
 from tlc_plugin_sdk.infrastructure._wire import (
     Wire,
-    _any_dict,
     _bool,
     _dict_list,
     _int,
@@ -44,12 +43,6 @@ from tlc_plugin_sdk.infrastructure._wire import (
     refuse_unknown,
 )
 from tlc_plugin_sdk.infrastructure.errors import error_body
-from tlc_plugin_sdk.infrastructure.transitional import (
-    WorkspaceInstance,
-    WorkspaceListing,
-    WorkspacePlacement,
-    WorkspaceRequest,
-)
 
 __all__ = [
     "CONNECTION_OPERATIONS",
@@ -150,10 +143,6 @@ __all__ = [
     "TokenIdentity",
     "TransferRequest",
     "VerifyRequest",
-    "WorkspaceInstance",
-    "WorkspaceListing",
-    "WorkspacePlacement",
-    "WorkspaceRequest",
     "is_node_state",
 ]
 
@@ -340,6 +329,7 @@ class FormField(Wire):
         secret: Masked input, never echoed, stored only in a sealed value. True exactly when
             ``kind == "secret"``.
         help: Where the value is found, in a sentence.
+        href: A help link for the field.
         example: An example value, shown as the placeholder.
         pattern: A regular expression the whole value must match; ``""`` accepts anything.
         max_length: The longest value accepted, 1 to 2048.
@@ -353,6 +343,7 @@ class FormField(Wire):
     required: bool = True
     secret: bool = False
     help: str = ""
+    href: str = ""
     example: str = ""
     pattern: str = ""
     max_length: int = 256
@@ -376,6 +367,7 @@ class FormField(Wire):
             required=described.required,
             secret=described.secret,
             help=described.help,
+            href=described.href,
             example=described.placeholder,
         )
 
@@ -423,6 +415,7 @@ class AccessMethod(Wire):
         preferred: The method a new Connection gets; at most one method says so.
         fields: The method's ``access`` fields a person enters.
         grants: Whether ``describe_grant`` applies to this method.
+        asks_locations: Whether this method asks the person to choose storage locations.
         identity_token: ``KEYLESS`` only: the host sends a token it obtained for the Connection
             and this audience in ``x-3lc-connection-token`` on every call; ``None`` for none.
         paste_back: Access fields a person reads off the finished grant and enters after it ran;
@@ -438,6 +431,7 @@ class AccessMethod(Wire):
     preferred: bool = False
     fields: list[FormField] = field(default_factory=list)
     grants: bool = False
+    asks_locations: bool = False
     identity_token: IdentityTokenSpec | None = None
     paste_back: list[FormField] = field(default_factory=list)
 
@@ -448,6 +442,7 @@ class HostIdentity(Wire):
 
     Attributes:
         display: What a person recognises.
+        principal: The host principal used when preparing a grant, when applicable.
         matches: The access fields a Connection must carry, with these values, to act for this
             host. ``{}`` scopes nothing.
         deployment_of: On a deployment, the access fields of the Connection it was launched
@@ -455,6 +450,7 @@ class HostIdentity(Wire):
     """
 
     display: str = ""
+    principal: str = ""
     matches: dict[str, str] = field(default_factory=dict)
     deployment_of: dict[str, str] = field(default_factory=dict)
 
@@ -551,6 +547,7 @@ class NodeCapabilities(Wire):
         kinds: ``gpu``, ``cpu`` or both.
         types: The configured node types, offered by the create-node dialog.
         type_label: What a node type is called (``"Machine"``).
+        location_label: What a location is called in node forms.
         pricing: How a node may be paid for.
         storage_access: How a node of this provider can reach storage.
         type_connections: ``{node_type: connection_id}`` for a provider whose node types each
@@ -562,6 +559,7 @@ class NodeCapabilities(Wire):
     kinds: list[NodeKind] = field(default_factory=lambda: ["gpu"])
     types: list[str] = field(default_factory=list)
     type_label: str = ""
+    location_label: str = "Location"
     pricing: list[Pricing] = field(default_factory=lambda: ["on_demand"])
     storage_access: list[Literal["identity", "ambient"]] = field(default_factory=list)
     type_connections: dict[str, str] = field(default_factory=dict)
@@ -1053,8 +1051,6 @@ class CreateNodeRequest:
             requirement (``3lc-compute==1.3.0``), or ``""``.
         storage_roots: What the node's identity should at least reach. A hint, never a boundary.
         storage_id: Provider storage to attach (a network volume), or ``""``.
-        flavor: Transitional. ``"workspace"`` asks for a deployment; ``""`` for a node.
-        workspace: Transitional. The deployment asked for, when ``flavor == "workspace"``.
     """
 
     node_id: str
@@ -1072,10 +1068,6 @@ class CreateNodeRequest:
     compute_spec: str = ""
     storage_roots: list[StorageRoot] = field(default_factory=list)
     storage_id: str = ""
-    # ── transitional ──
-    flavor: str = ""
-    workspace: WorkspaceRequest = field(default_factory=WorkspaceRequest)
-    # ── end transitional ──
 
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeRequest:
@@ -1101,10 +1093,6 @@ class CreateNodeRequest:
             compute_spec=_stripped(d.get("compute_spec")),
             storage_roots=_roots(d.get("storage_roots")),
             storage_id=_str(d.get("storage_id")),
-            # ── transitional ──
-            flavor="workspace" if _stripped(d.get("flavor")) == "workspace" else "",
-            workspace=WorkspaceRequest.from_dict(d.get("workspace")),
-            # ── end transitional ──
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1126,11 +1114,6 @@ class CreateNodeRequest:
             "storage_roots": [root.to_dict() for root in self.storage_roots],
             "storage_id": self.storage_id,
         }
-        # ── transitional ──
-        if self.flavor == "workspace":
-            d["flavor"] = self.flavor
-            d["workspace"] = self.workspace.to_dict()
-        # ── end transitional ──
         return d
 
 
@@ -1149,9 +1132,6 @@ class CreateNodeResponse:
         location: Where the node lives, in the provider's words.
         identity: The node identity attached, for display.
         storage_access: How the node reaches the request's storage roots.
-        services: Transitional. A deployment's ``object_service_url`` and ``compute_service_url``.
-        placement: Transitional. Where a deployment actually went.
-        ingress: Transitional. A deployment's ingress record.
     """
 
     provider_id: str
@@ -1163,11 +1143,6 @@ class CreateNodeResponse:
     location: str = ""
     identity: str = ""
     storage_access: NodeStorageAccess = "none"
-    # ── transitional ──
-    services: dict[str, str] = field(default_factory=dict)
-    placement: dict[str, str] = field(default_factory=dict)
-    ingress: dict[str, Any] = field(default_factory=dict)
-    # ── end transitional ──
 
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeResponse:
@@ -1183,11 +1158,6 @@ class CreateNodeResponse:
             location=_str(d.get("location")),
             identity=_str(d.get("identity")),
             storage_access=_storage_access(d.get("storage_access")),
-            # ── transitional ──
-            services={k: v for k, v in _mapping(d.get("services")).items() if isinstance(v, str)},
-            placement=_str_dict(d.get("placement")),
-            ingress=_any_dict(d.get("ingress")),
-            # ── end transitional ──
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1207,14 +1177,6 @@ class CreateNodeResponse:
             d["location"] = self.location
         if self.identity:
             d["identity"] = self.identity
-        # ── transitional ──
-        if self.services:
-            d["services"] = dict(self.services)
-        if self.placement:
-            d["placement"] = dict(self.placement)
-        if self.ingress:
-            d["ingress"] = dict(self.ingress)
-        # ── end transitional ──
         return d
 
 

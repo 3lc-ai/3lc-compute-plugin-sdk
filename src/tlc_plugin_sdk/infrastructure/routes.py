@@ -58,7 +58,6 @@ from tlc_plugin_sdk.infrastructure.plugin import (
     settle_permissions,
     settle_readiness,
 )
-from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet
 from tlc_plugin_sdk.infrastructure.types import (
     STORAGE_KINDS,
     BundleRequest,
@@ -97,7 +96,6 @@ __all__ = [
     "scrub",
     "settings_handlers",
     "storage_handlers",
-    "workspace_handlers",
 ]
 
 T = TypeVar("T")
@@ -531,18 +529,13 @@ def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
     @http_post("/infra/nodes", status_code=201, sync_to_thread=True, exception_handlers=_ERRORS)
     def _create_node(data: dict[str, Any]) -> dict[str, Any]:
+        if "workspace" in data or data.get("flavor"):
+            raise ProviderHTTPError(400, "Use the deployment routes to create deployments", "invalid_request")
         req = answer(plugin, lambda: CreateNodeRequest.from_dict(data))
         if not req.node_id or not req.token:
             raise ProviderHTTPError(400, "The create call needs both a node_id and a token", "invalid_request")
-        # ── transitional ──
-        if req.flavor == "workspace" and not isinstance(plugin, WorkspaceFacet):
-            raise ProviderHTTPError(400, "This provider starts no deployment from a node request", "invalid_request")
-        # ── end transitional ──
-        # The node token and a deployment's bootstrap token are the request's own secrets: a
-        # provider's error that quotes its request must not put either in the host's ledger.
-        return answer(
-            plugin, lambda: provider.create_node(req).to_dict(), secrets=[req.token, req.workspace.bootstrap_token]
-        )
+        # The provider only receives a node request; deployment tokens use the deployment route.
+        return answer(plugin, lambda: provider.create_node(req).to_dict(), secrets=[req.token])
 
     return [_create_node]
 
@@ -1029,50 +1022,6 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     ]
 
 
-# ── transitional: the workspace routes ─────────────────────────────────────────
-
-
-def workspace_handlers(plugin: InfrastructurePlugin) -> list[Any]:
-    """The four workspace routes of the transitional deployment surface.
-
-    Args:
-        plugin: A plugin whose class implements
-            :class:`~tlc_plugin_sdk.infrastructure.transitional.WorkspaceFacet`.
-
-    Returns:
-        The handlers.
-
-    Raises:
-        TypeError: When the plugin has no workspace facet.
-    """
-    if not isinstance(plugin, WorkspaceFacet):
-        msg = "workspace_handlers needs a WorkspaceFacet plugin"
-        raise TypeError(msg)
-    facet: WorkspaceFacet = plugin
-
-    @http_get("/infra/workspaces", sync_to_thread=True, exception_handlers=_ERRORS)
-    def _list_workspaces(owner: str = "") -> dict[str, Any]:
-        return answer(plugin, lambda: facet.list_workspaces(owner=owner).to_dict())
-
-    @http_get("/infra/workspace-placement", sync_to_thread=True, exception_handlers=_ERRORS)
-    def _workspace_placement(region: str = "", vpc_id: str = "") -> dict[str, Any]:
-        return answer(plugin, lambda: facet.workspace_placement(region=region, vpc_id=vpc_id).to_dict())
-
-    @http_get("/infra/workspace-diagnostics/{provider_id:str}", sync_to_thread=True, exception_handlers=_ERRORS)
-    def _workspace_diagnostics(provider_id: str) -> dict[str, Any]:
-        return answer(plugin, lambda: facet.workspace_diagnostics(provider_id).to_dict())
-
-    @http_post(
-        "/infra/workspace-retain/{provider_id:str}", sync_to_thread=True, status_code=200, exception_handlers=_ERRORS
-    )
-    def _workspace_retain(provider_id: str) -> dict[str, Any]:
-        return answer(plugin, lambda: facet.workspace_retain_failed(provider_id).to_dict())
-
-    return [_list_workspaces, _workspace_placement, _workspace_diagnostics, _workspace_retain]
-
-
-# ── end transitional ───────────────────────────────────────────────────────────
-
 # ── Settings ───────────────────────────────────────────────────────────────────
 
 
@@ -1162,10 +1111,6 @@ def build_infra_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         build = OPERATION_HANDLERS.get(operation)
         if build is not None:
             handlers += build(plugin)
-    # ── transitional ──
-    if isinstance(plugin, WorkspaceFacet):
-        handlers += workspace_handlers(plugin)
-    # ── end transitional ──
     if plugin.settings is not None:
         handlers += settings_handlers(plugin)
     return handlers

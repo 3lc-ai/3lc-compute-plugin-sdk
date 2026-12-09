@@ -1,5 +1,7 @@
 # Infrastructure provider contract
 
+For node and deployment boot integration, see [Shared provider boot policy](provider-boot.md).
+
 This is the specification of contract generation 2 of the infrastructure plugin surface: the
 Python packages `tlc_plugin_sdk.infrastructure` and `tlc_plugin_sdk.connections`, and the HTTP
 routes the SDK mounts from them. A provider plugin implements it; a host (a 3LC Compute Service)
@@ -87,8 +89,8 @@ Every request and answer is JSON. The SDK's wire types are plain dataclasses wit
 - A body the framework cannot parse as JSON answers 400 `invalid_request`.
 - A value a person must see comes with its display text from the provider. Nothing above the
   plugin parses a provider identifier.
-- There is no untyped `extra` and no free-form display map, with two exceptions: the labelled rows
-  of `ConnectionVerification.facts`, and the transitional `WorkspaceInstance` (section 13). A value
+- There is no untyped `extra` and no free-form display map, with one exception: the labelled rows
+  of `ConnectionVerification.facts`. A value
   only the plugin's own page needs is served by the plugin's own routes, which the host proxies
   and never calls.
 - Secret-bearing fields (`CreateNodeRequest.token`, `DeploymentBootstrap.token`,
@@ -1134,32 +1136,13 @@ The time a host allows each call, which a provider's method finishes within:
 Deadlines a launcher keeps across calls: all of prepare 25 minutes, readiness after create 15
 minutes, the whole launch 40 minutes.
 
-## 13. The transitional deployment surface
+## 13. Installed Connection configuration
 
-**Transitional.** Besides the typed deployment group, the SDK carries a second path by which a host
-launches a deployment: as a node. It lives in `tlc_plugin_sdk.infrastructure.transitional` and in
-blocks marked `transitional` in the modules that must hold it. A new provider implements
-`DeploymentProvider` and does not need it.
-
-- A provider that also subclasses `WorkspaceFacet` creates a deployment from `POST /infra/nodes`
-  when `CreateNodeRequest.flavor` is `"workspace"`, reading `CreateNodeRequest.workspace`
-  (`WorkspaceRequest`), and answers with `CreateNodeResponse.services`, `.placement` and
-  `.ingress`. A provider without the facet answers such a request 400.
-- `WorkspaceFacet` mounts four routes: `GET /infra/workspaces?owner=` (`list_workspaces`, abstract;
-  answers `WorkspaceListing` of `WorkspaceInstance`, which keeps an emit-only `extra`),
-  `GET /infra/workspace-placement?region=&vpc_id=` (`workspace_placement`, answering
-  `WorkspacePlacement`), `GET /infra/workspace-diagnostics/{provider_id}` and
-  `POST /infra/workspace-retain/{provider_id}`.
-- `capabilities.operations` lists, after the typed operations, `workspace.create` for a class that
-  is both a `NodeProvider` and a `WorkspaceFacet`, and `workspace.name_check` and
-  `workspace.sweep` when the class names them in `WorkspaceFacet.private_operations` (for routes the
-  plugin mounts itself). `TRANSITIONAL_OPERATIONS` holds the three ids.
-- `ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
-  shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
-  two together are over the binding's size limit it sends the configuration alone: the listing route
-  then has no named storage to add, and a refused listing says the storage rules are too large, not
-  that the Connection is unverified.
-- The conformance kit's `workspaces` group checks this surface.
+`ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
+shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
+two together exceed the binding's size limit it sends the configuration alone: the listing route
+then has no named storage to add, and a refused listing says the storage rules are too large,
+rather than treating the Connection as unverified.
 
 ## 14. Testing a provider
 
@@ -1170,7 +1153,7 @@ create nothing; `create_nodes`, `create_deployments`, `dns_zone` and `live_stora
 lifecycles. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
 for it to end itself, which takes a real account; `assert_node_script(script, ends_itself=True)`
 checks in a provider's own tests that a boot script can, a cloud machine's or a container's. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
-`storage`, `catalog`, `deployments`, `dns`, `workspaces` and `routes`; `skip` leaves any out. It is
+`storage`, `catalog`, `deployments`, `dns` and `routes`; `skip` leaves any out. It is
 also a command: `python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir> [options]`.
 
 `connection_headers(binding, ...)` builds the Connection headers of a request and
@@ -1179,3 +1162,10 @@ an identity token. `FakeProvider` is the SDK's in-memory reference implementatio
 operation (`FakeProvider.require_identity_token()` makes its `KEYLESS` method need a token). The
 golden fixtures under `tests/fixtures/contract/` in this repository are the wire form of every type,
 each `{type, route, example}`, emitted by `FakeProvider`.
+
+### Provider view declarations
+
+`FormField.href` carries a help link, including one converted from a settings field.
+`HostIdentity.principal` identifies the host for grant setup; `matches` only scopes Connections.
+Each `AccessMethod.asks_locations` explicitly chooses whether its form asks for storage locations.
+`NodeCapabilities.type_label` and `location_label` supply the words used by node forms.

@@ -1,5 +1,7 @@
 # 3LC Compute Service — Plugin Development Guide
 
+For node and deployment boot integration, see [Shared provider boot policy](provider-boot.md).
+
 ## Overview
 
 The 3LC Compute Service uses a plugin architecture where each feature (training, import, export, insights, etc.) is a self-contained plugin. Plugins provide:
@@ -959,17 +961,6 @@ same values succeeds; with other values it raises `Conflict` and nothing in the 
 applied, so two launches racing for a name cannot both win. A delete removes a record only when
 it matches exactly as listed, and a missing one is success. Only `A`, `AAAA`, `CNAME` and `TXT`
 are ever written.
-
-### The transitional deployment surface
-
-A host that does not yet drive the deployment group creates a deployment as a node:
-`POST /infra/nodes` with `flavor == "workspace"` and a `workspace` object, answered with
-`services`. A provider serving that path adds `WorkspaceFacet`
-(`tlc_plugin_sdk.infrastructure.transitional`): `list_workspaces`, and optionally
-`workspace_placement`, `workspace_diagnostics` and `workspace_retain_failed`. The SDK then lists
-the operation `workspace.create`; a provider that mounts its own name-check and sweep routes
-names them in `private_operations = ("workspace.name_check", "workspace.sweep")`. New providers
-implement `DeploymentProvider`.
 
 ### Identity: the credential seam
 

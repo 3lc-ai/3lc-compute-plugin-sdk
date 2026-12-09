@@ -3,6 +3,7 @@
   "route": "CapabilitiesResponse.host",
   "example": {
     "display": "Fake host",
+    "principal": "",
     "matches": {
       "setup_identity": "fake-host-principal"
     },

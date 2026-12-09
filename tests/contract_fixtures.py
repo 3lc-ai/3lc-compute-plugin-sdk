@@ -4,12 +4,8 @@
 
 Every answer is what :class:`~tlc_plugin_sdk.infrastructure.testing.FakeProvider` answers through
 its routes; every request is the body the SDK's own type writes. Each file is
-``{"type", "route", "example"}``. The five ``capabilities.<provider>.json`` files are what an
-AWS-like provider declares with the typed deployment group (``aws-deployments``) and with a
-deployment created as a workspace node (``aws``), and what an Azure-like, a RunPod-like and a
-machines-like provider declare: the shapes a Hub form is built from. The ``workspace.*``
-operations in ``capabilities.aws.json`` are the transitional surface
-(:mod:`tlc_plugin_sdk.infrastructure.transitional`), removed before 0.8.0 is released.
+``{"type", "route", "example"}``. The ``capabilities.<provider>.json`` files show provider
+declarations using the typed contract.
 
 ``python tests/contract_fixtures.py --write`` rewrites ``tests/fixtures/contract/`` after a
 deliberate change to the wire; ``tests/test_infra_fixtures.py`` fails when a type and its fixture
@@ -90,10 +86,6 @@ from tlc_plugin_sdk.infrastructure import (
     TokenIdentity,
     TransferRequest,
     VerifyRequest,
-    WorkspaceFacet,
-    WorkspaceListing,
-    WorkspacePlacement,
-    WorkspaceRequest,
 )
 from tlc_plugin_sdk.infrastructure.testing import FakeProvider, connection_headers
 
@@ -330,27 +322,6 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
             BundleRequest(url="fake://fake-data/train").to_dict(),
         )
 
-        # ── transitional ──
-        workspace = CreateNodeRequest(
-            node_id="ws-1",
-            node_type="fake-cpu",
-            token="node-token",
-            owner="ada@example.com",
-            flavor="workspace",
-            workspace=WorkspaceRequest(name="ada", workspace_id="rec-1", region="fake-1"),
-        )
-        r.keep("WorkspaceRequest", "CreateNodeRequest.workspace", workspace.workspace.to_dict())
-        r.keep("CreateNodeRequest.workspace", "POST /infra/nodes (request, flavor workspace)", workspace.to_dict())
-        r.call("POST", "/infra/nodes", "CreateNodeResponse.workspace", body=workspace.to_dict())
-        r.call("GET", "/infra/workspaces", "WorkspaceListing")
-        r.keep(
-            "WorkspacePlacement",
-            "GET /infra/workspace-placement (200)",
-            WorkspacePlacement(
-                regions=[{"id": "fake-1", "name": "Fake region 1"}], defaults={"region": "fake-1"}
-            ).to_dict(),
-        )
-        # ── end transitional ──
     caps = CapabilitiesResponse.from_dict(r.examples["CapabilitiesResponse"]["example"])
     nested: dict[str, tuple[str, Any]] = {
         "AccountSchema": ("CapabilitiesResponse.account", caps.account),
@@ -383,7 +354,6 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         ("DnsRecords", "records", "DnsRecord"),
         ("StorageListing", "storage", "StorageItem"),
         ("StorageListing", "regions", "Region"),
-        ("WorkspaceListing", "workspaces", "WorkspaceInstance"),
     ):
         r.keep(name, f"{parent}.{key}[]", r.examples[parent]["example"][key][0])
     listed = r.examples["StorageItem"]["example"]
@@ -439,9 +409,6 @@ class _Declared(InfrastructurePlugin):
         raise NotImplementedError
 
     def list_storage(self, *, fallback_url: str = "") -> StorageListing:
-        raise NotImplementedError
-
-    def list_workspaces(self, *, owner: str = "") -> WorkspaceListing:
         raise NotImplementedError
 
     def create_deployment(self, request: Any) -> DeploymentResponse:
@@ -596,14 +563,6 @@ class _StorageDeclared(_Declared, StorageFacet):
         return self.flags
 
 
-class _AwsNow(_StorageDeclared, NodeProvider, CatalogFacet, WorkspaceFacet):
-    """AWS while a deployment is still a workspace node: the transitional operations are listed."""
-
-    private_operations = ("workspace.name_check", "workspace.sweep")
-    flags = _AWS_STORAGE
-    caps = _aws(None)
-
-
 class _AwsDeployments(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet, DnsFacet):
     """AWS with the typed deployment group and the launcher's DNS zone."""
 
@@ -703,7 +662,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
 
 
 _connect(
-    _AwsNow,
+    _AwsDeployments,
     "node_diagnostics",
     "describe_grant",
     "prepare_grant_update",
@@ -810,7 +769,7 @@ class _Machines(_Declared, NodeProvider):
 
 
 _DECLARED: tuple[tuple[str, type[_Declared]], ...] = (
-    ("aws", _AwsNow),
+    ("aws", _AwsDeployments),
     ("aws-deployments", _AwsDeployments),
     ("azure", _Azure),
     ("runpod", _RunPod),
