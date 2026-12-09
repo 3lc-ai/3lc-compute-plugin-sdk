@@ -46,9 +46,11 @@ from tlc_plugin_sdk.infrastructure.boot import (
     InvalidBootInput,
     apply_boot_progress,
     apt_block,
+    checked_schemes,
     core_spec,
     env_key,
     env_value,
+    host_wheels,
     index_install_flags,
     pin_wheel,
     pinned_wheel,
@@ -430,6 +432,7 @@ def render_deployment_script(
     download_command: str = "",
     wheel_urls: Sequence[str] = (),
     wheel_fallback: bool = False,
+    wheel_schemes: Sequence[str] | None = None,
     before_install: str = "",
     after_services: str = "",
     tls: Literal["machine", "load_balancer", "none"] = "machine",
@@ -478,10 +481,17 @@ def render_deployment_script(
             any, the wheels the host names in the request's :data:`AGENT_WHEEL_URLS_ENV` are downloaded as
             written. A provider whose download command takes another address than the host writes (an
             ``https://`` endpoint for an ``abfss://`` URL, say) passes the host's wheels here in that form.
+            A provider that passes addresses owns the choice between the host's wheels and its configured
+            ones, and ``wheel_schemes`` is then not consulted.
             A downloaded file with another digest fails the boot.
         wheel_fallback: Explicitly allow configured wheel download failure to use the index. When the host
             names wheels the boot always fails closed, regardless of this option and of who passes their
             addresses. Digest mismatch never falls back.
+        wheel_schemes: The URL schemes ``download_command`` fetches (``["s3"]``). When a wheel the host
+            selects (:data:`AGENT_WHEEL_URLS_ENV`) is on any other scheme, the host's wheels are all left
+            out, the script says so, and the machine installs as if the host had sent none. ``None`` takes
+            every host wheel. Not consulted when ``wheel_urls`` are passed: the provider then owns the
+            host's addresses.
         max_bytes: The provider's script channel limit in UTF-8 bytes.
         before_install: Shell lines run before the first package install (a mirror choice, say).
         after_services: Shell lines run once the services are started (enabling a cloud's agent, say).
@@ -505,13 +515,18 @@ def render_deployment_script(
             cannot go into the script, a parameter a chosen variant needs is missing, or central storage comes without a
             Config Service bootstrap.
     """
+    checked_schemes(wheel_schemes)
     # Wheels the host names are the build that must run: a download that fails ends the boot. The provider's
-    # own addresses for them are the ones its download command fetches.
-    host_wheels = wheel_directives(request.env)
-    if host_wheels:
-        wheel_fallback = False
-    if not wheel_urls:
-        wheel_urls = host_wheels
+    # own addresses for them are the ones its download command fetches. Without any, the host's are downloaded
+    # as written, unless the download command cannot fetch them: then the machine installs as if it had named none.
+    left_out = ""
+    if wheel_urls:
+        if wheel_directives(request.env):
+            wheel_fallback = False
+    else:
+        selected, left_out = host_wheels(request.env, schemes=wheel_schemes)
+        if selected:
+            wheel_urls, wheel_fallback = selected, False
     env = {**request.env, **(identity_env or {})}
     env.pop(AGENT_WHEEL_URLS_ENV, None)
     mode = request.mode or "full"
@@ -625,6 +640,7 @@ def render_deployment_script(
             + 'stage="installing the services"\n'
             + f'{authenticate}uv pip install --python /opt/3lc/bin/python{install_flags} {others} "${{INSTALL[@]}}"\n'
         )
+    install = left_out + install
     caddy = caddy_block(
         tls_hostnames,
         behind_load_balancer=tls == "load_balancer",
