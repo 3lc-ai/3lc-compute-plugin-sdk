@@ -18,7 +18,7 @@ script and ``window.TlcCatalog`` is available::
       columns: [
         { key: 'name', label: 'GPU', type: 'text', sub: function(r) { return r.id; } },
         { key: 'memory_gb', label: 'VRAM', type: 'num', unit: 'GB' },
-        { key: 'price_hour', label: 'Price', type: 'price' },
+        { key: 'price_hour', label: 'Price', type: 'price', currency: function(r) { return r.currency; } },
         { key: 'stock', label: 'Stock', type: 'status', status: function(r) { return { level: 'ok', text: 'in stock' }; } },
       ],
       sort: { key: 'memory_gb', dir: 'desc' },
@@ -28,19 +28,27 @@ script and ``window.TlcCatalog`` is available::
       action: { label: 'Spin up', onClick: function(r) { ... }, disabled: function(r) { return r.available === false; } },
       details: function(r) { return [['Secure cloud', '$1.20/h'], ['Community cloud', '$0.80/h']]; },
       unavailable: function(r) { return r.available === false; },
+      filter: function(r) { return r.memory_gb >= least; },   // rows to list; table.refresh() after `least` changes
     });
     table.update(rows);        // re-render with fresh rows; keeps sort, search, expanded rows
     table.setSelected(id);
 
 Column types: ``text`` (left, optional ``sub`` line), ``num`` (right, tabular, optional ``unit``),
-``price`` (right, ``$0.00/h``; a missing price sorts last and prints "—"), ``status`` (a dot and
+``price`` (right, per hour in the row's own currency: ``currency`` is an ISO 4217 code or
+``currency(row)``, US dollars when left out, so ``$0.53/h``, ``€0.19/h``, ``NOK 12.50/h``; a missing
+price, or one that rounds to zero, sorts last and prints "—"; nothing is converted, and rows in different
+currencies sort apart), ``status`` (a dot and
 words from ``column.status(row)`` → ``{level: ok|warn|bad|muted, text, title?}``). Every column
 may give ``value(row)`` (sort key and default text), ``format(row)`` (display text), ``title(row)``
-``priority`` (3 = hidden on narrow screens) and ``width`` (a fixed column width, so a header that
-changes with a mode switch does not move the other columns). A row click opens or closes its details
+``priority`` (3 = hidden on narrow screens), ``width`` (a fixed column width, so a header that
+changes with a mode switch does not move the other columns) and ``sortable: false`` (the header
+does not sort; the search box still reads the column); a ``text`` column may give ``tag(row)``, a
+word in a chip beside the name. A row click opens or closes its details
 (Enter/Space too). With ``onSelect`` the table gains a leading "Default" column of radio buttons
-(header via ``selectHeader``): choosing the default is one visible click, and looking at a type
-never changes a saved default. The
+(header via ``selectHeader``, each button's accessible name via ``selectLabel(row)``): choosing the
+default is one visible click, and looking at a type never changes a saved default. With
+``details: false`` rows do not open, and a row click chooses the row instead. ``disabled(row)``
+(true, or the reason as a string) keeps a row from being chosen. The
 selected row uses the hub's selection colours with readable text on top; open details sit on the
 page background, distinct from hover. Headers announce their sort.
 """
@@ -83,7 +91,9 @@ table.tcl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .tcl .tcl-act { text-align: right; width: 1%; white-space: nowrap; }
 .tcl th.tcl-pick, .tcl td.tcl-pick { width: 1%; white-space: nowrap; text-align: center; padding-left: 6px; padding-right: 6px; }
 .tcl td.tcl-pick input { margin: 0; width: 15px; height: 15px; cursor: pointer; accent-color: var(--ac, var(--accent, #4f7be8)); }
-.tcl tbody tr.tcl-row { cursor: pointer; transition: background .12s ease; }
+.tcl tbody tr.tcl-row { transition: background .12s ease; }
+.tcl tbody tr.tcl-row[tabindex], .tcl.tcl-picks tbody tr.tcl-row { cursor: pointer; }
+.tcl.tcl-picks tbody tr.tcl-row.unavail:has(input:disabled), .tcl td.tcl-pick input:disabled { cursor: not-allowed; }
 .tcl tbody tr.tcl-row:hover, .tcl tbody tr.tcl-row:focus-visible { background: var(--row-hover-bg, rgba(127,127,127,.08)); outline: none; }
 .tcl tbody tr.tcl-row.open td, .tcl tr.tcl-details td { background: var(--bg, color-mix(in srgb, var(--text-muted, #7a8290) 6%, transparent)); }
 .tcl tbody tr.tcl-row.open td { border-bottom-color: transparent; }
@@ -151,7 +161,22 @@ CATALOG_TABLE_JS = (
     return e;
   }
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
-  function money(v) { return isNum(v) && v > 0 ? '$' + (v < 10 ? v.toFixed(2) : v.toFixed(v < 100 ? 2 : 0)) + '/h' : ''; }
+  // A price per hour in its own currency (an ISO 4217 code; US dollars when none is given): "$1.20/h", "€0.085/h",
+  // "NOK 12.50/h". Nothing is converted. What is not a price (see priced) is '' (shown as "—").
+  // A price: a number that does not round to zero at the three decimals shown. Anything else is unknown.
+  function priced(v) { return isNum(v) && v >= 0.0005; }
+  function money(v, currency) {
+    // Under 0.1 a third decimal shows when there is one.
+    if (!priced(v)) return '';
+    var least = v < 100 ? 2 : 0, most = v < 0.1 ? 3 : least;
+    var code = currency === undefined || currency === null || currency === '' ? 'USD' : String(currency);
+    try {
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: least, maximumFractionDigits: most, useGrouping: false }).format(v) + '/h';
+    } catch (e) {
+      return (most > least ? v.toFixed(most).replace(/0$/, '') : v.toFixed(least)) + ' ' + code + '/h';
+    }
+  }
+  function currencyOf(col, row) { return typeof col.currency === 'function' ? col.currency(row) : col.currency; }
   function rawValue(col, row) {
     if (typeof col.value === 'function') return col.value(row);
     return row[col.key];
@@ -159,7 +184,7 @@ CATALOG_TABLE_JS = (
   function displayText(col, row) {
     if (typeof col.format === 'function') { var f = col.format(row); return f === undefined || f === null ? '' : String(f); }
     var v = rawValue(col, row);
-    if (col.type === 'price') return money(typeof v === 'string' ? parseFloat(v) : v);
+    if (col.type === 'price') return money(typeof v === 'string' ? parseFloat(v) : v, currencyOf(col, row));
     if (v === undefined || v === null || v === '') return '';
     return String(v);
   }
@@ -167,7 +192,7 @@ CATALOG_TABLE_JS = (
     var v = rawValue(col, row);
     if (col.type === 'num' || col.type === 'price') {
       var n = typeof v === 'string' ? parseFloat(v) : v;
-      return isNum(n) && !(col.type === 'price' && n <= 0) ? n : null;
+      return isNum(n) && !(col.type === 'price' && !priced(n)) ? n : null;
     }
     if (col.type === 'status' && typeof col.status === 'function') {
       var st = col.status(row) || {};
@@ -213,23 +238,27 @@ CATALOG_TABLE_JS = (
     var count = el('span', 'tcl-count');
     bar.appendChild(search); bar.appendChild(count);
     var wrap = el('div', 'tcl-wrap');
-    var table = el('table', 'tcl');
+    var table = el('table', typeof opts.onSelect === 'function' ? 'tcl tcl-picks' : 'tcl');
     var thead = el('thead'); var headRow = el('tr'); thead.appendChild(headRow);
     var tbody = el('tbody');
     table.appendChild(thead); table.appendChild(tbody); wrap.appendChild(table);
     container.appendChild(bar); container.appendChild(wrap);
 
     // Header: an expander column, the Default radio column (when a default can be chosen), the declared columns, the action column.
-    var chevTh = el('th'); chevTh.setAttribute('aria-hidden', 'true'); chevTh.style.width = '22px'; headRow.appendChild(chevTh);
+    var canOpen = opts.details !== false;
+    if (canOpen) { var chevTh = el('th'); chevTh.setAttribute('aria-hidden', 'true'); chevTh.style.width = '22px'; headRow.appendChild(chevTh); }
     var canPick = typeof opts.onSelect === 'function';
     var pickName = 'tcl-pick-' + Math.random().toString(36).slice(2, 8);
     if (canPick) { var pickTh = el('th', 'tcl-pick', opts.selectHeader || 'Default'); pickTh.setAttribute('scope', 'col'); pickTh.title = opts.selectTitle || 'The type new nodes use when none is named'; headRow.appendChild(pickTh); }
     columns.forEach(function(col) {
-      var th = el('th', 'tcl-sortable' + (col.type === 'num' || col.type === 'price' ? ' tcl-' + col.type : ''));
+      var th = el('th', col.type === 'num' || col.type === 'price' ? 'tcl-' + col.type : null);
       th.setAttribute('scope', 'col');
       if (col.width) th.style.width = typeof col.width === 'number' ? col.width + 'px' : String(col.width);  // a fixed column keeps the layout still when its header changes
       if (col.priority) th.setAttribute('data-pri', String(col.priority));
       th.appendChild(document.createTextNode(col.label || col.key));
+      headRow.appendChild(th);
+      if (col.sortable === false) return;
+      th.classList.add('tcl-sortable');
       th.appendChild(el('span', 'tcl-arrow', '▲'));
       th.tabIndex = 0;
       th.setAttribute('role', 'columnheader');
@@ -242,15 +271,15 @@ CATALOG_TABLE_JS = (
       th.addEventListener('click', toggleSort);
       th.addEventListener('keydown', function(ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleSort(); } });
       col._th = th;
-      headRow.appendChild(th);
     });
     if (opts.action) { var actTh = el('th', 'tcl-act'); actTh.setAttribute('scope', 'col'); actTh.appendChild(document.createTextNode(opts.action.header || '')); headRow.appendChild(actTh); }
-    var colSpan = columns.length + 1 + (canPick ? 1 : 0) + (opts.action ? 1 : 0);
+    var colSpan = columns.length + (canOpen ? 1 : 0) + (canPick ? 1 : 0) + (opts.action ? 1 : 0);
 
     input.addEventListener('input', function() { state.query = input.value.trim().toLowerCase(); clear.style.display = state.query ? '' : 'none'; render(); });
     clear.addEventListener('click', function() { input.value = ''; state.query = ''; clear.style.display = 'none'; render(); input.focus(); });
 
     function matches(row) {
+      if (typeof opts.filter === 'function' && !opts.filter(row)) return false;
       if (!state.query) return true;
       var hay = [];
       searchKeys.forEach(function(k) {
@@ -269,8 +298,12 @@ CATALOG_TABLE_JS = (
       var col = null;
       for (var i = 0; i < columns.length; i++) if (columns[i].key === state.sort.key) { col = columns[i]; break; }
       if (!col) return rows;
-      var keyed = rows.map(function(r, i) { return { r: r, k: sortValue(col, r), i: i }; });
-      keyed.sort(function(a, b) { return compare(a.k, b.k, state.sort.dir) || (a.i - b.i); });
+      // Prices in different currencies are never compared: each currency's rows stay together, in order of its code.
+      var keyed = rows.map(function(r, i) { return { r: r, k: sortValue(col, r), c: col.type === 'price' ? String(currencyOf(col, r) || '') : '', i: i }; });
+      keyed.sort(function(a, b) {
+        if (a.c !== b.c && a.k !== null && b.k !== null) return a.c < b.c ? -1 : 1;
+        return compare(a.k, b.k, state.sort.dir) || (a.i - b.i);
+      });
       return keyed.map(function(x) { return x.r; });
     }
 
@@ -292,6 +325,7 @@ CATALOG_TABLE_JS = (
 
     function render() {
       columns.forEach(function(col) {
+        if (!col._th) return;
         var active = state.sort && state.sort.key === col.key;
         col._th.setAttribute('aria-sort', active ? (state.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
         col._th.querySelector('.tcl-arrow').textContent = active && state.sort.dir === 'desc' ? '▼' : '▲';
@@ -300,26 +334,40 @@ CATALOG_TABLE_JS = (
       count.textContent = state.rows.length ? (shown.length === state.rows.length ? state.rows.length + (opts.noun ? ' ' + opts.noun : '') : shown.length + ' of ' + state.rows.length + (opts.noun ? ' ' + opts.noun : '')) : '';
       tbody.textContent = '';
       if (!shown.length) {
-        var tr0 = el('tr'); var td0 = el('td', 'tcl-empty', state.rows.length ? 'Nothing matches "' + state.query + '".' : (opts.empty || 'Nothing to show.'));
+        var tr0 = el('tr'); var td0 = el('td', 'tcl-empty', !state.rows.length ? (opts.empty || 'Nothing to show.') : (state.query ? 'Nothing matches "' + state.query + '".' : 'Nothing matches the filters.'));
         td0.colSpan = colSpan; tr0.appendChild(td0); tbody.appendChild(tr0); return;
       }
       shown.forEach(function(row) {
         var id = String(rowId(row));
-        var tr = el('tr', 'tcl-row'); tr.setAttribute('data-id', id); tr.tabIndex = 0;
-        var isOpen = !!state.open[id];
+        var tr = el('tr', 'tcl-row'); tr.setAttribute('data-id', id);
+        var isOpen = canOpen && !!state.open[id];
         var unavail = typeof opts.unavailable === 'function' && opts.unavailable(row);
         if (id === state.selected) tr.classList.add('sel');
         if (isOpen) tr.classList.add('open');
         if (unavail) tr.classList.add('unavail');
-        tr.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-        var chev = el('td'); chev.appendChild(el('span', 'tcl-chev', '▶')); tr.appendChild(chev);
+        if (canOpen) {
+          tr.tabIndex = 0;
+          tr.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+          var chev = el('td'); chev.appendChild(el('span', 'tcl-chev', '▶')); tr.appendChild(chev);
+        }
+        function choose() {
+          state.selected = id; opts.onSelect(row); render();
+          // The table is drawn again: the focus stays on the chosen row's radio button, so the arrow keys keep working.
+          var again = tbody.querySelector('tr.tcl-row[data-id="' + id.replace(/["\\]/g, '\\$&') + '"] td.tcl-pick input');
+          if (again) again.focus({ preventScroll: true });
+        }
         if (canPick) {
           var pick = el('td', 'tcl-pick');
           var radio = el('input'); radio.type = 'radio'; radio.name = pickName; radio.checked = id === state.selected;
-          radio.setAttribute('aria-label', 'Use ' + displayText(columns[0], row) + ' as the default for new nodes');
-          radio.title = radio.checked ? 'The default for new nodes' : 'Use as the default for new nodes';
+          var off = typeof opts.disabled === 'function' ? opts.disabled(row) : false;
+          if (off) { radio.disabled = true; if (typeof off === 'string') radio.title = off; }
+          if (typeof opts.selectLabel === 'function') radio.setAttribute('aria-label', opts.selectLabel(row));
+          else {
+            radio.setAttribute('aria-label', 'Use ' + displayText(columns[0], row) + ' as the default for new nodes');
+            radio.title = radio.checked ? 'The default for new nodes' : 'Use as the default for new nodes';
+          }
           radio.addEventListener('click', function(ev) { ev.stopPropagation(); });
-          radio.addEventListener('change', function() { if (!radio.checked) return; state.selected = id; opts.onSelect(row); render(); });
+          radio.addEventListener('change', function() { if (radio.checked) choose(); });
           pick.appendChild(radio); tr.appendChild(pick);
         }
         columns.forEach(function(col) {
@@ -334,6 +382,7 @@ CATALOG_TABLE_JS = (
           } else if (col.type === 'text') {
             var main = el('div', 'tcl-main'); main.appendChild(document.createTextNode(displayText(col, row)));
             if (id === state.selected && opts.selectedTag !== false && !canPick) main.appendChild(el('span', 'tcl-tag', opts.selectedTag || 'default'));
+            if (typeof col.tag === 'function') { var tag = col.tag(row); if (tag) main.appendChild(el('span', 'tcl-tag', tag)); }
             td.appendChild(main);
             if (typeof col.sub === 'function') { var sub = col.sub(row); if (sub) td.appendChild(el('div', 'tcl-sub', sub)); }
           } else if (col.type === 'num') {
@@ -361,11 +410,14 @@ CATALOG_TABLE_JS = (
         function toggle() {
           state.open[id] = !state.open[id];   // open or close the details; the default is chosen inside them
           render();
-          var again = tbody.querySelector('tr.tcl-row[data-id="' + id.replace(/"/g, '\\"') + '"]');
+          var again = tbody.querySelector('tr.tcl-row[data-id="' + id.replace(/["\\]/g, '\\$&') + '"]');
           if (again) again.focus({ preventScroll: true });
         }
-        tr.addEventListener('click', function(ev) { if (ev.target && ev.target.closest && ev.target.closest('button, a, input')) return; toggle(); });
-        tr.addEventListener('keydown', function(ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } });
+        tr.addEventListener('click', function(ev) {
+          if (ev.target && ev.target.closest && ev.target.closest('button, a, input')) return;
+          if (canOpen) toggle(); else if (canPick && id !== state.selected && !(typeof opts.disabled === 'function' && opts.disabled(row))) choose();
+        });
+        if (canOpen) tr.addEventListener('keydown', function(ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } });
         tbody.appendChild(tr);
         if (isOpen) tbody.appendChild(detailsRow(row));
       });
@@ -374,6 +426,7 @@ CATALOG_TABLE_JS = (
     render();
     return {
       update: function(rows) { state.rows = rows || []; render(); },
+      refresh: render,
       setSelected: function(id) { state.selected = id === undefined || id === null ? '' : String(id); render(); },
       getSelected: function() { return state.selected; },
       setQuery: function(q) { input.value = q || ''; state.query = String(q || '').trim().toLowerCase(); clear.style.display = state.query ? '' : 'none'; render(); },
@@ -381,7 +434,7 @@ CATALOG_TABLE_JS = (
     };
   }
 
-  window.TlcCatalog = { mount: mount, money: money };
+  window.TlcCatalog = { mount: mount, money: money, priced: priced };
 })();
 """
 )

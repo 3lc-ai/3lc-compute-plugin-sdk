@@ -859,6 +859,78 @@ nodes=NodeCapabilities(
   prefill itself from a node to copy, and `for_plugin` when it can start a node for a plugin that
   is waiting and hand the node back.
 
+**The page's shared parts.** The Connection comes first, since it decides what the rest can offer;
+size and location follow in the order your page finds clearest. Give any element of the fragment
+the class `tlc-node-pickers` and the worker injects `window.TlcNodePickers` ahead of your script:
+
+```javascript
+const API = window.PLUGIN_API;
+const connection = await API.connections.choose();          // the Hub's chooser: {id, name}, or null when closed
+if (!connection) return;
+const sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
+  connectionId: connection.id, kinds: ['gpu', 'cpu'],
+  onSelect: (offer, state) => {
+    if (!state.loading) places.setNodeType(offer ? offer.id : ''); // the places this size is offered
+  },
+  onState: ready,
+});
+const places = TlcNodePickers.locations(document.getElementById('location'), {
+  connectionId: connection.id, label: 'Region',
+  onChange: (id, place) => sizes.setLocation(id, place && place.label), // the price follows the location
+  onState: ready,
+});
+// A node starts with a size the current catalog offers, once the places have answered.
+function ready() {
+  const place = places.getState();
+  start.disabled = !sizes.getSelected() || place.loading || (place.failed && !place.value);
+}
+ready();
+```
+
+- **`TlcNodePickers.sizes`** lists your `catalog` answer as the chosen Connection: the typed facts
+  of every offer, your own `columns` (a `num` column sorts, a `text` column is searched), the
+  price per hour in the offer's own currency and whether it can start now, with a search box and
+  filters on the typed facts. An unknown price shows "—"; prices are never converted.
+  `sizes.getSelected()` is the size a node can be started with now, and `onSelect(offer,
+  {loading})` hears every change of it: the offer on a choice and when a new location reprices it,
+  `null` while a new catalog is on its way (`loading` true) and when the size is no longer listed.
+  Start a node only with `getSelected()`, and keep Start disabled while it is `null`.
+- **`onState(state)`** on either picker hears every change of what the page can use, and
+  `getState()` reads it: `{selected, loading, failed}` for sizes, `{value, loading, failed}` for
+  locations. `loading` is true from the start of a lookup to its end, also when the answer leaves
+  the choice as it was; `failed` is true when the last lookup failed or answered with an error,
+  until the next one starts, and what a failure means is your page's call. `failed` is also
+  true when your answer carries an `error` and still lists what it could: a catalog whose stock
+  could not be read, or the Connection's default place when it may not list the others. Only a
+  failure that leaves no size or no place chosen stops a start (a lookup of locations that fails
+  empties the list, and the person's place is lost with it), so say that the sizes or the places
+  could not be read only when `failed` and nothing is chosen. It is not called for
+  the state a picker is mounted in, so set the page up once from the handles, as `ready()` does.
+- **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
+  Connection's default (the answer's `default`) selected and the places the size is not offered
+  disabled. A provider that answers no default gets a first entry that leaves the choice to it.
+- A size that cannot start now (`available` false) is listed with your reason and cannot be
+  chosen. When none of the sizes listed can start, the picker says so and names the location, by
+  the label your page passes to `setLocation`.
+- A long catalog scrolls inside the size picker, under its header, so the page keeps a normal
+  height.
+- Both wait, and look nothing up, while `connectionId` is `null` or `''`, say that they are
+  loading, and show a failed lookup with Retry. Each lookup takes out a grant for the Connection,
+  so answers are kept per Connection for the page's life. Stock and quota words age with them:
+  give the page a refresh control that calls `reload()` on both pickers, which forgets everything
+  kept for the Connection and asks again.
+- `API.nodes.catalog`, `API.nodes.locations` and `API.nodes.check` are requests to the compute's
+  node routes, sent through `http.request` under its rules and timeouts, not bridge calls of
+  their own; the Hub allows them to an infrastructure plugin's page and names the plugin itself.
+- **Check and start** are the page's own: `API.nodes.check(request)` answers your `check_node`
+  list, and `API.intent.get()` / `API.intent.done(node)` read what the Hub opened the page for and
+  hand the started node back. For a node to copy (`like_node`) the intent carries `connection`:
+  `{id, name}`, a Connection the person can use, to start the pickers with; when it is `null`
+  (they have no grant on the node's Connection) or absent (a Hub that does not resolve it), ask
+  with `API.connections.choose()`. Feature-detect each call (`API.has('nodes.check')`).
+
+See `tlc_plugin_sdk/shared/node_pickers.py` for every option and handle method.
+
 #### The node boot script
 
 The SDK renders the script that turns a fresh machine into a node:
@@ -1642,7 +1714,8 @@ plugin remote-ready; all are optional locally and additive:
 details, unavailable})` renders a sortable, searchable table with one action button per row and
 a row that opens to the details you return; `handle.update(rows)` re-renders with fresh data
 and keeps the sort, search and open rows. Column types: `text` (with an optional `sub` line),
-`num` (right-aligned, optional `unit`), `price` (`$/h`, missing prices sort last), `status`
+`num` (right-aligned, optional `unit`), `price` (per hour in the row's `currency`, US dollars
+when none is given; missing prices sort last), `status`
 (a coloured dot from `column.status(row)` → `{level: ok|warn|bad|muted, text}`). See
 `tlc_plugin_sdk/shared/catalog_table.py` for the full option list.
 
