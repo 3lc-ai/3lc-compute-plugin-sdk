@@ -18,7 +18,10 @@ playwright = pytest.importorskip("playwright.sync_api")
 _MOUNT_BOTH = """() => {
   window.told = [];
   window.sizes = TlcNodePickers.sizes(document.getElementById('sizes'), { connectionId: 'c1', kinds: ['gpu', 'cpu'],
-    onSelect: offer => { told.push(['size', offer && offer.id, offer && offer.hourly]); places.setNodeType(offer ? offer.id : ''); } });
+    onSelect: (offer, state) => {
+      told.push(['size', offer && offer.id, offer && offer.hourly].concat(state.loading ? ['loading'] : []));
+      if (!state.loading) places.setNodeType(offer ? offer.id : '');
+    } });
   window.places = TlcNodePickers.locations(document.getElementById('place'), { connectionId: 'c1', label: 'Region',
     onChange: (id, place) => { told.push(['place', id, place && place.label]); sizes.setLocation(id); } });
 }"""
@@ -183,18 +186,19 @@ def test_the_location_follows_the_size_and_the_price_follows_the_location(page: 
 
     # Another place: the catalog is asked again, the choice stays and the page hears its new price.
     region.select_option("norwayeast")
-    page.wait_for_function("told.length === 4")
+    page.wait_for_function("told.length === 5")
     assert _calls(page, "catalog")[-1] == ["catalog", "c1", "gpu", "norwayeast"]
     assert page.evaluate("told.slice(1)") == [
         ["size", "NC4as_T4_v3", 0.53],
         ["place", "norwayeast", "Norway East"],
+        ["size", None, None, "loading"],
         ["size", "NC4as_T4_v3", 0.66],
     ]
     assert _cells(page, "NC4as_T4_v3")[-2] == "$0.66/h"
     # Back again: what was answered is kept for the page's life.
     before = page.evaluate("calls.length")
     region.select_option("westeurope")
-    page.wait_for_function("told.length === 6")
+    page.wait_for_function("told.length === 8")
     assert page.evaluate("calls.length") == before
     assert _cells(page, "NC4as_T4_v3")[-2] == "$0.53/h"
 
@@ -400,3 +404,49 @@ def test_a_move_to_another_location_is_said(page: Any) -> None:
     assert (
         page.locator("#place [role=status]").inner_text() == "East US does not offer this size. Moved to West Europe."
     )
+
+
+def test_the_chosen_size_starts_no_node_while_a_new_catalog_is_on_its_way(page: Any) -> None:
+    page.evaluate(_MOUNT_BOTH)
+    _settled(page)
+    page.get_by_label("Choose NC4as T4 v3").check()
+    page.wait_for_function("!document.querySelector('[aria-busy]') && !sizes.isLoading() && !places.isLoading()")
+    assert page.evaluate("[sizes.getSelected().hourly, sizes.isLoading()]") == [0.53, False]
+    # Another location, and the provider takes its time: the size priced for the first one is not usable.
+    page.evaluate(
+        "() => { window.hold = new Promise(done => { window.release = done; }); told.length = 0; sizes.setLocation('norwayeast'); }"
+    )
+    page.wait_for_function("calls.length === 4")
+    assert page.evaluate("[sizes.getSelected(), sizes.isLoading(), told]") == [
+        None,
+        True,
+        [["size", None, None, "loading"]],
+    ]
+    # It stays marked in the list, which cannot be used meanwhile.
+    assert page.get_by_label("Choose NC4as T4 v3").is_checked()
+    assert page.evaluate("document.querySelector('#sizes .tcl-wrap').closest('[inert]') !== null") is True
+    page.evaluate("() => { window.hold = null; release(); }")
+    page.wait_for_function("!sizes.isLoading()")
+    assert page.evaluate("[sizes.getSelected().id, sizes.getSelected().hourly]") == ["NC4as_T4_v3", 0.66]
+    assert page.evaluate("told[told.length - 1]") == ["size", "NC4as_T4_v3", 0.66]
+
+    # Another kind does not list it: the page hears that the lookup is over and nothing is chosen.
+    page.evaluate("() => { told.length = 0; sizes.setKind('cpu'); }")
+    assert page.evaluate("[sizes.getSelected(), sizes.isLoading()]") == [None, True]
+    page.wait_for_function("!sizes.isLoading()")
+    assert page.evaluate("[sizes.getSelected(), told.filter(t => t[0] === 'size')]") == [
+        None,
+        [["size", None, None, "loading"], ["size", None, None]],
+    ]
+
+    # A reload that fails: the same.
+    page.evaluate("() => { sizes.setKind('gpu'); }")
+    page.wait_for_function("sizes.getSelected() && !sizes.isLoading()")
+    page.evaluate("() => { window.fail = 'The cloud did not answer.'; told.length = 0; sizes.reload(); }")
+    assert page.evaluate("sizes.getSelected()") is None
+    page.locator("#sizes .tnp-bad").wait_for()
+    assert page.evaluate("[sizes.getSelected(), sizes.isLoading(), told.filter(t => t[0] === 'size')]") == [
+        None,
+        False,
+        [["size", None, None, "loading"], ["size", None, None]],
+    ]

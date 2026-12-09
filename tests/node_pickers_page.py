@@ -9,10 +9,12 @@ from tlc_plugin_sdk.shared.catalog_table import CATALOG_TABLE_JS
 from tlc_plugin_sdk.shared.node_pickers import NODE_PICKERS_JS
 
 # The provider: what it answers per kind and location, and where each size is offered. `calls`
-# lists every lookup that reached it; `fail` makes the next lookups reject.
+# lists every lookup that reached it; `fail` makes the next lookups reject, and a promise in `hold`
+# keeps them unanswered until it resolves.
 _PROVIDER = r"""
 window.calls = [];
 window.fail = '';
+window.hold = null;
 var PRICES = { westeurope: 1, norwayeast: 1.25 };
 var SIZES = [
   { id: 'NC4as_T4_v3', label: 'NC4as T4 v3', description: 'Entry GPU', vcpus: 4, memory_gb: 28, gpu_name: 'T4', gpu_count: 1,
@@ -33,7 +35,9 @@ var CPU = [
 var PLACES = [{ id: 'westeurope', label: 'West Europe' }, { id: 'norwayeast', label: 'Norway East' }, { id: 'eastus', label: 'East US' }];
 function answer(what, value) {
   return new Promise(function(resolve, reject) {
-    setTimeout(function() { if (window.fail) reject(new Error(window.fail)); else resolve(value); }, 5);
+    setTimeout(function() {
+      Promise.resolve(window.hold).then(function() { if (window.fail) reject(new Error(window.fail)); else resolve(value); });
+    }, 5);
   });
 }
 window.PLUGIN_API = { nodes: {

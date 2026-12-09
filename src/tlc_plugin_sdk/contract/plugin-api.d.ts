@@ -925,7 +925,13 @@ export interface PluginNodeCheck {
 
 /** The size picker of a provider's create page (`TlcNodePickers.sizes`). */
 export interface TlcSizePicker {
+  /**
+   * The size a node can be started with now: the chosen offer as the current catalog answers it. Null with
+   * none chosen, and while a catalog is being asked for (another location or kind, a reload).
+   */
   getSelected(): PluginNodeOffer | null;
+  /** Whether a catalog is being asked for. */
+  isLoading(): boolean;
   /** null (or '') waits for a Connection: nothing is looked up without one. */
   setConnection(connectionId: string | null): void;
   /** Prices follow the location: the catalog is fetched again, and the choice kept when still offered. */
@@ -940,6 +946,8 @@ export interface TlcSizePicker {
 /** The location picker of a provider's create page (`TlcNodePickers.locations`). */
 export interface TlcLocationPicker {
   getValue(): string;
+  /** Whether the places are being asked for, so the value may still move. */
+  isLoading(): boolean;
   /** False for a place that cannot be chosen. */
   setValue(location: string): boolean;
   setConnection(connectionId: string | null): void;
@@ -965,8 +973,11 @@ export interface TlcNodePickersApi {
     pricing?: 'on_demand' | 'spot';
     /** The size to start with, by id; one that cannot start now stays unchosen. */
     value?: string;
-    /** The chosen size: on a choice, when a new catalog reprices it, and null when it is no longer listed. */
-    onSelect?(offer: PluginNodeOffer | null): void;
+    /**
+     * Called whenever `getSelected()` changes: the size on a choice and when a new catalog reprices it; null
+     * when a lookup starts (`loading` true) and when the size is no longer listed or the lookup failed.
+     */
+    onSelect?(offer: PluginNodeOffer | null, state: { loading: boolean }): void;
   }): TlcSizePicker;
   locations(container: HTMLElement, options?: {
     connectionId?: string | null;

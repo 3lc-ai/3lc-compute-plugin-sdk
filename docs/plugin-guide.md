@@ -869,7 +869,10 @@ const connection = await API.connections.choose();          // the Hub's chooser
 if (!connection) return;
 const sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
   connectionId: connection.id, kinds: ['gpu', 'cpu'],
-  onSelect: offer => places.setNodeType(offer ? offer.id : ''),   // the places this size is offered
+  onSelect: (offer, state) => {
+    start.disabled = !offer;                                        // only a size the current catalog offers
+    if (!state.loading) places.setNodeType(offer ? offer.id : ''); // the places this size is offered
+  },
 });
 const places = TlcNodePickers.locations(document.getElementById('location'), {
   connectionId: connection.id, label: 'Region',
@@ -881,8 +884,10 @@ const places = TlcNodePickers.locations(document.getElementById('location'), {
   of every offer, your own `columns` (a `num` column sorts, a `text` column is searched), the
   price per hour in the offer's own currency and whether it can start now, with a search box and
   filters on the typed facts. An unknown price shows "—"; prices are never converted.
-  `onSelect(offer)` hears the chosen offer, again when a new location reprices it, and `null` when
-  it is no longer listed.
+  `sizes.getSelected()` is the size a node can be started with now, and `onSelect(offer,
+  {loading})` hears every change of it: the offer on a choice and when a new location reprices it,
+  `null` while a new catalog is on its way (`loading` true) and when the size is no longer listed.
+  Start a node only with `getSelected()`, and keep Start disabled while it is `null`.
 - **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
   Connection's default (the answer's `default`) selected and the places the size is not offered
   disabled. A provider that answers no default gets a first entry that leaves the choice to it.

@@ -22,7 +22,10 @@ available::
       kind: 'gpu',                           // the kind to start with; the first of `kinds` when left out
       pricing: 'on_demand',                  // or 'spot': which of a size's two prices the table shows
       value: 'Standard_NC4as_T4_v3',         // a size to start with (a node being copied)
-      onSelect: function(offer) { places.setNodeType(offer ? offer.id : ''); },
+      onSelect: function(offer, state) {
+        start.disabled = !offer;             // only a size the current catalog offers starts a node
+        if (!state.loading) places.setNodeType(offer ? offer.id : '');
+      },
     });
     var places = TlcNodePickers.locations(document.getElementById('location'), {
       connectionId: connectionId,
@@ -49,10 +52,17 @@ fetches the catalog again; the choice is kept when the size is still offered. Wh
 is on its way the list can be read but not used; another Connection, or a lookup that fails, takes
 the list away, and Retry chooses the same size again when it is back.
 
-``onSelect(offer)`` is called with the chosen size (an ``Offer`` as the catalog answers it)
-when the person chooses one, again when a new catalog reprices it, and with ``null`` when the
-chosen size is no longer listed. The handle: ``getSelected()``, ``setConnection(id)``,
-``setLocation(id)``, ``setKind(kind)``, ``setPricing(pricing)``, ``reload()`` and ``destroy()``.
+``getSelected()`` is the size a node can be started with now: the chosen ``Offer`` as the
+current catalog answers it, or ``null``. A page starts a node only with it. While a catalog is
+being asked for (another location or kind, a reload) it is ``null``, since the chosen size's
+price and availability were answered for something else; the size stays marked in the list and is
+chosen again if the new catalog offers it. ``onSelect(offer, {loading})`` is called every time
+``getSelected()`` changes: with the size when the person chooses one and when a new catalog
+reprices it, and with ``null`` when a lookup starts (``loading`` true: the answer is on its way)
+and when the chosen size is no longer listed, cannot start, or the lookup failed (``loading``
+false). ``isLoading()`` says whether a catalog is being asked for. The rest of the handle:
+``setConnection(id)``, ``setLocation(id)``, ``setKind(kind)``, ``setPricing(pricing)``,
+``reload()`` and ``destroy()``.
 
 **The location picker** is a labelled list of the places the provider answers for the chosen size
 (``setNodeType(id)``; every place before a size is chosen). A place where the size is not offered
@@ -61,6 +71,7 @@ a new size is not offered where the person had chosen, which the picker then say
 lookup, or another Connection, empties the list and reports ``''``. A provider that places each node itself
 (no default) gets a first entry that leaves the choice to it. ``onChange(id, location)`` is
 called whenever the chosen place changes, the first answer included. The handle: ``getValue()``,
+``isLoading()`` (the places are being asked for, so the value may still move),
 ``setValue(id)`` (false for a place that cannot be chosen), ``setConnection(id)``,
 ``setNodeType(id)``, ``reload()`` and ``destroy()``.
 
@@ -231,6 +242,8 @@ NODE_PICKERS_JS = (
       pricing: opts.pricing === 'spot' ? 'spot' : 'on_demand',
       wanted: String(opts.value || ''),   // the size to choose, by id, once a catalog lists it
       selected: null,                     // the chosen offer, as the current catalog answers it
+      withheld: false,                    // a chosen offer is held back until the catalog being asked for answers
+      loading: false,
       offers: [],
       limits: {},                         // filter key -> number
       availableOnly: false,
@@ -340,12 +353,22 @@ NODE_PICKERS_JS = (
       return columns;
     }
 
+    function told(offer) { if (typeof opts.onSelect === 'function') opts.onSelect(offer, { loading: state.loading }); }
     function select(offer, tell) {
-      var before = state.selected;
+      var before = state.selected || state.withheld;
       state.selected = offer || null;
+      state.withheld = false;
       if (offer) state.wanted = String(offer.id);
       if (table) table.setSelected(offer ? offer.id : '');
-      if (tell && (before || offer) && typeof opts.onSelect === 'function') opts.onSelect(state.selected);
+      if (tell && (before || offer)) told(state.selected);
+    }
+    // The chosen size was answered for what was asked before: until the new answer it is no size to start a node
+    // with. It stays marked in the list, and is chosen again when the new catalog offers it.
+    function withhold() {
+      if (!state.selected) return;
+      state.selected = null;
+      state.withheld = true;
+      told(null);
     }
 
     function show(catalog) {
@@ -392,11 +415,14 @@ NODE_PICKERS_JS = (
       var request = ++state.request;
       if (state.connectionId === null) {
         busy(false);
+        state.loading = false;
         clear();
         status.say('Choose a Connection to see its sizes.');
         return;
       }
       status.say('Loading sizes…');
+      state.loading = true;
+      withhold();
       // A list that cannot be used drops the focus: one on a size's radio button returns to the chosen size after.
       var focused = document.activeElement, onRadio = !!(focused && body.contains(focused) && focused.type === 'radio');
       busy(true);
@@ -404,12 +430,14 @@ NODE_PICKERS_JS = (
       new Promise(function(resolve) { resolve(cache.catalog(state.kind, state.location)); }).then(function(catalog) {
         if (!state.alive || request !== state.request) return;
         busy(false);
+        state.loading = false;
         show(catalog);
         var chosen = onRadio ? body.querySelector('td.tcl-pick input:checked') : null;
         if (chosen) chosen.focus({ preventScroll: true });
       }, function(error) {
         if (!state.alive || request !== state.request) return;
         busy(false);
+        state.loading = false;
         clear();
         status.fail(reason(error));
       });
@@ -417,6 +445,7 @@ NODE_PICKERS_JS = (
 
     var handle = {
       getSelected: function() { return state.selected; },
+      isLoading: function() { return state.loading; },
       setConnection: function(id) {
         id = connection(id);
         if (id === state.connectionId) return;
@@ -544,6 +573,7 @@ NODE_PICKERS_JS = (
 
     var handle = {
       getValue: function() { return state.value; },
+      isLoading: function() { return !!state.connectionId && !state.loaded; },
       setValue: function(id) {
         id = String(id || '');
         // Before the places are known this is the place to start with; after, only a place that can be chosen.
