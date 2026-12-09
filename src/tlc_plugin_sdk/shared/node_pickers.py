@@ -129,6 +129,10 @@ NODE_PICKERS_CSS = r"""
 .tnp-place .tnp-status.tnp-on { margin: 4px 0 0; }
 .tnp-retry[hidden] { display: none; }
 .tnp-status.tnp-bad { color: var(--bad, #d05353); }
+.tnp-status.tnp-notice {
+  font-size: 13px; color: var(--text, inherit); padding: 8px 12px; border-radius: 8px;
+  border-left: 3px solid var(--badge-yellow-text, #b7791f); background: var(--bg-subtle, rgba(183, 121, 31, 0.08));
+}
 .tnp-retry, .tnp-kinds label {
   font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 8px; cursor: pointer;
   color: inherit; background: var(--bg-card, transparent); border: 1px solid var(--border, #d0d4dc);
@@ -246,13 +250,15 @@ NODE_PICKERS_JS = (
     // The button goes as the lookup starts again: the focus moves to the line that says how it goes.
     again.addEventListener('click', function() { words.focus({ preventScroll: true }); retry(); });
     line.appendChild(words); line.appendChild(again);
-    function set(message, failed) {
-      line.className = 'tnp-status' + (message ? ' tnp-on' : '') + (failed ? ' tnp-bad' : '');
+    // A notice is not a failure: nothing to retry, but a person must not miss it.
+    function set(message, failed, notice) {
+      line.className = 'tnp-status' + (message ? ' tnp-on' : '') + (failed ? ' tnp-bad' : '') + (notice && message ? ' tnp-notice' : '');
       words.setAttribute('aria-live', failed ? 'assertive' : 'polite');
       words.textContent = message || '';
       again.hidden = !failed;
     }
-    return { el: line, words: words, say: function(message) { set(message, false); }, fail: function(message) { set(message, true); } };
+    return { el: line, words: words, say: function(message) { set(message, false); }, fail: function(message) { set(message, true); },
+      notice: function(message) { set(message, false, true); } };
   }
 
   // ── Sizes ──
@@ -432,7 +438,7 @@ NODE_PICKERS_JS = (
     }
     function noneCanStart(catalog) {
       var place = state.locationLabel || text(catalog.location) || state.location;
-      return place ? 'No size in ' + place + ' can be started.' : 'None of these sizes can be started.';
+      return place ? 'No size in ' + place + ' can be started. Choose another location.' : 'None of these sizes can be started.';
     }
 
     function show(catalog) {
@@ -467,7 +473,7 @@ NODE_PICKERS_JS = (
       state.failed = !!text(catalog.error);
       var none = state.offers.length > 0 && state.offers.every(function(o) { return o.available === false; });
       state.noneIn = none && !state.failed ? catalog : null;
-      if (state.failed) status.fail(text(catalog.error)); else status.say(none ? noneCanStart(catalog) : '');
+      if (state.failed) status.fail(text(catalog.error)); else if (none) status.notice(noneCanStart(catalog)); else status.say('');
     }
 
     // Nothing is listed and nothing is chosen: what was listed was answered for another Connection, kind or location.
@@ -535,7 +541,7 @@ NODE_PICKERS_JS = (
         id = String(id || '');
         state.locationLabel = String(label || '');
         if (id === state.location) {
-          if (state.noneIn && !state.loading) status.say(noneCanStart(state.noneIn));   // the same place, by its name
+          if (state.noneIn && !state.loading) status.notice(noneCanStart(state.noneIn));   // the same place, by its name
           return;
         }
         state.location = id; load();
