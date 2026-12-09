@@ -571,9 +571,13 @@ def test_another_connection_is_told_once_as_loading(page: Any) -> None:
         [["size", None, None, "loading"], ["size", "NC4as_T4_v3", 0.53]],
         [["sizes", None, True, False], ["sizes", "NC4as_T4_v3", False, False]],
     ]
-    # The places follow: asked for as the other Connection, told as loading at once.
-    page.evaluate("() => { states.length = 0; places.setConnection('c2'); }")
+    # The places follow: asked for as the other Connection, told as loading at once. The answer is held so a
+    # slow browser cannot see it land before the loading state is read.
+    page.evaluate(
+        "() => { states.length = 0; window.hold = new Promise(done => { window.release = done; }); places.setConnection('c2'); }"
+    )
     assert page.evaluate(f"[places.isLoading(), {_OF_PLACES}]") == [True, [["places", "", True, False]]]
+    page.evaluate("() => { window.hold = null; release(); }")
     page.wait_for_function(_QUIET)
     assert page.evaluate(f"{_OF_PLACES}.pop()") == ["places", "westeurope", False, False]
 
