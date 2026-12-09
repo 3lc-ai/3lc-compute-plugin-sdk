@@ -455,11 +455,12 @@ class _Job:
                 self._event_sink(event)
             return
         kind = event.get("event")
-        if kind in {"progress", "log", "metric", "result", "done", "error"}:
-            key = str(kind) + (":" + str(event.get("label", "")) if kind == "metric" else "")
+        if kind in {"progress", "log", "metric", "output", "result", "done", "error"}:
+            suffix = {"metric": "label", "output": "name"}.get(str(kind))
+            key = str(kind) + (":" + str(event.get(suffix, "")) if suffix else "")
             with self._snapshot_lock:
                 # Keep the last value of each metric, not an unbounded stream of batches.
-                if kind != "metric" or key in self._latest or len(self._latest) < 250:
+                if kind not in {"metric", "output"} or key in self._latest or len(self._latest) < 250:
                     self._latest.pop(key, None)
                     self._latest[key] = dict(event)
                 self._revision += 1

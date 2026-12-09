@@ -12,7 +12,7 @@ vendor-neutral contract for nodes, deployments, storage and DNS. Needs a Compute
 later.
 
 A minor version, not a patch: an infrastructure plugin written against 0.7 needs porting to the
-provider contract. Plugin pages, jobs and service plugins are unchanged.
+provider contract. Jobs and service plugins are unchanged; plugin pages gain kept pages.
 
 ### Added
 
@@ -151,6 +151,47 @@ provider contract. Plugin pages, jobs and service plugins are unchanged.
 - The plugin guide's *Infrastructure plugins* chapter and *Which methods to write*, and the
   specification in `docs/provider-contract.md`. A provider reports no project root: the host
   carries it in the job.
+- **Kept pages.** A page asks the Hub to keep it with `[ui] capabilities = ["keep"]`: a Hub that
+  keeps pages hides it while the person is elsewhere and shows it again as it was left, without
+  loading it again. The frame runtime makes that page visibility: `document.hidden` and
+  `visibilityState` say hidden while the Hub hides the page or the tab is hidden, and
+  `visibilitychange` fires exactly when that changes (`docs/browser-runtime.md`, "Kept pages").
+  Needs a Compute Service 1.3 or later, which passes the request on, and a Hub that keeps pages.
+- **A kept page's form comes back.** When a kept page loads again all the same (a reload, the Hub
+  ending it while hidden), the runtime fills its form in as the person left it, from what the Hub
+  keeps for the browser tab: every field with a `name` or an `id`, except passwords, files, hidden
+  inputs, buttons and fields marked `autocomplete="off"`. Each field it changes fires `input` and
+  `change`, so the page's own logic follows. A Reset button in the page's shared heading
+  (`.plugin-page-heading`), the same on every kept page, shows while the form differs from how the
+  page started and starts it over. `PLUGIN_API.state.values()` gives any page's named fields as a
+  run body, typed. The lint reports a kept page without the shared heading (`keep-without-heading`).
+- **Back from another site, a plugin page is connected again.** A page the browser shows from its
+  back/forward cache asks the Hub for a new port; its sockets close while it is away and connect when
+  it is back, refreshing its jobs.
+- **A page can list its plugin's jobs.** The Hub's `<tlc-job-list>` (Hub 1.3) runs in the frame
+  and shows the plugin's jobs as the Queue does, kept current, under the title "Jobs" or the one its
+  `heading` attribute gives. A job that failed or was cancelled has Open only when it reported a
+  result (`ctx.result`), so a job reports its result as soon as it exists. For a list of a page's own,
+  `PluginJobs.watch(pluginId, onJobs)` gives all the plugin's jobs once they are read, on each
+  update and after a reconnect; a job `start()` starts is read in at once, and a job that ended
+  stays ended. `PLUGIN_API.pluginId` names the page's plugin, `PLUGIN_API.jobs.mine()` gives the
+  `owner` labels of the signed-in person's jobs, and `jobs.hidden()` and `jobs.hide(jobIds, hidden)` read
+  and change which of the plugin's jobs the person hid from the job lists (a card's Hide), which the Hub
+  keeps in the browser. The guide's "The page lists its plugin's jobs" replaces "The job page is a
+  launcher".
+- **A job says what it did.** `ctx.output(name, value)` reports a small, named JSON result (at most
+  64 KiB) that the host keeps on the job record as `outputs`. `ctx.output("summary", {"message": …,
+  "details": {…}})` is what the job's card shows once it has ended, on the page's job list and in the
+  Queue: the message, with Details opening the details, the timing and the metrics. Details reported
+  while the job runs open from Details after its progress label. A worker keeps each output's last value
+  for a host that reconnects, as it does metrics.
+  Needs a Compute Service 1.3 or later, which keeps the outputs.
+- **A table field says when its table is gone.** The Hub's `<tlc-table-field>` (Hub 1.3) checks its
+  table when a script sets its value (a kept page's form coming back, a table from the address) and
+  when a kept page is shown again; when the table no longer exists it says so under the field, is
+  invalid (`checkValidity()`, `validationMessage`) and fires `change`, so a gate reading it runs
+  again. The frame's `TlcData` keeps its data readable while `invalidate()` and `load()` read it
+  again, as the Hub's own does.
 
 ### Removed
 

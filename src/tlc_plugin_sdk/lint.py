@@ -20,6 +20,9 @@ scope reaches the rest of the page. The rules (plugin guide, "Styling & UI Conve
   rest of the page.
 - ``shared-class-restyled``: a rule in the fragment's ``<style>`` that styles a shared ``.plugin-*``
   class. Those belong to the Hub; using one as the context of a selector is fine.
+- ``keep-without-heading``: a plugin whose page asks to be kept (``[ui] capabilities = ["keep"]``)
+  and has no shared heading (``class="plugin-page-heading"``), where the runtime puts the kept page's
+  Reset. Reported at the manifest's ``capabilities``; only for a whole plugin, not a lone fragment.
 
 Run it on a plugin, or on every plugin under a folder::
 
@@ -118,6 +121,11 @@ _GROUP_AT_RULES = frozenset({"media", "supports", "container", "layer", "documen
 _USE_A_TOKEN = "use a theme token, e.g. var(--text-muted), var(--success-bg) or var(--shadow)"
 _USE_A_CLASS = "an inline surface style outranks the Hub's theme; set it in a class (inline layout is fine)"
 _NO_IMPORTANT = "drop !important; scope the rule instead"
+_KEEP_WITHOUT_HEADING = (
+    'a kept page gets its Reset in the shared heading; give the page a <header class="plugin-page-heading">'
+)
+_PAGE_HEADING = re.compile(r"""class\s*=\s*["'][^"']*(?<![\w-])plugin-page-heading(?![\w-])""")
+_KEEP_ASKED = re.compile(r"""^[ \t]*capabilities\s*=\s*\[[^\]]*["']keep["']""", re.MULTILINE)
 _NO_FIXED = "the Hub owns the viewport; place the element inside the plugin's page"
 
 
@@ -392,12 +400,29 @@ def lint_plugin(plugin_dir: str | Path) -> list[Finding]:
     from tlc_plugin_sdk.harness import read_manifest
 
     directory = Path(plugin_dir)
-    plugin_id = read_manifest(directory).id
+    manifest = read_manifest(directory)
     findings: list[Finding] = []
+    has_heading = False
     for path in sorted(_files(directory, lambda name: name.endswith(".html"))):
         text = path.read_text(encoding="utf-8")
-        findings += [dataclasses.replace(f, path=path) for f in lint_fragment(text, plugin_id)]
+        has_heading = has_heading or _PAGE_HEADING.search(text) is not None
+        findings += [dataclasses.replace(f, path=path) for f in lint_fragment(text, manifest.id)]
+    if "keep" in manifest.ui_capabilities and not has_heading:
+        findings.append(_keep_without_heading(directory))
     return findings
+
+
+def _keep_without_heading(directory: Path) -> Finding:
+    """The ``keep-without-heading`` finding, at the line of the manifest that asks for ``keep``."""
+    for name in ("plugin.toml", "pyproject.toml"):
+        path = directory / name
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        m = _KEEP_ASKED.search(text)
+        if m:
+            line = text.count("\n", 0, m.start()) + 1
+            whole = text.splitlines()[line - 1].strip()
+            return Finding("keep-without-heading", line, 1, whole, _KEEP_WITHOUT_HEADING, path)
+    return Finding("keep-without-heading", 1, 1, "keep", _KEEP_WITHOUT_HEADING, directory / "plugin.toml")
 
 
 def main(argv: list[str] | None = None) -> int:

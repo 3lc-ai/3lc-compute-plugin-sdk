@@ -153,3 +153,161 @@ async function tick() { var copy=[...timers.values()]; timers.clear(); copy.forE
     )
     result = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "list",
+        "ended_stays_ended",
+        "heard_while_reading",
+        "reconnect",
+        "stale_read",
+        "stale_failure",
+        "start",
+        "retry",
+        "connect_while_retrying",
+        "unwatch",
+        "unwatch_while_retrying",
+        "unwatch_while_reading",
+        "no_socket",
+    ],
+)
+def test_watch(tmp_path: Path, scenario: str) -> None:
+    """``watch`` keeps one plugin's jobs current: read, followed live, read again on a reconnect or a start."""
+    harness = tmp_path / "watch.js"
+    harness.write_text(
+        r"""
+const assert = require('node:assert/strict');
+process.exitCode = 1;
+var window = globalThis;
+var timers = new Map(), timerId = 0, sockets = {}, reads = [], seen = [];
+var setTimeout = (fn, ms) => { timers.set(++timerId, {fn, ms}); return timerId; };
+var clearTimeout = (id) => timers.delete(id);
+function socket(url) {
+  if (!sockets[url]) {
+    var listeners = {};
+    sockets[url] = {listeners,
+      on: (event, fn) => { (listeners[event] ||= []).push(fn); },
+      off: (event, fn) => { listeners[event] = (listeners[event] || []).filter(x => x !== fn); },
+      emit: (event, payload) => (listeners[event] || []).slice().forEach(fn => fn(payload))};
+  }
+  return sockets[url];
+}
+var runAnswer = {job_id: 'new'};
+window.PLUGIN_API = {getConfig: () => 'http://compute.test', libs: {io: socket}, authFetch: (url) => {
+  if (url.endsWith('/run')) return Promise.resolve({json: async () => runAnswer});
+  return new Promise((resolve, reject) => reads.push({
+    ok: (jobs) => resolve({json: async () => jobs}), fail: () => reject(new Error('offline'))}));
+}};
+async function flush() { for (var i = 0; i < 15; i++) await Promise.resolve(); }
+function job(id, status, plugin) { return {id, status, plugin_id: plugin || 'split'}; }
+var shown = () => seen.at(-1).map(j => j.id + ':' + j.status).sort().join(',');
+var s = () => socket('http://compute.test/split');
+"""
+        + job_tracker_script()
+        + "\nvar scenario = "
+        + json.dumps(scenario)
+        + ";\n"
+        + r"""
+(async () => {
+  if (scenario === 'no_socket') window.PLUGIN_API.libs.io = null;
+  var off = PluginJobs.watch('split', jobs => seen.push(jobs));
+  assert.equal(reads.length, 1, 'the list is read at once');
+  if (scenario === 'list') {
+    reads[0].ok([job('a', 'running'), job('x', 'running', 'other'), job('b', 'completed')]); await flush();
+    assert.equal(shown(), 'a:running,b:completed');
+    s().emit('job_update', job('a', 'completed'));
+    assert.equal(shown(), 'a:completed,b:completed');
+    s().emit('job_update', job('c', 'queued'));
+    assert.equal(shown(), 'a:completed,b:completed,c:queued');
+    var count = seen.length;
+    s().emit('job_update', job('y', 'queued', 'other'));
+    s().emit('job_update', null);
+    assert.equal(seen.length, count, "another plugin's job is not in the list");
+    seen.at(-1).push(job('z', 'running'));
+    s().emit('job_update', job('c', 'running'));
+    assert.equal(shown(), 'a:completed,b:completed,c:running', 'each list is a copy');
+  } else if (scenario === 'ended_stays_ended') {
+    reads[0].ok([job('a', 'completed')]); await flush();
+    s().emit('job_update', job('a', 'running'));
+    assert.equal(shown(), 'a:completed');
+  } else if (scenario === 'heard_while_reading') {
+    // The list was read before the job ended, and its end was heard while the list was on its way.
+    s().emit('job_update', job('a', 'completed'));
+    reads[0].ok([job('a', 'running')]); await flush();
+    assert.equal(shown(), 'a:completed');
+    // An update heard while reading never puts back under way a job the list says ended.
+    s().emit('connect');
+    s().emit('job_update', job('b', 'running'));
+    reads[1].ok([job('a', 'completed'), job('b', 'completed')]); await flush();
+    assert.equal(shown(), 'a:completed,b:completed');
+  } else if (scenario === 'reconnect') {
+    reads[0].ok([job('a', 'running')]); await flush();
+    s().emit('connect');
+    assert.equal(reads.length, 2, 'a reconnect reads the list again');
+    reads[1].ok([job('b', 'running')]); await flush();
+    assert.equal(shown(), 'b:running', 'the list read again replaces the one before');
+  } else if (scenario === 'stale_read') {
+    s().emit('connect');
+    reads[1].ok([job('b', 'running')]); await flush();
+    reads[0].ok([job('a', 'running')]); await flush();
+    assert.equal(shown(), 'b:running', 'an older read that answers last is dropped');
+  } else if (scenario === 'stale_failure') {
+    s().emit('connect');
+    reads[0].fail(); await flush();
+    assert.equal(timers.size, 0, 'an older read that fails retries nothing');
+    reads[1].ok([job('b', 'running')]); await flush();
+    assert.equal(shown(), 'b:running');
+  } else if (scenario === 'start') {
+    reads[0].ok([]); await flush();
+    await PluginJobs.start('split', {});
+    assert.equal(reads.length, 2, 'a job the page starts is read in at once');
+    await PluginJobs.start('other', {});
+    assert.equal(reads.length, 2, "another plugin's start reads nothing");
+    runAnswer = {error: 'busy'};
+    await PluginJobs.start('split', {});
+    assert.equal(reads.length, 2, 'a refused start reads nothing');
+  } else if (scenario === 'retry') {
+    reads[0].fail(); await flush();
+    assert.equal(seen.length, 0);
+    assert.deepEqual([...timers.values()].map(t => t.ms), [15000]);
+    var retry = [...timers.values()][0].fn; retry();
+    assert.equal(reads.length, 2);
+    reads[1].ok([job('a', 'running')]); await flush();
+    assert.equal(shown(), 'a:running'); assert.equal(timers.size, 0);
+  } else if (scenario === 'connect_while_retrying') {
+    reads[0].fail(); await flush();
+    s().emit('connect');
+    assert.equal(timers.size, 0, 'the read the connect starts replaces the retry');
+    assert.equal(reads.length, 2);
+  } else if (scenario === 'unwatch') {
+    reads[0].ok([job('a', 'running')]); await flush();
+    s().emit('connect'); off();
+    var count = seen.length;
+    reads[1].ok([]); await flush();
+    s().emit('job_update', job('a', 'completed'));
+    s().emit('connect');
+    await PluginJobs.start('split', {});
+    assert.equal(seen.length, count); assert.equal(reads.length, 2);
+    assert.deepEqual(s().listeners.job_update, []); assert.deepEqual(s().listeners.connect, []);
+  } else if (scenario === 'unwatch_while_reading') {
+    off();
+    reads[0].fail(); await flush();
+    assert.equal(timers.size, 0);
+  } else if (scenario === 'unwatch_while_retrying') {
+    reads[0].fail(); await flush();
+    off();
+    assert.equal(timers.size, 0);
+  } else if (scenario === 'no_socket') {
+    reads[0].ok([job('a', 'running')]); await flush();
+    assert.equal(shown(), 'a:running');
+  }
+  process.exitCode = 0;
+})().catch(e => { console.error(e); process.exitCode = 1; });
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stdout + result.stderr

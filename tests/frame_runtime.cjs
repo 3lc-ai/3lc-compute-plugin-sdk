@@ -5,7 +5,8 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 async function main() {
-  let nextTimer = 0, disconnected = 0, observerClosed = 0, apiCalls = [], ready = [], addresses = [];
+  let nextTimer = 0, disconnected = 0, observerClosed = 0, apiCalls = [], ready = [], addresses = [], mine = ['me@x.test', 7], hiddenAnswer = [];
+  let snapshot = {}, snapshotGate = null;
   const timers = new Map(), events = {}, sockets = [], root = {
     querySelector: () => null, querySelectorAll: () => [], innerHTML: '', style: {}
   };
@@ -37,17 +38,21 @@ async function main() {
     apiCalls.push(message);
     if (message.type !== 'call') return;
     let value;
-    if (message.method === 'data.snapshot') value = {};
+    if (message.method === 'data.snapshot') value = snapshot;
     else if (message.method === 'jobs.cancel') value = {cancelled: true};
     else if (message.method === 'ui.confirm') value = true;
+    else if (message.method === 'jobs.mine') value = mine;
+    else if (message.method === 'jobs.hidden' || message.method === 'jobs.hide') value = hiddenAnswer;
     else if (message.method === 'compute.request' && message.args[0].endsWith('/run')) {
       sockets[0].onevent({data: ['job_update', {id:'early', status:'completed'}]});
       value = {status:200, body:JSON.stringify({job_id:'early', namespace:'/one'}), headers:{}};
     } else return;
-    queueMicrotask(() => this.onmessage({data:{v:1,type:'reply',id:message.id,ok:true,value}}));
+    const gate = message.method === 'data.snapshot' && snapshotGate; if (gate) snapshotGate = null;
+    (gate || Promise.resolve()).then(() => this.onmessage({data:{v:1,type:'reply',id:message.id,ok:true,value}}));
   }};
   const init = {data: {v:1,type:'init',pluginId:'one',config:{compute_service_url:'https://compute.test'},html:'hello',
-    components:{nodeList:'var TlcNodeList = {mount: function (el, opts) { globalThis.nodeListOptions = opts; return {refresh: function () {}, destroy: function () {}}; }};'}},
+    components:{nodeList:'var TlcNodeList = {mount: function (el, opts) { globalThis.nodeListOptions = opts; return {refresh: function () {}, destroy: function () {}}; }};',
+      jobList:'globalThis.jobListRuns = (globalThis.jobListRuns || 0) + 1;'}},
     source:parent,origin:'https://hub.test',ports:[port]};
   events.message({...init, origin:'https://evil.test'}); assert(!context.PLUGIN_API);
   events.message({...init, source:{}}); assert(!context.PLUGIN_API);
@@ -56,6 +61,32 @@ async function main() {
   const API = context.PLUGIN_API;
   assert.equal(API.protocol, 1); assert(!API.frameVersion.includes('__'));
   assert.equal(typeof API.jobs.run, 'function');
+  // The job list's needs: the page's plugin, its jobs kept current, and who "you" is.
+  assert.equal(context.jobListRuns, 1, 'the Hub job list runs in the frame');
+  assert.equal(API.pluginId, 'one');
+  assert.equal(API.jobs.watch, context.PluginJobs.watch);
+  assert(API.has('jobs.mine'));
+  assert.deepEqual([...await API.jobs.mine()], ['me@x.test', '7']);
+  mine = null; assert.deepEqual([...await API.jobs.mine()], []);
+  // The jobs the person hid, which the Hub keeps: read, hidden, shown again; ids travel as strings.
+  assert(API.has('jobs.hidden') && API.has('jobs.hide'));
+  const hideCalls = () => apiCalls.filter(x => x.method === 'jobs.hide').map(x => x.args);
+  hiddenAnswer = ['a', 7]; assert.deepEqual([...await API.jobs.hidden()], ['a', '7']);
+  await API.jobs.hide(['a', 7]); await API.jobs.hide(['a'], false); await API.jobs.hide(['b'], true);
+  assert.deepEqual(JSON.parse(JSON.stringify(hideCalls())), [[['a', '7'], true], [['a'], false], [['b'], true]]);
+  hiddenAnswer = null; assert.deepEqual([...await API.jobs.hide(['a'])], []);
+  // The TlcData copy: read again after invalidate(), and the data it had stays readable until the answer comes.
+  const snapshots = () => apiCalls.filter(x => x.method === 'data.snapshot').length;
+  const urls = () => context.TlcData.getTables().map(t => t.url);
+  snapshot = {tables: [{url: 'a'}]}; context.TlcData.invalidate(); await context.TlcData.load();
+  assert.deepEqual(urls(), ['a']);
+  const asked = snapshots(); await context.TlcData.load();
+  assert.equal(snapshots(), asked, 'not asked again until invalidated');
+  let release; snapshotGate = new Promise(resolve => { release = resolve; }); snapshot = {tables: [{url: 'b'}]};
+  context.TlcData.invalidate(); const reading = context.TlcData.load();
+  assert.deepEqual(urls(), ['a'], 'the data it had, while the new is read');
+  release(); await reading;
+  assert.deepEqual(urls(), ['b']);
   assert.throws(() => API.libs.io('https://evil.test/one'));
   let updates = 0, done = 0;
   await API.jobs.run('one', {}, {onUpdate: () => updates++, onDone: () => done++});

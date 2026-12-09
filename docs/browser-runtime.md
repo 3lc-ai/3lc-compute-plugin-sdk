@@ -1,6 +1,6 @@
 # Plugin browser runtime
 
-This guide describes the SDK 0.7.0 frame runtime and protocol 1. It supplements
+This guide describes the SDK 0.8.0 frame runtime and protocol 1. It supplements
 [the Python author guide](plugin-guide.md) and the [typed API](api.md).
 It requires a Compute host serving this SDK runtime and a Hub implementing the
 frame bridge. Installing a newer SDK in a plugin alone does not upgrade the host.
@@ -58,9 +58,13 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | Surface | Purpose |
 | --- | --- |
 | `http.request(url, options)` | Authenticated, host-mediated request to an allowed Compute route; returns a Response |
-| `jobs.start/run/track/list/on/connect` | Shared job lifecycle and subscriptions; automatically installed |
+| `jobs.start/run/track/list/watch/on/connect` | Shared job lifecycle and subscriptions; automatically installed |
 | `jobs.cancel(jobId)` | Cancel at once; resolves the compute's `{cancelled}` |
 | `jobs.confirmCancel(jobId)` | The Hub's stop dialog; resolves what the person chose (`{status: 'dismissed'}` when they keep the job) |
+| `jobs.mine()` | The `owner` labels the signed-in person's jobs carry, to show a job as theirs |
+| `jobs.hidden()` | The ids of the plugin's jobs the person hid from the job lists, in this browser |
+| `jobs.hide(jobIds, hidden)` | Hides the plugin's jobs from the job lists (`hidden` false: shows them again); resolves the hidden ids after |
+| `pluginId` | This page's plugin id |
 | `pickers.table()` | Host table picker; URL or null on dismissal |
 | `credentials.choose/remembered` | Select or recall a credential identifier, never a secret |
 | `storage.choose/remembered` | Select or recall the keyless Connection jobs reach project storage through (`[runtime] storage_connections`) |
@@ -137,9 +141,10 @@ frame's own height. The frame's address carries the Hub page's query and hash an
 `nav.state` and Back/Forward change them, so `location.search` reads the current state. Build links
 people open with `nav.href`, never from `location`.
 
-Declare only necessary capabilities. They enable specific bridge operations, not
-arbitrary proxying, credentials, socket emission or authorization bypass. The host
-may still refuse the request based on identity, ownership or deployment policy.
+Declare only necessary capabilities. They enable specific bridge operations, or (`keep`,
+below) a way of being shown, never arbitrary proxying, credentials, socket emission or
+authorization bypass. The host may still refuse the request based on identity, ownership
+or deployment policy.
 
 ## Long-running jobs and reconnects
 
@@ -159,6 +164,10 @@ await API.jobs.run('my-plugin', parameters, {
 await API.jobs.cancel(jobId);
 ```
 
+A page that lists its plugin's jobs writes the Hub's `<tlc-job-list>`, or keeps its own list
+with `watch(pluginId, onJobs)`, which reads the jobs, follows their updates and reads them again
+after a reconnect (the author guide, "The page lists its plugin's jobs").
+
 `run` subscribes before starting and buffers events that arrive before the start
 response. `track` and `on` return unsubscribe functions. Render by job ID and make
 terminal rendering idempotent: list snapshots and live events can overlap. A
@@ -171,6 +180,13 @@ Plugins use `API.libs.io` or the job helpers; never create their own ticket rene
 loop or put a bearer token in Socket.IO auth. An expired viewer lease may disconnect
 the viewer, but must not cancel a running job. The worker owns job execution.
 
+Back to the Hub from another site, the browser may show the page from its back/forward
+cache instead of loading it again. The runtime connects it to the Hub again by itself: its
+sockets close while the page is away and connect when it is back, which refreshes its jobs as
+any reconnect does, and a theme or run-target change made meanwhile arrives as usual. A call
+made in that moment waits for the Hub; one the Hub had not answered when the person left is
+refused with `closed`.
+
 Navigation, page disposal, browser sleep, socket disconnect, renewal failure and
 closing the Hub are **not cancellation requests**. Dispose listeners, local timers,
 observers and mounted widgets. Do not call `jobs.cancel` from cleanup, unload,
@@ -178,6 +194,92 @@ visibilitychange or error handlers. Register widget `destroy()` with `onDispose`
 A Python job must cooperate with explicit cancellation through `JobContext`, report
 progress/results through the durable job lifecycle, and avoid tying task lifetime
 to the HTTP request or socket lifetime. See the author guide for Python examples.
+
+## Kept pages
+
+A page may ask the Hub to keep it. When the person goes elsewhere in the Hub, a kept page
+is hidden instead of unloaded; when they come back, it is shown again as they left it, with
+its inputs, scroll position and running jobs, and without loading again.
+
+```toml
+[ui]
+capabilities = ["keep"]
+```
+
+The Hub decides. `API.has('keep')` is true when this page may be kept. A Hub that keeps no
+pages, and a Compute Service that does not pass the request on, leave the page loading
+afresh every time, as before; nothing below happens then.
+
+A kept page learns that it was hidden and shown again through page visibility, the web's own
+signal: `document.hidden` and `document.visibilityState` say `hidden` while the Hub hides the
+page or the browser hides the tab, and `visibilitychange` fires exactly when that changes.
+The runtime's `whenVisible` polls pause on it. Refresh what may have changed meanwhile when
+the page is visible again:
+
+```javascript
+const API = window.PLUGIN_API;
+function onVisibility() {
+  if (!document.hidden) refreshTables();
+}
+document.addEventListener('visibilitychange', onVisibility);
+API.lifecycle.onDispose(() => document.removeEventListener('visibilitychange', onVisibility));
+```
+
+While hidden, the page keeps running: its jobs, sockets and timers go on, and it still hears
+run-target and theme changes. What would reach the person waits: a question, a picker or a
+chooser is refused with `busy`, as when another of the Hub's dialogs is open, and `nav.go`
+is refused. Hidden is not a cancellation request: never cancel a job on `visibilitychange`.
+The Hub may still end a hidden page (too many kept, the plugin updated, a sign-out); that is
+an ordinary unload, and the page recovers its jobs with `jobs.list` when it loads again.
+
+### The form comes back
+
+When a kept page loads again all the same (a reload, the Hub ending it while hidden), its form
+is filled in as the person left it. The Hub keeps the form for the browser tab, until sign-out.
+The runtime does this for every field in the page with a `name`, or else an `id`, inside a
+`<form>` element or not: inputs, selects, text areas and form-associated elements such as
+`<tlc-table-field>`. What the page draws from its fields (a percentage beside a slider, a bar) is
+not a field; it follows from them. It leaves out passwords, files,
+hidden inputs, buttons, and any field marked `autocomplete="off"`; mark a field that way when its
+value should not outlive the page.
+
+After the page's scripts have run, each value goes back into its field, if the field still takes
+it (an option that is gone, or a number out of range, leaves the field as the page set it). Then
+each field that changed fires `input` and `change`, in the form's order, so what the page works out
+from its fields (a total, a preview, a button's state) follows without code of its own. A page
+that opens with a query (`?table=…`) starts from the query, not from a form kept under another.
+
+Name the fields after the run body's keys, and send the form as it is:
+
+```html
+<input type="number" name="seed" value="42">
+```
+
+```javascript
+await API.jobs.run('my-plugin', API.state.values(), {onUpdate: render});
+```
+
+`API.state.values()` gives the named fields (not the ones with only an `id`): a number for a
+number or range input (`null` when empty), `true`/`false` for a single checkbox, the checked
+values for several checkboxes of one name, the chosen value of a radio group (`null` when none),
+the selected values of a multiple select, and the text of anything else.
+
+### Reset
+
+A kept page gets a Reset button in its heading, the same on every page: put the page's title in
+the shared heading, as every page should.
+
+```html
+<header class="plugin-page-heading">
+  <h1>Split table</h1>
+  <p>Divide a table into train, validation and test sets.</p>
+</header>
+```
+
+The button shows while the form differs from how the page started. It clears the kept form and
+loads the page again, as it was when the person first opened it; running jobs are left alone.
+The page writes no code for it. `python -m tlc_plugin_sdk.lint` reports a page that asks for
+`keep` and has no shared heading (`keep-without-heading`).
 
 ## Migration and release checklist
 
