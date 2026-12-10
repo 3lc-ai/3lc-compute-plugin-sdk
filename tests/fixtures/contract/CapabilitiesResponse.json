@@ -274,7 +274,8 @@
           "like_node",
           "for_plugin"
         ]
-      }
+      },
+      "agent_tls": "agent"
     },
     "deployments": {
       "certificate": "provider",

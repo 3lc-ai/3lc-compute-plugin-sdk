@@ -188,7 +188,7 @@ class _Nodes(InfrastructurePlugin, NodeProvider):
 
         render_node_script(request, layout=USER, default_compute_spec="3lc-compute")
         return CreateNodeResponse(
-            provider_id=f"p-{request.node_id}", agent_url="http://box:8800", storage_access="ambient"
+            provider_id=f"p-{request.node_id}", agent_url="https://box:8800", storage_access="ambient"
         )
 
     def node_state(self, provider_id: str) -> NodeStateResponse:
@@ -451,10 +451,40 @@ def test_the_scripts_a_provider_renders_are_checked_against_the_schemes_it_decla
     assert report.ok and _SCHEMES_CHECK not in {c.name for c in report.checks}
 
 
+def test_node_conformance_refuses_a_plain_http_agent_url(tmp_path: Path) -> None:
+    class Plain(_Nodes):
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            answer = super().create_node(request)
+            answer.agent_url = "http://box:8800"
+            return answer
+
+    report = check_provider(Plain(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
+    assert [check.name for check in report.failures()] == ["lifecycle: the agent_url is https"]
+
+
+def test_a_provider_whose_platform_ends_tls_is_created_in_that_mode(tmp_path: Path) -> None:
+    seen: list[CreateNodeRequest] = []
+
+    class Proxied(_Nodes):
+        def capabilities(self) -> CapabilitiesResponse:
+            caps = super().capabilities()
+            assert caps.nodes is not None
+            caps.nodes.agent_tls = "provider"
+            return caps
+
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            seen.append(request)
+            return super().create_node(request)
+
+    report = check_provider(Proxied(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
+    assert report.ok, report.text()
+    assert seen and all(r.agent_tls is not None and r.agent_tls.mode == "provider" for r in seen)
+
+
 def test_node_conformance_refuses_a_provider_that_skips_shared_boot(tmp_path: Path) -> None:
     class NoBoot(_Nodes):
         def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
-            return CreateNodeResponse(provider_id="p-1", agent_url="http://box:8800")
+            return CreateNodeResponse(provider_id="p-1", agent_url="https://box:8800")
 
     report = check_provider(NoBoot(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
     assert any(not check.ok and "renders the shared boot" in check.name for check in report.checks)

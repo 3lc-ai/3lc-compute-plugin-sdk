@@ -85,6 +85,9 @@ __all__ = [
     "NEVER_FORWARD_ENV",
     "NODE_STAGES",
     "TERMINATE_ENV",
+    "TLS_CERT_ENV",
+    "TLS_KEY_ENV",
+    "TLS_MODE_ENV",
     "USER",
     "WORKER_ENV_NAMES_ENV",
     "BootProgress",
@@ -114,6 +117,12 @@ _TERMINATE_ATTEMPT_S = 90
 _DIRECTIVES = frozenset({CORE_SPEC_ENV, AGENT_WHEEL_URLS_ENV})
 # The agent's terminate command. The script sets it whenever it writes a terminate script.
 TERMINATE_ENV = "TLC_NODE_TERMINATE_CMD"
+#: How the agent serves TLS (``agent`` or ``provider``), and in the ``agent`` mode its certificate and
+#: private key, base64 DER on one line each. Set from the request's ``agent_tls`` alone.
+TLS_MODE_ENV = "TLC_NODE_TLS_MODE"
+TLS_CERT_ENV = "TLC_NODE_TLS_CERT"
+TLS_KEY_ENV = "TLC_NODE_TLS_KEY"
+_TLS_ENV = frozenset({TLS_MODE_ENV, TLS_CERT_ENV, TLS_KEY_ENV})
 # Bind addresses that mean every interface: a process on the machine reaches such an agent on the loopback.
 _EVERY_INTERFACE = frozenset({"0.0.0.0", "::"})
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]*$|^::[A-Za-z0-9.:]*$")
@@ -299,13 +308,16 @@ USER = NodeLayout(
 
 
 def _excluded_names(drop_env: Sequence[str]) -> tuple[str, ...]:
-    """Names removed from both supplied values and an inherited launch shell."""
+    """Names removed from both supplied values and an inherited launch shell; the TLS names are never among them."""
     return tuple(
         sorted(
-            _DIRECTIVES
-            | NEVER_FORWARD_ENV
-            | {env_key(name) for name in drop_env}
-            | {WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV}
+            (
+                _DIRECTIVES
+                | NEVER_FORWARD_ENV
+                | {env_key(name) for name in drop_env}
+                | {WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV}
+            )
+            - _TLS_ENV
         )
     )
 
@@ -342,6 +354,12 @@ def node_environment(
     carries the environment (a container's) passes this to it; the script reads the same through
     :func:`render_node_script`.
 
+    The request's ``agent_tls`` becomes :data:`TLS_MODE_ENV`, and in the ``agent`` mode :data:`TLS_CERT_ENV`
+    and :data:`TLS_KEY_ENV`. Those names come from ``agent_tls`` alone: an entry of the same name anywhere
+    else is left out, and without ``agent_tls`` there is none, so the agent refuses to start. The key is a
+    secret of the token's class: it is in the environment only, never in the script of a layout that
+    inherits its environment or starts no agent.
+
     Raises:
         InvalidBootInput: For a name that is not an environment variable's, or a value with a NUL character.
     """
@@ -356,6 +374,12 @@ def node_environment(
         "TLC_NODE_IDLE_TTL_S": str(int(ttl)) if math.isfinite(ttl) else "1800",
         **(env or {}),
     }
+    merged = {key: value for key, value in merged.items() if key not in _TLS_ENV}
+    tls = request.agent_tls
+    if tls is not None:
+        merged[TLS_MODE_ENV] = tls.mode
+        if tls.mode == "agent":
+            merged[TLS_CERT_ENV], merged[TLS_KEY_ENV] = tls.certificate, tls.key
     dropped = set(_excluded_names(drop_env))
     kept: dict[str, str] = {}
     for key, value in merged.items():

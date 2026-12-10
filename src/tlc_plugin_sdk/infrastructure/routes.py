@@ -588,6 +588,22 @@ def _check_options(plugin: InfrastructurePlugin, data: Any) -> None:
         raise InvalidRequest(msg, remedy="Send the options this provider declares, each within its field's rules.")
 
 
+def _check_agent_tls(plugin: InfrastructurePlugin, req: CreateNodeRequest) -> None:
+    """Refuse a node request without ``agent_tls``, or in another mode than the provider declares.
+
+    A node agent never serves its token unencrypted: the ``agent`` mode behind a platform that ends TLS
+    would not answer, and the ``provider`` mode on a provider that does not end it would serve plain HTTP.
+    """
+    nodes = plugin.capabilities().nodes
+    declared = nodes.agent_tls if nodes is not None else "agent"
+    if req.agent_tls is None:
+        msg = "The create call needs agent_tls"
+        raise InvalidRequest(msg, remedy=f"Send agent_tls in the mode this provider declares ({declared!r}).")
+    if req.agent_tls.mode != declared:
+        msg = f"This provider's node agents take agent_tls mode {declared!r}, not {req.agent_tls.mode!r}"
+        raise InvalidRequest(msg, remedy="Send agent_tls in the mode the provider's capabilities declare.")
+
+
 def _node_answer(plugin: InfrastructurePlugin, said: CreateNodeResponse | NodeStateResponse) -> dict[str, Any]:
     """A node answer as sent: a fact or row list that breaks its bounds is left out, never the answer.
 
@@ -609,9 +625,11 @@ def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         req = answer(plugin, lambda: CreateNodeRequest.from_dict(data))
         if not req.node_id or not req.token:
             raise ProviderHTTPError(400, "The create call needs both a node_id and a token", "invalid_request")
-        answer(plugin, lambda: _check_options(plugin, data), secrets=[req.token])
+        secrets = [req.token, req.agent_tls.key if req.agent_tls is not None else ""]
+        answer(plugin, lambda: _check_agent_tls(plugin, req), secrets=secrets)
+        answer(plugin, lambda: _check_options(plugin, data), secrets=secrets)
         # The provider only receives a node request; deployment tokens use the deployment route.
-        return answer(plugin, lambda: _node_answer(plugin, provider.create_node(req)), secrets=[req.token])
+        return answer(plugin, lambda: _node_answer(plugin, provider.create_node(req)), secrets=secrets)
 
     return [_create_node]
 

@@ -22,17 +22,22 @@ from tlc_plugin_sdk.infrastructure.node_boot import (
     CONTAINER,
     MACHINE,
     NODE_STAGES,
+    TLS_CERT_ENV,
+    TLS_KEY_ENV,
+    TLS_MODE_ENV,
     USER,
     InvalidBootInput,
     NodeLayout,
     node_environment,
     read_boot_console,
+    render_node_agent_start,
     render_node_script,
 )
 from tlc_plugin_sdk.infrastructure.testing import assert_node_script
-from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest
+from tlc_plugin_sdk.infrastructure.types import AgentTls, CreateNodeRequest
 
 _TOKEN = "tlc_node_" + "t" * 32
+_TLS = AgentTls(mode="agent", certificate="MIIBcert" + "C" * 40, key="MIGHkey" + "K" * 40)
 _PASSWORD = "it's $ecret"
 _GOLDEN = Path(__file__).parent / "fixtures" / "node_boot"
 _LAYOUTS = {"machine": MACHINE, "container": CONTAINER, "user": USER}
@@ -54,6 +59,7 @@ def _request(**overrides: Any) -> CreateNodeRequest:
         "token": _TOKEN,
         "env": {"TLC_RUNTIME_CONFIG": "prod", **_STAGING_ENV},
         "compute_spec": "3lc-compute==1.3.0.dev5",
+        "agent_tls": _TLS,
     }
     fields.update(overrides)
     return CreateNodeRequest(**fields)
@@ -321,6 +327,9 @@ def test_the_agent_environment_drops_directives_and_named_variables() -> None:
         "A": "2",
         "TLC_NODE_TOKEN": _TOKEN,
         "TLC_NODE_IDLE_TTL_S": "1800",
+        TLS_MODE_ENV: "agent",
+        TLS_CERT_ENV: _TLS.certificate,
+        TLS_KEY_ENV: _TLS.key,
         "TLC_NODE_WORKER_ENV_NAMES": "[]",
         "TLC_NODE_COPY_ENV_NAMES": "[]",
     }
@@ -740,3 +749,46 @@ def test_the_console_reads_back_stages_gpus_and_the_exit_code() -> None:
     assert restarted.history == ("initializing", "installing uv") and restarted.gpus == ()
     unknown = read_boot_console("3LC_BOOT failed: somewhere else (exit 2)")
     assert unknown.failed and unknown.failed_stage == "" and unknown.detail == "The boot script failed (exit 2)."
+
+
+# ── the agent's TLS ──────────────────────────────────────────────────────────
+
+
+def test_the_agent_tls_of_the_request_is_in_the_agent_environment_and_nothing_else_sets_it() -> None:
+    planted = {TLS_MODE_ENV: "provider", TLS_CERT_ENV: "planted", TLS_KEY_ENV: "planted"}
+    env = node_environment(
+        _request(env={**_STAGING_ENV, **planted}), env=planted, settings_env=planted, drop_env=[TLS_KEY_ENV]
+    )
+    assert (env[TLS_MODE_ENV], env[TLS_CERT_ENV], env[TLS_KEY_ENV]) == ("agent", _TLS.certificate, _TLS.key)
+
+    provider = node_environment(_request(agent_tls=AgentTls(mode="provider"), env=planted))
+    assert provider[TLS_MODE_ENV] == "provider" and TLS_CERT_ENV not in provider and TLS_KEY_ENV not in provider
+
+    none = node_environment(_request(agent_tls=None, env=planted))
+    assert not {TLS_MODE_ENV, TLS_CERT_ENV, TLS_KEY_ENV} & set(none), "without agent_tls the agent refuses to start"
+
+
+def test_the_agent_key_travels_only_where_the_token_does() -> None:
+    machine = _render(layout=MACHINE)
+    assert f"export {TLS_KEY_ENV}={_TLS.key}\n" in machine and f"export {TLS_MODE_ENV}=agent\n" in machine
+    for layout in (CONTAINER, USER):
+        script = _render(layout=layout)
+        assert _TLS.key not in script and _TOKEN not in script, layout
+    start = render_node_agent_start(_request(), host="0.0.0.0")
+    assert f"export {TLS_KEY_ENV}={_TLS.key}\n" in start and f"export {TLS_CERT_ENV}={_TLS.certificate}\n" in start
+
+
+def test_a_container_keeps_the_tls_it_was_given_and_unsets_one_it_was_not() -> None:
+    def kept(script: str) -> str:
+        return script.split("case $_tlc_inherited_name in ")[1].split(")")[0]
+
+    assert TLS_KEY_ENV in kept(_render(layout=CONTAINER)), "the names its platform supplies are kept"
+    bare = _render(_request(agent_tls=None), layout=CONTAINER)
+    assert TLS_KEY_ENV not in kept(bare), "an inherited TLS variable the request did not send is unset"
+
+
+def test_the_agent_key_is_never_a_name_workers_or_copy_tools_may_inherit() -> None:
+    with pytest.raises(InvalidBootInput):
+        node_environment(_request(), worker_env=[TLS_KEY_ENV])
+    with pytest.raises(InvalidBootInput):
+        node_environment(_request(), copy_env=[TLS_CERT_ENV])

@@ -94,7 +94,7 @@ Every request and answer is JSON. The SDK's wire types are plain dataclasses wit
   above the plugin reads either. A value the host or the Hub acts on is a typed field, and a value
   only the plugin's own page needs is served by the plugin's own routes, which the host proxies
   and never calls.
-- Secret-bearing fields (`CreateNodeRequest.token`, `DeploymentBootstrap.token`,
+- Secret-bearing fields (`CreateNodeRequest.token`, `AgentTls.key`, `DeploymentBootstrap.token`,
   `IdentityToken.token`, `SecretToken.secret`) never appear in a type's `repr`.
 - New optional fields and new operations may be added in a later minor version without a change
   from a provider that does not use them. Nothing in a request is ever required of a provider that
@@ -151,7 +151,8 @@ Request checks the SDK makes before a provider's method runs, each answered 400
 - `GET /infra/connection/node-access`: `storage_roots`, when given, is a JSON list.
   `POST /infra/connection/node-access`: `storage_roots` is a list and `storage_access`, when given,
   an object.
-- `POST /infra/nodes`: `node_id` and `token` are both set.
+- `POST /infra/nodes`: `node_id` and `token` are both set, and `agent_tls` is set in the mode
+  `nodes.agent_tls` declares, with a certificate and key in base64 on one line for `agent`.
 - `POST /infra/catalog`: `purpose` is `gpu_node`, `cpu_node` or `deployment`.
 - `POST /infra/deployments/check`: `label` is set. `POST /infra/deployments/prepare` and
   `POST /infra/deployments`: `deployment_id` is set. `POST /infra/deployments`: a
@@ -399,7 +400,8 @@ values before it truncates.
 
 `detail` and `remedy` are scrubbed of the plugin's `secret_values()` (by default, the settings
 layer's secrets), of the request's credential (`secret_values()` of the resolved credential, the
-identity token) and of the request's own secrets (a node token, a bootstrap token). Values shorter
+identity token) and of the request's own secrets (a node token, a node agent's key, a bootstrap
+token). Values shorter
 than four characters are not scrubbed.
 
 `CredentialExpired` is for a credential that was valid when the call started and stopped being so
@@ -517,8 +519,9 @@ exactly when `node_storage` is `option`.
 types), `type_label` ("Machine"), `pricing` (`on_demand`, `spot`; default `["on_demand"]`),
 `storage_access` (how nodes reach storage: `identity`, `ambient`), `type_connections` (node
 type to Connection id, for a provider whose node types each have a credential of their own),
-`options` (a list of `FormField`: the provider's own choices for one node, section 8.3) and
-`create_page` (`CreatePage` or `null`, section 8.5).
+`options` (a list of `FormField`: the provider's own choices for one node, section 8.3),
+`create_page` (`CreatePage` or `null`, section 8.5) and `agent_tls` (where TLS to the node agent
+ends: `agent`, the default, or `provider`; section 8.6).
 
 `DeploymentCapabilities`: `certificate` (`machine`: the machine obtains its certificates;
 `provider`: the provider issues them, in a launcher's zone), `shared_ingress` (`check` answers an
@@ -681,11 +684,12 @@ A provider that starts nodes adds `NodeProvider` and declares `nodes`.
 | `storage_roots` | list of `StorageRoot` | What the node's identity should at least reach. |
 | `storage_id` | `str` | Provider storage to attach (a network volume). |
 | `options` | `dict[str, str]` | The values chosen for `nodes.options`, by field key (section 8.3). |
+| `agent_tls` | `AgentTls` | How the node agent serves TLS (section 8.6). Required; its `key` is scrubbed from error answers. |
 
 `StorageRoot` is `{url, access, role}` with `access` `read` or `read_write` (default) and `role`
 `project_root` (default), `scan` or `data`.
 
-`CreateNodeResponse`: `provider_id` (required), `agent_url`, `token`, `detail`, `identity` (the
+`CreateNodeResponse`: `provider_id` (required), `agent_url` (`https`, section 8.6), `token`, `detail`, `identity` (the
 node identity attached, for display), `storage_access` (`identity`, `ambient` or `none`), and the
 node's facts and rows (section 8.2).
 
@@ -919,6 +923,36 @@ opened for:
 
 The SDK refuses a declaration that lists an intent twice or one the contract does not define. A
 host reading capabilities drops an intent it does not know.
+
+### 8.6 The node agent's TLS
+
+A host talks to a node agent over verified HTTPS only: the agent's token, the owner's 3LC credential
+the agent hands to its workers and every job's traffic cross that connection. A provider declares
+where TLS ends in `nodes.agent_tls`, and the host decides each node's mode from it before the node
+exists and sends it as `CreateNodeRequest.agent_tls`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mode` | `agent` or `provider` | As `nodes.agent_tls` declares. |
+| `certificate` | `str` | `agent` only: the agent's certificate, DER in base64 on one line. |
+| `key` | `str` | `agent` only: its private key, PKCS #8 DER in base64 on one line. A secret of the token's class. |
+
+- **`agent`** (the default). The host mints a certificate and key for each node and pins exactly that
+  certificate: it trusts no other, whatever the address. The agent serves TLS with them on its port.
+  The provider answers an `https://` `agent_url`; an address or port of its own is fine, since the
+  certificate, not the name, is what the host checks.
+- **`provider`**. The provider's platform ends TLS in front of the agent (an HTTPS proxy) and forwards
+  plain HTTP to it inside the platform. `agent_url` is an `https://` URL on a DNS name whose
+  certificate is publicly trusted; the host checks it as a browser would.
+
+`node_environment` puts the mode in `TLC_NODE_TLS_MODE`, and in the `agent` mode the certificate and
+key in `TLC_NODE_TLS_CERT` and `TLC_NODE_TLS_KEY`, beside `TLC_NODE_TOKEN`. Those names come from
+`agent_tls` alone: an entry of the same name in `env`, `settings_env` or the provider's additions is
+left out, and an agent without a mode does not start. The key travels only where the token does: in a
+cloud machine's first-boot data, a container's environment, or the ssh session that starts the agent
+on a machine of the user's own. It is not in the script of a layout that inherits its environment or
+starts no agent, never reaches a worker or a copy tool, and is scrubbed from error answers. There is
+no switch that turns verification off, and no plain HTTP mode.
 
 ## 9. Deployments
 

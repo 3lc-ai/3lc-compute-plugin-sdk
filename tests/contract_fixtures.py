@@ -35,6 +35,7 @@ from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
     AccessMethod,
     AccountSchema,
+    AgentTls,
     BundleRequest,
     CapabilitiesResponse,
     Catalog,
@@ -220,6 +221,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
             compute_spec="3lc-compute==1.3.0",
             storage_roots=_ROOTS,
             options={"image": "fake-os-2", "disk_gb": "100"},
+            agent_tls=AgentTls(mode="agent", certificate="ZXhhbXBsZS1jZXJ0aWZpY2F0ZQ==", key="ZXhhbXBsZS1rZXk="),
         )
         r.call("POST", "/infra/nodes", "CreateNodeResponse", body=node.to_dict(), request="CreateNodeRequest")
         r.call("GET", "/infra/nodes/fake-node-1?diagnostics=true", "NodeStateResponse")
@@ -368,6 +370,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         ("StorageListing", "regions", "Region"),
     ):
         r.keep(name, f"{parent}.{key}[]", r.examples[parent]["example"][key][0])
+    r.keep("AgentTls", "CreateNodeRequest.agent_tls", r.examples["CreateNodeRequest"]["example"]["agent_tls"])
     r.keep("NodeSize", "CreateNodeResponse.size", r.examples["CreateNodeResponse"]["example"]["size"])
     listed = r.examples["StorageItem"]["example"]
     r.keep("StorageAccess", "StorageItem.access", listed["access"])
@@ -759,6 +762,7 @@ class _RunPod(_StorageDeclared, NodeProvider, CatalogFacet):
             types=["NVIDIA GeForce RTX 4090", "NVIDIA RTX A6000"],
             type_label="GPU",
             pricing=["on_demand", "spot"],
+            agent_tls="provider",
         ),
     )
 

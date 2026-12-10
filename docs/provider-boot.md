@@ -9,6 +9,10 @@ UTF-8 channel limit; oversize scripts fail before cloud submission. Environment 
 and the provider's `env`, in that order. Boot directives and host credential names are removed. A provider
 supplies `drop_env` for its own credentials that must never be copied. Do not add cloud names to the SDK.
 The node's own `TLC_NODE_CREDENTIAL` remains available for the agent's deliberate worker identity handoff.
+The request's `agent_tls` becomes `TLS_MODE_ENV` (`TLC_NODE_TLS_MODE`) and, in the `agent` mode, `TLS_CERT_ENV`
+and `TLS_KEY_ENV`, from `agent_tls` alone; a provider cannot set, drop or forward them. The key travels where the
+token does: `MACHINE` scripts export it, `CONTAINER` and `USER` scripts never hold it, and `render_node_agent_start`
+carries it over the provider's ssh session. See `provider-contract.md`, section 8.6.
 `TERMINATE_ENV` names the terminate command; the renderer owns it when it writes a terminate script.
 
 Pass `worker_env` and `copy_env` as separate lists of exact environment names. The SDK emits JSON arrays

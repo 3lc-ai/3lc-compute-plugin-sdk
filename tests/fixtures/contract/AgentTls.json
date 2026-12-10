@@ -1,0 +1,9 @@
+{
+  "type": "AgentTls",
+  "route": "CreateNodeRequest.agent_tls",
+  "example": {
+    "mode": "agent",
+    "certificate": "ZXhhbXBsZS1jZXJ0aWZpY2F0ZQ==",
+    "key": "ZXhhbXBsZS1rZXk="
+  }
+}

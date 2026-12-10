@@ -87,6 +87,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     AccessMethod,
     AccountSchema,
     Address,
+    AgentTls,
     CapabilitiesResponse,
     Catalog,
     CatalogColumn,
@@ -288,6 +289,10 @@ def _ambient_only(path: str) -> bool:
 #: The bootstrap token the deployment checks send: shaped like one the Config Service mints, so a provider
 #: that refuses anything else as a token still launches.
 _CONFORMANCE_BOOT_TOKEN = "tlc_boot_conformance_bootstrap_token"
+#: The agent certificate and key the node checks send, base64 on one line as a host sends them. Not a real key:
+#: the SDK and a provider only carry it.
+_CONFORMANCE_TLS_CERT = "Y29uZm9ybWFuY2UtYWdlbnQtY2VydGlmaWNhdGU="
+_CONFORMANCE_TLS_KEY = "Y29uZm9ybWFuY2UtYWdlbnQtcHJpdmF0ZS1rZXk="
 
 
 @dataclass
@@ -429,6 +434,13 @@ class _Run:
     def default_node_type(self) -> str:
         types_ = self.caps.nodes.types if self.caps.nodes is not None else []
         return self.node_type or (types_[0] if types_ else "")
+
+    def agent_tls(self) -> AgentTls:
+        """What a node is created with: the TLS mode the provider declares, with a certificate and key for ``agent``."""
+        mode = self.caps.nodes.agent_tls if self.caps.nodes is not None else "agent"
+        if mode == "provider":
+            return AgentTls(mode="provider")
+        return AgentTls(mode="agent", certificate=_CONFORMANCE_TLS_CERT, key=_CONFORMANCE_TLS_KEY)
 
     def node_options(self) -> dict[str, str]:
         """The options a node is created and checked with: the ones given, else each declared default."""
@@ -680,6 +692,7 @@ class _Run:
             r.status_code == 400,
             self.status_detail(r),
         )
+        tls = self.agent_tls()
         body = CreateNodeRequest(
             node_id="conformance-1",
             node_type=node_type,
@@ -687,8 +700,15 @@ class _Run:
             owner="conformance",
             host_id="conformance",
             options=self.node_options(),
+            agent_tls=tls,
         ).to_dict()
-        from tlc_plugin_sdk.infrastructure.node_boot import rendered_boots
+        r = self.call("POST", "/infra/nodes", json_body={k: v for k, v in body.items() if k != "agent_tls"})
+        self.check(
+            "lifecycle: POST /infra/nodes without agent_tls answers 400",
+            r.status_code == 400,
+            self.status_detail(r),
+        )
+        from tlc_plugin_sdk.infrastructure.node_boot import TLS_CERT_ENV, TLS_KEY_ENV, TLS_MODE_ENV, rendered_boots
 
         with rendered_boots() as boots:
             r = self.call("POST", "/infra/nodes", json_body=body)
@@ -700,11 +720,29 @@ class _Run:
                 self.check("lifecycle: node boot script conforms", False, str(exc))
             else:
                 self.check("lifecycle: node boot script conforms", True)
+            expected: dict[str, str] = {TLS_MODE_ENV: tls.mode}
+            if tls.mode == "agent":
+                expected |= {TLS_CERT_ENV: tls.certificate, TLS_KEY_ENV: tls.key}
+            self.check(
+                "lifecycle: the node agent's environment carries the request's agent_tls",
+                all(boot.environment.get(name) == value for name, value in expected.items()),
+                ", ".join(sorted(name for name in expected if boot.environment.get(name) != expected[name])),
+            )
+            if boot.layout.inherit_env or boot.layout.start == "none":
+                self.check(
+                    "lifecycle: a script that does not carry the agent's environment holds no agent key",
+                    tls.key not in boot.script or not tls.key,
+                )
         created = CreateNodeResponse.from_dict(self.body(r))
         if not self.check("lifecycle: POST /infra/nodes answers 201", r.status_code == 201, self.status_detail(r)):
             return
         self.check("lifecycle: create answers provider_id", bool(created.provider_id), r.text[:200])
         self.check("lifecycle: create answers agent_url", bool(created.agent_url), r.text[:200])
+        self.check(
+            "lifecycle: the agent_url is https",
+            created.agent_url.startswith("https://"),
+            created.agent_url[:120],
+        )
         self.check(
             "lifecycle: the create answer round-trips through CreateNodeResponse",
             CreateNodeResponse.from_dict(created.to_dict()) == created,
@@ -799,6 +837,7 @@ class _Run:
             host_id="conformance",
             idle_ttl_s=UNATTENDED_IDLE_TTL_S,
             options=self.node_options(),
+            agent_tls=self.agent_tls(),
         ).to_dict()
         r = self.call("POST", "/infra/nodes", json_body=body)
         if not self.check(
@@ -2103,7 +2142,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             rows.append(DetailRow(label="Disk", value=f"{request.options['disk_gb']} GB, billed by Fake"))
         node["response"] = CreateNodeResponse(
             provider_id=provider_id,
-            agent_url=f"http://fake:{request.agent_port}",
+            agent_url=f"https://fake:{request.agent_port}",
             pricing=node["pricing"],
             hourly_rate=0.5 if node["pricing"] == "spot" else 1.5,
             currency="USD",

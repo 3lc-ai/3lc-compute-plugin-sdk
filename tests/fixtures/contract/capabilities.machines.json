@@ -35,7 +35,8 @@
       "type_connections": {
         "lab-gpu-2": "0b9d0c53-5d0f-4a51-9b0e-0c5a2f1d7e11"
       },
-      "options": []
+      "options": [],
+      "agent_tls": "agent"
     },
     "operations": [
       "node.create",
