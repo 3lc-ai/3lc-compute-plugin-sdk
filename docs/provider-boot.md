@@ -11,8 +11,10 @@ supplies `drop_env` for its own credentials that must never be copied. Do not ad
 The node's own `TLC_NODE_CREDENTIAL` remains available for the agent's deliberate worker identity handoff.
 The request's `agent_tls` becomes `TLS_MODE_ENV` (`TLC_NODE_TLS_MODE`) and, in the `agent` mode, `TLS_CERT_ENV`
 and `TLS_KEY_ENV`, from `agent_tls` alone; a provider cannot set, drop or forward them. The key travels where the
-token does: `MACHINE` scripts export it, `CONTAINER` and `USER` scripts never hold it, and `render_node_agent_start`
-carries it over the provider's ssh session. See `provider-contract.md`, section 8.6.
+token does, and no further: a `MACHINE` script sets the three names on the agent's start command alone, not
+exported, so the install, the `before_agent` lines and the deadline watcher never see the key; `CONTAINER` and
+`USER` scripts never hold it (a container's platform environment carries it); and `render_node_agent_start` sets
+them on its `exec` line in the provider's ssh session. See `provider-contract.md`, section 8.6.
 `TERMINATE_ENV` names the terminate command; the renderer owns it when it writes a terminate script.
 
 Pass `worker_env` and `copy_env` as separate lists of exact environment names. The SDK emits JSON arrays

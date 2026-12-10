@@ -202,7 +202,8 @@ class NodeLayout:
             container's main process). ``none``: stop once it is installed; the provider starts it.
         inherit_env: The agent's environment is already in the script's (a container's), so the script
             carries none of its values and its install reads the index credentials by name. Without it, a
-            script that starts the agent exports the environment, and one that does not (``start="none"``)
+            script that starts the agent exports the environment but for the TLS names, which it sets on the
+            agent's start command alone, and one that does not (``start="none"``)
             carries only the index credentials, for its install. Not with ``start="none"``.
         keep_venv: Keep an existing virtualenv and upgrade ``3lc-compute`` and ``3lc`` in it, instead of
             building it afresh.
@@ -357,8 +358,9 @@ def node_environment(
     The request's ``agent_tls`` becomes :data:`TLS_MODE_ENV`, and in the ``agent`` mode :data:`TLS_CERT_ENV`
     and :data:`TLS_KEY_ENV`. Those names come from ``agent_tls`` alone: an entry of the same name anywhere
     else is left out, and without ``agent_tls`` there is none, so the agent refuses to start. The key is a
-    secret of the token's class: it is in the environment only, never in the script of a layout that
-    inherits its environment or starts no agent.
+    secret of the token's class: a script that starts the agent sets the three on the agent's start command
+    alone (:func:`render_node_script`, :func:`render_node_agent_start`), so nothing else the script runs sees
+    them, and the script of a layout that inherits its environment or starts no agent holds none of them.
 
     Raises:
         InvalidBootInput: For a name that is not an environment variable's, or a value with a NUL character.
@@ -546,7 +548,16 @@ def _failure_block(layout: NodeLayout) -> str:
     return f"  setsid nohup /bin/bash -c {shlex.quote(end)} > /dev/null 2>&1 < /dev/null 3>&- &\n"
 
 
-def _start_block(layout: NodeLayout, host: str, port: int) -> str:
+def _tls_assignments(agent_env: Mapping[str, str]) -> str:
+    """The agent's TLS names as assignments in front of its start command: set for the agent alone.
+
+    Not exported, so the install, the ``before_agent`` lines and the deadline watcher never see the key.
+    Assignments, not ``env`` arguments, so the key is not on any process's command line.
+    """
+    return "".join(f"{key}={shlex.quote(agent_env[key])} " for key in sorted(_TLS_ENV) if key in agent_env)
+
+
+def _start_block(layout: NodeLayout, host: str, port: int, *, tls: str = "") -> str:
     address = _probe_address(host)
     command = node_agent_command(layout=layout, host=host, port=port)
     if layout.start == "none":
@@ -556,13 +567,13 @@ def _start_block(layout: NodeLayout, host: str, port: int) -> str:
         return (
             'stage="starting node agent"\nreport "$stage"\n'
             f"{shell_path(layout.python)} -c 'import tlc_compute.node_agent'\n"
-            f"exec {command} 3>&-\n"
+            f"{tls}exec {command} 3>&-\n"
         )
     log = shell_path(layout.agent_log)
     out = "> /dev/console" if layout.progress == "console" else ">&3"
     return f"""stage="starting node agent"
 report "$stage"
-nohup {command} >> {log} 2>&1 < /dev/null 3>&- &
+{tls}nohup {command} >> {log} 2>&1 < /dev/null 3>&- &
 agent_pid=$!
 # An agent that exits at once (a wrong build, a missing module) is otherwise invisible until the host's boot timeout.
 for _ in $(seq 1 30); do
@@ -687,8 +698,12 @@ def render_node_script(
         exports = "".join(
             f"export {key}={shlex.quote(agent_env[key])}\n" for key in (WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV)
         )
+    tls = ""
     if layout.start != "none" and not layout.inherit_env:
-        exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in sorted(agent_env.items()))
+        exports = "".join(
+            f"export {key}={shlex.quote(value)}\n" for key, value in sorted(agent_env.items()) if key not in _TLS_ENV
+        )
+        tls = _tls_assignments(agent_env)
     inline = layout.start == "none"
     index_flags, index_exports = index_install_flags(install_env if inline else agent_env, inline_credentials=inline)
     terminate, on_failure = "", ""
@@ -766,7 +781,7 @@ def render_node_script(
         + f"uv pip install --python {shell_path(layout.python)}{flags}{upgrade} {' '.join(targets)}\n"
         + gpu
         + snippet(before_agent)
-        + _start_block(layout, agent_host, int(request.agent_port))
+        + _start_block(layout, agent_host, int(request.agent_port), tls=tls)
     )
 
     script_size(script, max_bytes)
@@ -889,11 +904,14 @@ def render_node_agent_start(
     environment = node_environment(
         request, settings_env=settings_env, env=env, drop_env=drop_env, worker_env=worker_env, copy_env=copy_env
     )
-    exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in sorted(environment.items()))
+    exports = "".join(
+        f"export {key}={shlex.quote(value)}\n" for key, value in sorted(environment.items()) if key not in _TLS_ENV
+    )
     return (
         _unset_environment(drop_env)
         + exports
         + (f"export TLC_COMPUTE_UV={shell_path(layout.uv)}\n" if python is None else "")
+        + _tls_assignments(environment)
         + "exec "
         + node_agent_command(layout=layout, host=host, port=request.agent_port, python=python)
         + "\n"

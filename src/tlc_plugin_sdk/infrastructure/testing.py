@@ -733,6 +733,17 @@ class _Run:
                     "lifecycle: a script that does not carry the agent's environment holds no agent key",
                     tls.key not in boot.script or not tls.key,
                 )
+            elif tls.key:
+                outside = [
+                    line[:80]
+                    for line in boot.script.splitlines()
+                    if tls.key in line and (line.lstrip().startswith("export ") or "tlc_compute.node_agent" not in line)
+                ]
+                self.check(
+                    "lifecycle: the agent key is set on the agent's start command alone, never exported",
+                    not outside,
+                    f"{len(outside)} other line(s) hold it",
+                )
         created = CreateNodeResponse.from_dict(self.body(r))
         if not self.check("lifecycle: POST /infra/nodes answers 201", r.status_code == 201, self.status_detail(r)):
             return

@@ -42,9 +42,6 @@ export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'"'"'s $ecret'
 export TLC_NODE_PIP_INDEX_STAGING_URL=https://staging.example.test/simple
 export TLC_NODE_PIP_INDEX_STAGING_USERNAME=reader
 export TLC_NODE_PIP_INDEX_URLS=https://staging.example.test/simple
-export TLC_NODE_TLS_CERT=MIIBcertCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
-export TLC_NODE_TLS_KEY=MIGHkeyKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
-export TLC_NODE_TLS_MODE=agent
 export TLC_NODE_TOKEN=tlc_node_tttttttttttttttttttttttttttttttt
 export TLC_NODE_WORKER_ENV_NAMES='[]'
 export TLC_RUNTIME_CONFIG=prod
@@ -118,7 +115,7 @@ else
 fi
 stage="starting node agent"
 report "$stage"
-nohup "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 >> "/var/log/3lc-node-agent.log" 2>&1 < /dev/null 3>&- &
+TLC_NODE_TLS_CERT=MIIBcertCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC TLC_NODE_TLS_KEY=MIGHkeyKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK TLC_NODE_TLS_MODE=agent nohup "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 >> "/var/log/3lc-node-agent.log" 2>&1 < /dev/null 3>&- &
 agent_pid=$!
 # An agent that exits at once (a wrong build, a missing module) is otherwise invisible until the host's boot timeout.
 for _ in $(seq 1 30); do

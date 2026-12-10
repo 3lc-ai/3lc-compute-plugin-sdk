@@ -769,13 +769,56 @@ def test_the_agent_tls_of_the_request_is_in_the_agent_environment_and_nothing_el
 
 
 def test_the_agent_key_travels_only_where_the_token_does() -> None:
-    machine = _render(layout=MACHINE)
-    assert f"export {TLS_KEY_ENV}={_TLS.key}\n" in machine and f"export {TLS_MODE_ENV}=agent\n" in machine
     for layout in (CONTAINER, USER):
         script = _render(layout=layout)
         assert _TLS.key not in script and _TOKEN not in script, layout
+
+
+def _tls_prefix() -> str:
+    return f"{TLS_CERT_ENV}={_TLS.certificate} {TLS_KEY_ENV}={_TLS.key} {TLS_MODE_ENV}=agent "
+
+
+def test_a_machine_script_sets_the_agent_tls_on_the_agent_start_command_alone() -> None:
+    """Not exported: the install, the before_agent lines and the deadline watcher never see the key."""
+    machine = _render(layout=MACHINE, before_agent="echo before", terminate_command="echo end")
+    holding = [line for line in machine.splitlines() if _TLS.key in line]
+    assert len(holding) == 1 and holding[0].startswith(_tls_prefix() + "nohup "), holding
+    assert "tlc_compute.node_agent" in holding[0]
+    for name in (TLS_MODE_ENV, TLS_CERT_ENV, TLS_KEY_ENV):
+        assert f"export {name}=" not in machine, name
+    assert machine.index("echo before") < machine.index(holding[0]), "before_agent runs before, without it"
+    assert f"export TLC_NODE_TOKEN={_TOKEN}\n" in machine, "the rest of the agent environment is still exported"
+
+
+def test_an_exec_layout_without_an_inherited_environment_sets_the_tls_on_its_exec() -> None:
+    layout = dataclasses.replace(CONTAINER, inherit_env=False)
+    script = _render(layout=layout)
+    holding = [line for line in script.splitlines() if _TLS.key in line]
+    assert len(holding) == 1 and holding[0].startswith(_tls_prefix() + "exec "), holding
+
+
+def test_the_agent_start_fragment_sets_the_tls_on_its_exec_alone() -> None:
     start = render_node_agent_start(_request(), host="0.0.0.0")
-    assert f"export {TLS_KEY_ENV}={_TLS.key}\n" in start and f"export {TLS_CERT_ENV}={_TLS.certificate}\n" in start
+    holding = [line for line in start.splitlines() if _TLS.key in line]
+    assert len(holding) == 1 and holding[0].startswith(_tls_prefix() + "exec "), holding
+    assert f"export {TLS_KEY_ENV}=" not in start and f"export {TLS_MODE_ENV}=" not in start
+
+
+def test_the_agent_alone_gets_the_tls_from_its_start_line(tmp_path: Path) -> None:
+    """Run as bash: the agent's command sees the three names, a line before it does not."""
+    seen = tmp_path / "seen"
+    start = render_node_agent_start(_request(), host="0.0.0.0", python=str(tmp_path / "python"))
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/bash\nenv > {seen}\n")
+    fake.chmod(0o755)
+    before = tmp_path / "before"
+    assert _tls_prefix() in start
+    script = start.replace(_tls_prefix(), f"env > {before}\n{_tls_prefix()}", 1)
+    subprocess.run(["/bin/bash", "-c", script], check=True, env={"PATH": os.environ.get("PATH", "")})
+    agent = seen.read_text()
+    assert f"{TLS_KEY_ENV}={_TLS.key}" in agent and f"{TLS_MODE_ENV}=agent" in agent
+    assert f"TLC_NODE_TOKEN={_TOKEN}" in before.read_text(), "the exported environment is there before"
+    assert "TLC_NODE_TLS_" not in before.read_text()
 
 
 def test_a_container_keeps_the_tls_it_was_given_and_unsets_one_it_was_not() -> None:

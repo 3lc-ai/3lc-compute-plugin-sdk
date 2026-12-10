@@ -950,8 +950,9 @@ key in `TLC_NODE_TLS_CERT` and `TLC_NODE_TLS_KEY`, beside `TLC_NODE_TOKEN`. Thos
 `agent_tls` alone: an entry of the same name in `env`, `settings_env` or the provider's additions is
 left out, and an agent without a mode does not start. The key travels only where the token does: in a
 cloud machine's first-boot data, a container's environment, or the ssh session that starts the agent
-on a machine of the user's own. It is not in the script of a layout that inherits its environment or
-starts no agent, never reaches a worker or a copy tool, and is scrubbed from error answers. There is
+on a machine of the user's own. A script that starts the agent sets the TLS names on the agent's start
+command alone, so nothing else the script runs sees them. It is not in the script of a layout that
+inherits its environment or starts no agent, never reaches a worker or a copy tool, and is scrubbed from error answers. There is
 no switch that turns verification off, and no plain HTTP mode.
 
 ## 9. Deployments
