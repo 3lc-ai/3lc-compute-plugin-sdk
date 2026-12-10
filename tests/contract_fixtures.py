@@ -472,6 +472,7 @@ _AWS_METHODS = [
         summary="You create a role in your account that trusts this Compute Service. No key is stored.",
         preferred=True,
         grants=True,
+        setup_title="Grant access in AWS",
         fields=[
             FormField(
                 key="role_name",
@@ -537,6 +538,7 @@ _AWS_PERMISSIONS = PermissionSchema(
         pattern=r"^s3://[a-z0-9.*-]{1,63}(/.*)?$",
         access_modes=["read", "read_write_no_delete", "read_write"],
         help="A bucket, or a folder in one. * matches any run of characters.",
+        container_noun="buckets",
     ),
     node_storage="option",
     node_storage_option="node_storage",
@@ -600,6 +602,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                     key="subscription_id",
                     label="Subscription ID",
                     example="11111111-1111-1111-1111-111111111111",
+                    href="https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2",
                     max_length=36,
                 ),
                 FormField(key="resource_group", label="Resource group", example="3lc", max_length=90),
@@ -624,6 +627,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                 purposes=["deployments", "nodes", "storage"],
                 grants=True,
                 preferred=True,
+                setup_title="Grant access in Azure",
                 fields=[
                     FormField(
                         key="name_prefix",
@@ -660,6 +664,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                 access_modes=["read", "read_write"],
                 help="A container, or a folder in one.",
                 schemes=["abfss", "abfs"],
+                container_noun="containers",
             ),
             node_storage="always",
         ),

@@ -118,7 +118,8 @@
             "choices": [],
             "default": ""
           }
-        ]
+        ],
+        "setup_title": ""
       },
       {
         "kind": "AMBIENT",
@@ -134,7 +135,8 @@
         "fields": [],
         "grants": false,
         "asks_locations": false,
-        "paste_back": []
+        "paste_back": [],
+        "setup_title": ""
       },
       {
         "kind": "SECRET",
@@ -165,7 +167,8 @@
         ],
         "grants": false,
         "asks_locations": false,
-        "paste_back": []
+        "paste_back": [],
+        "setup_title": ""
       }
     ],
     "host": {
@@ -205,7 +208,8 @@
         "max_rules": 20,
         "schemes": [
           "fake"
-        ]
+        ],
+        "container_noun": ""
       },
       "node_storage": "always",
       "node_storage_option": ""

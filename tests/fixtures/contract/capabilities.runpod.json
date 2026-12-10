@@ -73,7 +73,8 @@
         ],
         "grants": false,
         "asks_locations": false,
-        "paste_back": []
+        "paste_back": [],
+        "setup_title": ""
       }
     ],
     "permissions": {
