@@ -204,11 +204,13 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   it too: a field named as one of the model's properties gets its default and range (`minimum`,
   `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
   `PLUGIN_API.state.check(onVerdict)` gives the page that check of its form as it is edited (the
-  problems as one sentence, each field named by its label), and `PLUGIN_API.state.start()` starts
+  problems as one sentence, each field named by its label, and a problem on one item of a list field
+  by the list's), and `PLUGIN_API.state.start()` starts
   the job with the form. A request's text fields are taken without the spaces around them.
 - **A page's start button needs no script.** The button marked `data-start` starts the plugin's
   job with the form, and stays disabled, with the reason as its title and in the element marked
-  `data-start-why`, while a required field is empty, a field is not valid, the plugin's check
+  `data-start-why`, while a required field is empty, a field is not valid (the browser's own sentence
+  led by the field's label: "Seed: Value must be greater than or equal to 0."), the plugin's check
   refuses the form, or a start is under way; a refused start is a toast. An empty number field is
   left out of the body, so the model's default applies. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.

@@ -1825,7 +1825,9 @@ class SplitRequest(RunRequest):
   the tool's description and its arguments' as the Assistant reads them.
 - **A validator's message is the sentence a person reads**, on the page, as the job's error, and
   as the tool's answer: say what to do. Raised in a field validator it is that field's problem;
-  in a model validator, the request's.
+  in a model validator, the request's. A rule about one field that depends on another (Split's
+  `keep_count`, needed only in its mode) is that field's validator, with `validate_default=True` and
+  the other field read from `info.data`, so the page leads its sentence with the field's label.
 - **Turn the page's shapes in a `mode="before"` validator**, not in the page: Split's counts are
   typed as text (`"100, 500 1000"`) and its validator splits them into numbers, so the page sends the
   field as it is and a tool call sends a list.
@@ -1852,11 +1854,9 @@ class SplitterPlugin(ComputePlugin):
         request: SplitRequest = ctx.request
         table = open_table(request.table_url)
         plan = plan_split(table, request)
-        made = plan.make(ctx, table)            # ctx.output("splits", made) as each table is made
-        if ctx.cancelled or not made:
-            return
-        ctx.result(made[0].url)
-        ctx.output("summary", {"message": plan.message(made), "details": {"source rows": plan.rows}})
+        made = plan.make(ctx, table)            # the tables, each reported as it is made
+        if made:
+            ctx.output("summary", summary(plan, made, stopped=ctx.cancelled))
 ```
 
 - **That is the whole plugin class**: no `get_ui_fragment` (the page is the `ui.html` beside it), no
@@ -1868,6 +1868,12 @@ class SplitterPlugin(ComputePlugin):
 - **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
   plan's facts and the job makes its tables, so the job refuses what the check refuses, in the same
   words, and neither repeats the other's logic.
+- **A job that makes several tables says what it made, however it ends.** Split's `make` writes them
+  one by one: it reports `splits` after each, the first as the result as soon as it exists (so a split
+  stopped or failed after it still has Open), and wraps each write, so a failure is a sentence
+  (`ctx.fail`) after the summary of what was made before it. A stop ends it between two tables, and
+  the summary says which were made ("Made 1 of 3 tables: train (74 rows). The split was stopped.");
+  one stopped before its first table reports nothing.
 
 - **The worker checks every run body against `request_model` before `run_job`.** A body it refuses
   fails the job with its sentences, one per field, and `run_job` is not called. `ctx.request` is
@@ -1880,7 +1886,7 @@ class SplitterPlugin(ComputePlugin):
   `RequestProblems.one(message, field, facts={...})` (Merge: the columns its tables don't share).
   On the page a refusal reads as the field's label, a colon and the sentence ("Split: The table has
   no categorical label column to stratify by: choose random"), so write the sentence to follow a
-  label.
+  label. A problem on one item of a list field (`counts.1`) reads with the list's label.
 - **Keep `check()` quick.** It runs when the page opens, after each edit, and before every tool
   call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts"}`,
   or `{"ok": false, "problems": [{"field", "message"}], "facts"}`.
@@ -1920,7 +1926,8 @@ That script is all of the page's life cycle; the rest of a page's script is its 
 - **The button marked `data-start` starts the job with the form.** The runtime keeps it disabled,
   with the reason as its title and in the element marked `data-start-why`, while a required field
   is empty ("Choose a table to enable Split Table."), a field is not valid (the field's own
-  message), the check refuses the form (its `text`), or a start is under way; a start the service
+  message; the browser's own, for a field's `min` say, led by the field's label), the check refuses
+  the form (its `text`), or a start is under way; a start the service
   refuses is a toast. A field is required when the model requires it or its markup says
   `required`. An empty field asks for a table when it is a `<tlc-table-field>`, for "Add a table"
   when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label

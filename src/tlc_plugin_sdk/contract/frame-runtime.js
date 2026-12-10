@@ -766,8 +766,9 @@
     function verdictOf(answer) {
       if (!answer || typeof answer.ok !== 'boolean') return null;
       if (answer.ok) return answer;
+      // A problem names its field, or for one item of a list field its path ('counts.1'): the list's label leads it.
       var text = (answer.problems || []).map(function (problem) {
-        var label = problem.field ? labelOf(named(problem.field)) : '';
+        var label = problem.field ? labelOf(named(String(problem.field).split('.')[0])) : '';
         return (label ? label + ': ' : '') + problem.message;
       }).join(' ');
       return Object.assign({}, answer, { text: text });
@@ -776,6 +777,13 @@
       return Array.prototype.filter.call(root.querySelectorAll('[name]'), function (el) {
         return el.getAttribute('name') === name;
       })[0];
+    }
+    // Why a field is not valid. The browser's own sentence ("Value must be greater than or equal to 1.") is led by the
+    // field's label, as a refusal of the check is; a sentence the page or a component set itself is said as it is.
+    function invalidity(field) {
+      var label = labelOf(field), message = field.validationMessage;
+      if (!message) return (label || field.getAttribute('name')) + ' is not valid.';
+      return label && field.validity && !field.validity.customError ? label + ': ' + message : message;
     }
     function labelOf(field) {
       var label = field && field.id ? root.querySelector('label[for="' + CSS.escape(field.id) + '"]') : null;
@@ -816,7 +824,7 @@
         var invalid = fieldsIn(root).filter(function (el) {
           return typeof el.checkValidity === 'function' && !el.checkValidity();
         })[0];
-        if (invalid) return invalid.validationMessage || ((labelOf(invalid) || invalid.getAttribute('name')) + ' is not valid.');
+        if (invalid) return invalidity(invalid);
         return verdict && verdict.ok === false ? verdict.text : '';
       }
       function draw() {

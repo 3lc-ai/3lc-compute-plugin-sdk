@@ -109,7 +109,8 @@ CUT_PAGE = """<input id="cut-table" name="table_url"><label for="cut-share">Shar
 <input type="range" id="cut-share" name="share"><script>window.verdicts = [];
 PLUGIN_API.state.check(verdict => verdicts.push(verdict));</script>"""
 
-# A Hub that answers the frame's requests as Compute: the plugin's check (a share over 90 is too much) and its run.
+# A Hub that answers the frame's requests as Compute: the plugin's check (a share over 90 is too much; 93 is refused on
+# an item of a list, as pydantic names one) and its run.
 CUT_HOST = """<!doctype html><iframe src="https://compute.test/frame?hub=https://hub.test"></iframe><script>
 window.requests = [];
 window.toasts = [];
@@ -125,9 +126,9 @@ addEventListener('message', event => {
     if (data.type !== 'call' || data.method !== 'compute.request') return;
     const [url, options] = data.args, body = options.body ? JSON.parse(options.body) : null;
     requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
-    const answer = url.endsWith('/check')
-      ? (body.share > 90 ? {ok: false, problems: [{field: 'share', message: 'Too much'}]} : {ok: true, title: 'Cut'})
-      : runAnswer;
+    const answer = !url.endsWith('/check') ? runAnswer
+      : body.share === 93 ? {ok: false, problems: [{field: 'share.1', message: 'Not a number'}]}
+      : body.share > 90 ? {ok: false, problems: [{field: 'share', message: 'Too much'}]} : {ok: true, title: 'Cut'};
     channel.port1.postMessage({v: 1, type: 'reply', id: data.id, ok: true, value: {status: 200, statusText: 'OK',
       headers: {'content-type': 'application/json'}, body: JSON.stringify(answer)}});
   };
@@ -252,6 +253,35 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     page.wait_for_function("() => toasts.length === 1")
     assert page.evaluate("toasts") == [["No room", "error"]]
     frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert errors == []
+    page.close()
+
+
+def test_the_start_line_leads_the_browsers_own_sentence_and_a_list_items_problem_with_the_fields_label(
+    browser: Any,
+) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    labelled = START_PAGE.replace('<input type="number"', '<label for="cut-seed">Seed</label><input type="number"')
+    frame = _cut_frame(page, labelled)
+    frame.wait_for_function("() => window.loaded")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.evaluate(SET, ["cut-seed", "-1"])
+    own = frame.evaluate("() => document.getElementById('cut-seed').validationMessage")
+    assert own, "the model's ge=0 is the field's min"
+    assert frame.evaluate(BUTTON) == [True, "Seed: " + own, "Seed: " + own]
+
+    frame.evaluate("() => document.getElementById('cut-seed').setCustomValidity('Give a seed of 0 or more.')")
+    frame.evaluate(SET, ["cut-seed", "-1"])
+    said = "Give a seed of 0 or more."
+    assert frame.evaluate(BUTTON) == [True, said, said], "a sentence the page set itself is said as it is"
+
+    frame.evaluate("() => document.getElementById('cut-seed').setCustomValidity('')")
+    frame.evaluate(SET, ["cut-seed", "1"])
+    frame.evaluate(SET, ["cut-share", "93"])
+    frame.wait_for_function("() => document.getElementById('cut-go').title.startsWith('Share')")
+    assert frame.evaluate(BUTTON)[1] == "Share: Not a number", "a problem on one item of a list field"
     assert errors == []
     page.close()
 

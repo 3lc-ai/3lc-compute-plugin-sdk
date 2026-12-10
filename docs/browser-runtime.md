@@ -282,7 +282,8 @@ page's start button follows that check by itself:
 The button marked `data-start` starts the plugin's job with the form. It stays disabled, with the
 reason as its title and in the element marked `data-start-why`, while a required field is empty
 (one the model requires, or marked `required`), a field is not valid (`checkValidity()`, with the
-field's `validationMessage`), the check refuses the form, or a start is under way. A start the
+field's `validationMessage`: the browser's own sentence led by the field's label, one the page or a
+component set itself as it is), the check refuses the form, or a start is under way. A start the
 service refuses is a toast. An empty table field asks for "a table", an empty table list to "Add a
 table" ("Add two or more tables" when its `min` is 2), any other field for its label to be filled
 in; `data-needs` on the field words it otherwise. A table list shorter than its `min`, or naming a
