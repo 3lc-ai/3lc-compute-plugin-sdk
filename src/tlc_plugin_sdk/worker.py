@@ -58,7 +58,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Generator
 from multiprocessing.connection import wait as wait_connections
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -656,7 +656,7 @@ class _ProcessJob(_Job):
 
 
 @contextlib.contextmanager
-def _alias_overrides(ctx: JobContext) -> Iterator[None]:
+def _alias_overrides(ctx: JobContext) -> Generator[None, None, None]:
     """Apply the run body's ``_alias_overrides`` around ``run_job``; restore afterwards.
 
     The host places ``{"enabled": true, "overrides": [{"token": …, "path": …}]}`` at the top
