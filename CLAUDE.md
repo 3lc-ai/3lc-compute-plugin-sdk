@@ -54,15 +54,16 @@ and how to port an existing plugin.
 (uncommitted) with an editable path source in `[tool.uv.sources]`.
 
 ```bash
-uv sync                 # installs the SDK + dev tools (ruff, mypy, pytest)
+uv sync                 # installs the SDK + dev tools (ruff, mypy, ty, pytest)
 uv run ruff check .
 uv run mypy src/
+uv run ty check         # second type checker, configured in ty.toml
 uv run pytest
 ```
 
 ## Conventions
 
-Python 3.11+, uv, Hatchling, Litestar, Ruff (line-length 120), mypy `--strict` clean (no
+Python 3.11+, uv, Hatchling, Litestar, Ruff (line-length 120), mypy `--strict` and ty clean (no
 `# type: ignore`, no `Any` used to silence the checker). Google-style docstrings. Copyright header
 on new files.
 
