@@ -256,6 +256,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   once it is stopped, so a job waiting on the host when the stop came ended as a `RuntimeError`.
 - The data-source picker says why a provider's storage is missing: under the list it shows "Storage
   of <Connection> could not be listed." with the provider's reason.
+- A plugin page that grows no longer jumps sideways: its frame showed a scrollbar of its own until the
+  Hub had sized it to the new height, which narrowed the whole page for a moment.
 
 ## [0.7.0] - Unreleased
 

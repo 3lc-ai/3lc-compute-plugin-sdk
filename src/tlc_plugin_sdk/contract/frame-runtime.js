@@ -1186,9 +1186,11 @@
   function reportHeight(root) {
     // A formatting context contains child margins and floats in the measured box. The document's
     // scrollHeight is floored by the current iframe viewport, so measuring it can grow but never shrink.
-    // `:where()` has no specificity and the rule comes first, so any `display` the page sets on the root wins.
+    // The frame shows no scrollbar of its own: the Hub sizes it a moment after the page grows, and a scrollbar in
+    // that moment narrows the whole page and widens it back.
+    // `:where()` has no specificity and the rule comes first, so anything the page sets on these elements wins.
     var style = document.createElement('style');
-    style.textContent = ':where(#tlc-plugin-root){display:flow-root}';
+    style.textContent = ':where(html){overflow-y:hidden}:where(#tlc-plugin-root){display:flow-root}';
     document.head.insertBefore(style, document.head.firstChild);
     var last = 0;
     var observer = new ResizeObserver(function () {
