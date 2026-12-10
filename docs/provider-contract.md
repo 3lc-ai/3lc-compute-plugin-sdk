@@ -444,6 +444,7 @@ it.
 | `required` | `bool` | Default `true`. |
 | `secret` | `bool` | Masked input, never echoed. True exactly when `kind` is `secret`. |
 | `help` | `str` | Where the value is found, in a sentence. |
+| `href` | `str` | A link to the page where the value is found, which the host shows beside the field. `""` shows none. |
 | `example` | `str` | Shown as the placeholder. |
 | `pattern` | `str` | A regex the whole value must match; `""` accepts anything. |
 | `max_length` | `int` | 1 to 2048; default 256. |
@@ -468,6 +469,7 @@ the account), `defaults` (fields that are not identity, such as a default locati
 | `grants` | `bool` | `describe_grant` applies to this method. |
 | `identity_token` | `IdentityTokenSpec` or `null` | `{audience}`: the method needs an identity token (section 4.3). `KEYLESS` only. |
 | `paste_back` | list of `FormField` | Access fields a person reads off the finished grant (a client id). Only with `grants`. |
+| `setup_title` | `str` | The title of the step a person takes in their cloud after the form ("Grant access in Azure"). `""` leaves the host's own title. |
 
 `HostIdentity`: `display` (what a person recognises), `matches` (access fields a Connection must
 carry, with these values, to act for this host; `{}` scopes nothing) and `deployment_of` (on a
@@ -511,7 +513,9 @@ exactly when `node_storage` is `option`.
   `max_rules` (1 to 20; default 20) and `schemes`: every URL scheme a deployment of the provider
   serves from this storage, `scheme` among them (`["abfss", "abfs"]`; default `[scheme]`). A
   deployment's Object Service is bound to exactly these, and a host uses them to tell a location
-  the deployment reaches from one in another store.
+  the deployment reaches from one in another store. `container_noun` is what a top-level storage
+  container is called, plural and lower case (`buckets`, `containers`), as in "Browse containers and
+  folders"; `""` leaves the host's own word.
 
 `NodeCapabilities`: `kinds` (`gpu`, `cpu`; default `["gpu"]`), `types` (the configured node
 types), `type_label` ("Machine"), `pricing` (`on_demand`, `spot`; default `["on_demand"]`),

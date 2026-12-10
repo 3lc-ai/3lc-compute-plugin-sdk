@@ -49,6 +49,7 @@
         "choices": [],
         "default": ""
       }
-    ]
+    ],
+    "setup_title": ""
   }
 }

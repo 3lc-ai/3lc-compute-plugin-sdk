@@ -33,7 +33,7 @@
           "required": true,
           "secret": false,
           "help": "",
-          "href": "",
+          "href": "https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2",
           "example": "11111111-1111-1111-1111-111111111111",
           "pattern": "",
           "max_length": 36,
@@ -89,7 +89,8 @@
         "fields": [],
         "grants": false,
         "asks_locations": false,
-        "paste_back": []
+        "paste_back": [],
+        "setup_title": ""
       },
       {
         "kind": "KEYLESS",
@@ -265,7 +266,8 @@
             "choices": [],
             "default": ""
           }
-        ]
+        ],
+        "setup_title": "Grant access in Azure"
       }
     ],
     "host": {
@@ -303,7 +305,8 @@
         "schemes": [
           "abfss",
           "abfs"
-        ]
+        ],
+        "container_noun": "containers"
       },
       "node_storage": "always",
       "node_storage_option": ""
