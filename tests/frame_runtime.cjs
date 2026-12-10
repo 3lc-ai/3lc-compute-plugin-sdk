@@ -16,7 +16,7 @@ async function main() {
       classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)}},
     body: {}, getElementById: () => root, head: {appendChild: el => el.onload(), insertBefore() {}},
     createElement: () => ({}), addEventListener() {}, removeEventListener() {}};
-  const context = {console, URL, URLSearchParams, Headers, Response, FormData, AbortController,
+  const context = {console, URL, URLSearchParams, Headers, Response, FormData, AbortController, Event,
     document: doc, location: {search: '?hub=https://hub.test', href: 'https://compute.test/api/plugin-frame/', pathname: '/api/plugin-frame/'},
     history: {replaceState(state, title, url) {addresses.push(url);}}, parent, addEventListener: (name, fn) => events[name] = fn,
     getComputedStyle: () => {styleReads.push([attrs['data-theme'], classes.has('theme-switching')]); return {color: ''};},
@@ -43,6 +43,7 @@ async function main() {
     else if (message.method === 'ui.confirm') value = true;
     else if (message.method === 'jobs.mine') value = mine;
     else if (message.method === 'jobs.hidden' || message.method === 'jobs.hide') value = hiddenAnswer;
+    else if (message.method === 'pickers.table') value = 's3://b/picked';
     else if (message.method === 'compute.request' && message.args[0].endsWith('/run')) {
       sockets[0].onevent({data: ['job_update', {id:'early', status:'completed'}]});
       value = {status:200, body:JSON.stringify({job_id:'early', namespace:'/one'}), headers:{}};
@@ -52,7 +53,9 @@ async function main() {
   }};
   const init = {data: {v:1,type:'init',pluginId:'one',config:{compute_service_url:'https://compute.test'},html:'hello',
     components:{nodeList:'var TlcNodeList = {mount: function (el, opts) { globalThis.nodeListOptions = opts; return {refresh: function () {}, destroy: function () {}}; }};',
-      jobList:'globalThis.jobListRuns = (globalThis.jobListRuns || 0) + 1;'}},
+      jobList:'globalThis.jobListRuns = (globalThis.jobListRuns || 0) + 1;',
+      tableField:'globalThis.registered = (globalThis.registered || []).concat("field");',
+      tableList:'globalThis.registered = (globalThis.registered || []).concat("list");'}},
     source:parent,origin:'https://hub.test',ports:[port]};
   events.message({...init, origin:'https://evil.test'}); assert(!context.PLUGIN_API);
   events.message({...init, source:{}}); assert(!context.PLUGIN_API);
@@ -65,6 +68,21 @@ async function main() {
   assert.equal(typeof API.jobs.run, 'function');
   // The job list's needs: the page's plugin, its jobs kept current, and who "you" is.
   assert.equal(context.jobListRuns, 1, 'the Hub job list runs in the frame');
+  assert.deepEqual([...context.registered], ['field', 'list'], 'the table list is defined after the field it is built on');
+  // Browse Tables marks the tables a request names ([{url, label}], strings only); a field's Browse… sends its own.
+  const picks = () => JSON.parse(JSON.stringify(apiCalls.filter(x => x.method === 'pickers.table').map(x => x.args)));
+  assert.equal(await API.pickers.table({tagged: [{url: 'a', label: 'Added'}, {url: 7}, null, {url: ' '}, {url: 'b', label: 3}]}),
+    's3://b/picked');
+  await API.pickers.table();
+  const field = {tagged: [{url: 'x', label: 'Added'}]}, heardOnTarget = [];
+  const target = {value: '', closest: selector => (selector === 'tlc-table-field' ? field : null),
+    dispatchEvent: event => heardOnTarget.push(event.type)};
+  context.TlcTableBrowser.open({target});
+  await new Promise(setImmediate);
+  assert.deepEqual(picks(), [[{tagged: [{url: 'a', label: 'Added'}, {url: 'b', label: ''}]}], [{tagged: []}],
+    [{tagged: [{url: 'x', label: 'Added'}]}]]);
+  assert.equal(target.value, 's3://b/picked');
+  assert.deepEqual(heardOnTarget, ['input', 'change']);
   assert.equal(API.pluginId, 'one');
   assert.equal(API.jobs.watch, context.PluginJobs.watch);
   assert(API.has('jobs.mine'));

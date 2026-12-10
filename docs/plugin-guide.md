@@ -1773,16 +1773,19 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   is empty ("Choose a table to enable Split Table."), a field is not valid (the field's own
   message), the check refuses the form (its `text`), or a start is under way; a start the service
   refuses is a toast. A field is required when the model requires it or its markup says
-  `required`. An empty field asks for a table when it is a `<tlc-table-field>`, else for its label
+  `required`. An empty field asks for a table when it is a `<tlc-table-field>`, for "Add a table"
+  when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label
   to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
   no gate and no click handler.
 - **A page opened for a table starts with it.** Launched from a table in the Hub, or by a link
   that names one (`?table=`), the page's first `<tlc-table-field>` holds that table before the
-  page's scripts run (two tables, the first two fields). Nothing else comes from the address.
+  page's scripts run (two tables, the first two fields, and the tables no field takes, the page's
+  `<tlc-table-list>`). Nothing else comes from the address.
 
 - **The runtime starts the form from the model.** Each field named after one of its properties gets
   the property's default, and its `minimum`, `maximum` or `maxLength` where the markup sets none,
-  before the page's scripts run. A kept page then gets its form back over those, so a person who
+  before the page's scripts run; a `<tlc-table-list>` gets its `minItems` (`Field(min_length=2)`)
+  as `min`. A kept page then gets its form back over those, so a person who
   left the page finds it as they left it.
 - **`API.state.check(onVerdict)`** asks the plugin's check when the page starts and 300 ms after
   each edit. `onVerdict` hears `null` while no answer holds for the form as it is, then the
@@ -1858,7 +1861,8 @@ def test_the_page_shows_what_a_split_would_make_and_starts_it():
 - **`open_page(harness)`** opens the page in a real browser (Playwright; the test is skipped where
   it is missing) on the packaged runtime, the plugin itself answering its check and its routes:
   test what the page draws from a verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
-  `state=` as a kept page, `run_answer={"error": …}` refuses the start. The gate, the kept form
+  `state=` as a kept page, `run_answer={"error": …}` refuses the start. A table list is set with a
+  list (`page.set("#join-tables", [A, B])`), and each of its rows gets its `rowDetail`. The gate, the kept form
   and the launched table are the runtime's and tested there; a page's test is about its own widgets.
 
 ---
@@ -2225,9 +2229,26 @@ It is a text field with a Browse… button. Browse…, or a double-click in the 
 
 A Hub 1.3 field checks that its table still exists when your script or the runtime sets its value (a kept page's form coming back, a table from the address) and when a kept page is shown again. When the table is gone, deleted meanwhile, the field says so under it, `field.checkValidity()` is false, and it fires `change`; so a gate that runs on `change` adds one line: `if (!field.checkValidity()) return 'Choose a table that exists to enable …';`. Typing or a pick clears it.
 
-For a list of tables, put one field below the list to add to it: take its value on `change`, add it to the list, and empty the field. Set the field's `tagged` to the list's tables (`field.tagged = urls.map(url => ({url, label: 'Added'}))`) and Browse Tables marks them as this field's selection, so it shows what is already in the list.
-
 A Hub before 1.2 doesn't define the element, so a plugin that uses it sets `min_frontend_version = "1.2.0"` in `plugin.toml`. The bare `openTablePicker(inputId)` still works for a field you build yourself, without the double-click or the tags. See `TlcTableFieldElement` in `plugin-api.d.ts`.
+
+**Table lists.** For a job that takes several tables, write the Hub's `<tlc-table-list>`, named after the request model's `list[str]` field:
+
+```html
+<label class="form-label required" for="join-tables">Tables</label>
+<tlc-table-list id="join-tables" name="table_urls" required></tlc-table-list>
+```
+
+It draws one row per table, with its name, URL and row count and a × that removes it, and a table field under the rows that adds one, typed or from Browse Tables, which marks the tables already listed "Added". With `ordered` the rows are numbered and dragged by a handle to reorder them, or moved with the arrow keys on it. `value` is the list of URLs, and each add, remove and move fires `input` and `change`. It is a field of the page's form like the others: the run body gets the list, a kept page gets it back, and the model's `min_length` becomes its `min`. The start button asks to "Add a table" while a required list is empty, and stays disabled with the list's own reason while it holds fewer tables than `min` or names a table that no longer exists. A page opened for several tables finds those its table fields don't take in the list.
+
+To show something of each table in its row (its image columns, a count the check found), set `rowDetail`. It is called with each row's URL and an empty cell of the row's, the page's to fill:
+
+```javascript
+const cells = new Map();
+list.rowDetail = (url, cell) => { cells.set(url, cell); fill(url); };
+window.PLUGIN_API.state.check(verdict => { facts = verdict ? verdict.facts : {}; cells.forEach((cell, url) => fill(url)); });
+```
+
+A control in the cell needs `autocomplete="off"`, or the runtime keeps it as a field of the form. A Hub before 1.3 doesn't define the element, so a plugin that uses it sets `min_frontend_version = "1.3.0"`. See `TlcTableListElement` in `plugin-api.d.ts`.
 
 **Path fields.** For a file or folder on the machine the run reads from, or in a bucket, render the SDK's data-source field: `_tlcDataSourceHtml(id, {placeholder, accept})` for the markup and `_tlcBindDataSource(id, computeUrl, pluginId, {mode, purpose, accept, suggestedName})` once it is in the DOM (`shared.data_source_ui`; its docstring has the full usage). Browse…, or a double-click in the empty field, opens a file chooser under the field: a Location line naming the place being browsed (a folder of the run target's machine, or a bucket; a dropdown when there are several), a path bar that follows the browsing, and the rows. A click opens a folder or picks a file (an output picker puts the file's name in its box instead); the arrow keys highlight a row, Enter opens a highlighted folder or picks a highlighted file, Backspace goes up and Escape closes. A file picker has no buttons: the click is the pick. A folder picker (`mode: 'folder'`) dims files and has a footer with Cancel and "Select this folder", which picks the folder shown. For an input that takes a file or a folder, such as COCO annotations (one JSON file, or a folder of them), pass `mode: 'any'`: a click on a file picks it, as in a file picker, and the footer's "Select this folder" picks the folder shown. An SDK before `'any'` reads it as `'file'`. The picked path lands in the field and fires `input` and `change`.
 
@@ -2596,7 +2617,7 @@ All version fields live at the top level of the manifest (`plugin.toml`, or
 version = "1.0.0"               # Plugin's own version
 min_service_version = "1.2.0"   # Minimum compute service version: the one implementing your SDK line
 max_service_version = ""        # Maximum service version (empty = no upper bound)
-min_frontend_version = ""       # Minimum Hub version for this plugin's UI (empty = none; "1.2.0" for <tlc-table-field>, TlcPicker, showResult)
+min_frontend_version = ""       # Minimum Hub version for this plugin's UI (empty = none; "1.2.0" for <tlc-table-field>, TlcPicker, showResult; "1.3.0" for <tlc-table-list>)
 ```
 
 ### When to Bump Versions

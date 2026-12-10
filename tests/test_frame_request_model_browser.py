@@ -132,7 +132,7 @@ addEventListener('message', event => {
       headers: {'content-type': 'application/json'}, body: JSON.stringify(answer)}});
   };
   event.source.postMessage({v: 1, type: 'init', pluginId: 'cut', html: HTML, context: CONTEXT,
-    components: {tableField: TABLE_FIELD},
+    components: {tableField: TABLE_FIELD, tableList: TABLE_LIST},
     config: {compute_service_url: 'https://compute.test'}}, event.origin, [channel.port2]);
 });
 </script>"""
@@ -148,15 +148,28 @@ TABLE_FIELD = """customElements.define('tlc-table-field', class extends HTMLElem
   get validationMessage() { return this.checkValidity() ? '' : 'This table no longer exists. Choose another.'; }
 });"""
 
+# The Hub's table list, as far as a page's start depends on it: a list of URLs, too short while under its `min`.
+TABLE_LIST = """customElements.define('tlc-table-list', class extends HTMLElement {
+  static formAssociated = true;
+  constructor() { super(); this.urls = []; }
+  get value() { return this.urls.slice(); }
+  set value(list) { this.urls = Array.isArray(list) ? list.map(String) : []; }
+  checkValidity() { return !this.urls.length || this.urls.length >= Number(this.getAttribute('min') || 0); }
+  get validationMessage() { return this.checkValidity() ? '' : 'Add at least two tables.'; }
+});"""
 
-def _cut_frame(page: Any, fragment: str, context: dict[str, Any] | None = None) -> Any:
-    """The Cut plugin's page in the packaged runtime, under a Hub that answers as Compute."""
-    html = json.dumps(request_schema_block(CutRequest) + fragment).replace("</", "<\\/")
+
+def _cut_frame(
+    page: Any, fragment: str, context: dict[str, Any] | None = None, model: type[RunRequest] = CutRequest
+) -> Any:
+    """A plugin's page (Cut's, by default) in the packaged runtime, under a Hub that answers as Compute."""
+    html = json.dumps(request_schema_block(model) + fragment).replace("</", "<\\/")
     host = (
         CUT_HOST
         .replace("HTML", html)
         .replace("CONTEXT", json.dumps(context or {}))
         .replace("TABLE_FIELD", json.dumps(TABLE_FIELD))
+        .replace("TABLE_LIST", json.dumps(TABLE_LIST))
     )
     page.route("https://hub.test/**", lambda route: route.fulfill(content_type="text/html", body=host))
     page.route(
@@ -284,5 +297,68 @@ def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(brow
     assert page.evaluate("requests.at(-1)") == ["/api/plugins/cut/run", {"table_url": "s3://b/t", "share": 95}]
     page.evaluate("runAnswer = {error: 'No room'}")
     assert frame.evaluate(started) == "refused: No room"
+    assert errors == []
+    page.close()
+
+
+class JoinRequest(RunRequest):
+    """Join tables onto a reference table."""
+
+    tool: ClassVar[str] = "join"
+    reference_url: str = Field(min_length=1)
+    table_urls: list[str] = Field(min_length=2)
+
+
+JOIN_PAGE = """<label for="join-ref">Reference</label>
+<tlc-table-field id="join-ref" name="reference_url"></tlc-table-field>
+<label for="join-tables">Tables</label><tlc-table-list id="join-tables" name="table_urls"></tlc-table-list>
+<button type="button" id="cut-go" data-start>⊕ Join</button><div id="cut-why" data-start-why></div>
+<script>const list = document.getElementById('join-tables');
+window.first = [document.getElementById('join-ref').value, list.value, list.getAttribute('min')];</script>"""
+
+
+def test_a_table_list_is_one_list_with_its_min_from_the_model_and_asks_for_tables(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, JOIN_PAGE, model=JoinRequest)
+    frame.wait_for_function("() => window.first !== undefined")
+    assert frame.evaluate("first") == ["", [], "2"], "the model's minItems is the list's min"
+    frame.evaluate(SET, ["join-ref", "s3://b/ref"])
+    needs = "Add two or more tables to enable Join."
+    assert frame.evaluate(BUTTON) == [True, needs, needs]
+
+    frame.evaluate(SET, ["join-tables", ["s3://b/a"]])
+    assert frame.evaluate(BUTTON) == [True, "Add at least two tables.", "Add at least two tables."], "the list's own"
+
+    frame.evaluate(SET, ["join-tables", ["s3://b/a", "s3://b/b"]])
+    page.wait_for_function("() => requests.length === 1")
+    assert page.evaluate("requests[0]") == [
+        "/api/plugins/cut/check",
+        {"reference_url": "s3://b/ref", "table_urls": ["s3://b/a", "s3://b/b"]},
+    ]
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("requests.at(-1)[1]") == {
+        "reference_url": "s3://b/ref",
+        "table_urls": ["s3://b/a", "s3://b/b"],
+    }
+    assert errors == []
+    page.close()
+
+
+def test_launched_tables_fill_the_table_fields_then_the_first_table_list(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    launched = {"resourceType": "table", "resourceUrls": ["s3://b/ref", "s3://b/a", "s3://b/b"]}
+    frame = _cut_frame(page, JOIN_PAGE, launched, model=JoinRequest)
+    frame.wait_for_function("() => window.first !== undefined")
+    assert frame.evaluate("first") == ["s3://b/ref", ["s3://b/a", "s3://b/b"], "2"], (
+        "there before the page's scripts run"
+    )
+    page.wait_for_function("() => requests.length === 1")
+    assert page.evaluate("requests[0][1]") == {"reference_url": "s3://b/ref", "table_urls": ["s3://b/a", "s3://b/b"]}
     assert errors == []
     page.close()

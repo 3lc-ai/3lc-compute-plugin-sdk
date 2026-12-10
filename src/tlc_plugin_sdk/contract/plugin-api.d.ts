@@ -448,7 +448,12 @@ export interface PluginApi {
      */
     hide?(jobIds: string[], hidden?: boolean): Promise<string[]>;
   };
-  pickers?: { table(): Promise<string | null> };
+  /**
+   * Browse Tables: resolves the chosen table's URL, or null when the person closes it. `tagged` marks tables in it,
+   * e.g. a list's own as `{url, label: 'Added'}` (Hub 1.3 and later). A `<tlc-table-field>`'s Browse… sends the
+   * field's own `tagged`.
+   */
+  pickers?: { table(options?: { tagged?: Array<{ url: string; label?: string }> }): Promise<string | null> };
   credentials?: { choose(service: string): Promise<string | null>; remembered(service: string): string | null };
   /**
    * The keyless Connection this plugin's jobs reach project storage through, for a provider the
@@ -976,6 +981,43 @@ export interface TlcTableFieldElement extends HTMLElement {
   readonly validationMessage?: string;
 }
 
+// ── The table list (Hub 1.3 and later) ──────────────────────────────────────────
+
+/**
+ * `<tlc-table-list>` — the tables a page takes when it takes several (table-list.js in the Hub): one row per table
+ * with its name, URL and row count from the Hub's index ("0 rows", or "-" while the count is not known), the page's
+ * own detail and ×, and a table field under the rows that adds one, by URL or from Browse Tables, which marks the
+ * listed tables "Added". A table already listed is not added again. With `ordered` the rows are numbered and dragged
+ * by a handle to reorder them, or moved with the arrow keys on it. Each add, remove and move fires one `input`, then
+ * one `change`, from the element; `focus()` focuses the add field.
+ *
+ * It is a field of the page's form: its `name` is the run body's key, and its value goes there as a list of URLs, and
+ * into a kept page's form. A request model's `minItems` (`Field(min_length=2)` on a `list[str]`) becomes its `min`.
+ * It is not valid while it names a table the Hub's index covers but does not list ("… was not found. Remove it from
+ * the list.") or holds fewer tables than `min`. An empty list is `required`'s case: the start button asks to "Add a
+ * table", or with `min` "Add two or more tables". A page opened for several tables gets those its table fields did
+ * not take. Attributes: `name`, `ordered`, `required`, `min`, `disabled`, `placeholder` (the add field's),
+ * `empty-text` (the line while nothing is listed).
+ *
+ * A Hub before 1.3 does not define it: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
+ */
+export interface TlcTableListElement extends HTMLElement {
+  /** The listed tables' URLs, in order; a copy. Setting it takes a list, drops blanks and repeats, and fires no event. */
+  value: string[];
+  disabled: boolean;
+  required: boolean;
+  ordered: boolean;
+  /**
+   * Fills a row's detail cell: called for every listed row when it is set, then once for each row added. The cell is
+   * an empty element the page fills, and it moves with its row. A form control in it needs `autocomplete="off"`, or
+   * the runtime keeps it as a field of the page's form.
+   */
+  rowDetail: ((url: string, cell: HTMLElement) => void) | null;
+  checkValidity(): boolean;
+  /** Why it is not valid; '' while it is. */
+  readonly validationMessage: string;
+}
+
 // ── The job list (Hub 1.3 and later) ────────────────────────────────────────────
 
 /**
@@ -1063,6 +1105,7 @@ export interface TlcPresetControl {
 declare global {
   interface HTMLElementTagNameMap {
     'tlc-table-field': TlcTableFieldElement;
+    'tlc-table-list': TlcTableListElement;
     'tlc-job-list': TlcJobListElement;
   }
 
