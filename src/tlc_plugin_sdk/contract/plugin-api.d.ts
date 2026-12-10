@@ -466,9 +466,51 @@ export interface PluginApi {
     choose(provider: string, options?: { ask?: 'if-needed' | 'always' }): Promise<string | null>;
     remembered(provider: string): string | null;
   };
+  /**
+   * `catalog`, `locations` and `check` are an infrastructure plugin's create page asking its own provider,
+   * as the Connection the page names (`connection_id`; the deployment itself without one): the sizes of a
+   * `kind` priced in a `location`, the places a `node_type` can start, and the check before a start, which
+   * takes what a create request carries. They answer as the provider contract's `Catalog`, `Locations` and
+   * check list do, and reject with code `http`, the refusal's sentence and its `status`. The Hub names the
+   * plugin, so a page reaches no other provider. They are requests to the compute's own routes
+   * (`/api/infra/nodes/catalog`, `.../catalog/locations`, `.../preflight`) sent through `http.request`, not
+   * bridge calls of their own. Each is there only where the Hub offers it
+   * (`has('nodes.catalog')`, `has('nodes.locations')`, `has('nodes.check')`): feature-detect.
+   * `TlcNodePickers` draws the first two.
+   */
   nodes?: {
     create(providerId: string, request?: Record<string, unknown>): Promise<object | false>;
     mount(element: HTMLElement, options?: { openNodes?: boolean; openHistory?: boolean }): { refresh(): void; destroy(): void };
+    catalog?(query?: { connection_id?: string; kind?: 'gpu' | 'cpu'; location?: string }, options?: { signal?: AbortSignal }): Promise<PluginNodeCatalog>;
+    locations?(query?: { connection_id?: string; node_type?: string }, options?: { signal?: AbortSignal }): Promise<PluginNodeLocations>;
+    check?(request: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<{ ok?: boolean; checks?: PluginNodeCheck[]; [key: string]: unknown }>;
+  };
+  /**
+   * The Hub's chooser of the node Connection a create page's lookups and its create act as, with the Hub's
+   * own Connection form behind it. Resolves the Connection's id and name, never a secret, or null when the
+   * person closes it. Rejects with code `unavailable` when no Connection can be used or made here, and
+   * `busy` while another of the Hub's dialogs is open. Infrastructure pages only: feature-detect
+   * (`has('connections.choose')`).
+   */
+  connections?: { choose(): Promise<{ id: string; name: string } | null> };
+  /**
+   * What the Hub opened this create page for. `get()` resolves null for a plain new node, else another node
+   * like `node_id` (`like_node`) or a node for the plugin that waits (`for_plugin`). For `like_node`,
+   * `connection` is a Connection of that provider the person can use, to start the page with; null when they
+   * have no usable grant on the node's Connection, so the page asks with `connections.choose()`; and absent
+   * on a Hub that does not resolve it, where the page asks too. `done(node)` hands the
+   * node the page started (the record, or its id) back to the Hub, once, which then returns to where the
+   * intent came from; it rejects with `busy` while the page is not shown. Infrastructure pages only:
+   * feature-detect each (`has('intent.get')`, `has('intent.done')`).
+   */
+  intent?: {
+    get?(): Promise<{
+      kind: 'like_node' | 'for_plugin';
+      node_id: string;
+      for_plugin: string;
+      connection?: { id: string; name: string } | null;
+    } | null>;
+    done?(node: string | { id: string }): Promise<unknown>;
   };
   run?: { plan(body: Record<string, unknown>): Promise<PluginRunPlan>; checkTable(url: string): Promise<{ ok: boolean; notes: string[] }> };
   nav?: {
@@ -548,7 +590,8 @@ export interface PluginApi {
    * A cost label for a node, from the hourly quote the host saved when the node was
    * created (`hourly_rate`, a provider's `CreateNodeResponse.hourly_rate`) or from this
    * browser's cached quote for the same node. No pricing request is made. Returns a
-   * USD/hour label ("≈ $1.21/h", "Spot estimate $0.30/h") or "Cost unavailable".
+   * per-hour label in the record's own `currency`, US dollars when it names none ("≈ $1.21/h",
+   * "Spot estimate €0.30/h"), never converted, or "-" when the rate is unknown.
    * `node` is a record as `GET /api/infra/nodes` returns it; `node_type` is the node
    * kind the provider was asked for. Optional — older hosts do not define it.
    */
@@ -560,6 +603,7 @@ export interface PluginApi {
     pricing?: string;
     created_at?: number;
     hourly_rate?: number | null;
+    currency?: string;
   }): string;
 
   /**
@@ -926,6 +970,179 @@ export interface TlcPickerOptions {
  * `<option data-hint="2 days ago">` shows a muted hint, and `<option data-removable>` gets the
  * trash once the page has said how to remove an option with `onRemove()`.
  */
+/** One size on offer, as the provider contract's `Offer`. A fact the provider does not know is null or ''. */
+export interface PluginNodeOffer {
+  id: string;
+  label?: string;
+  description?: string;
+  vcpus?: number | null;
+  memory_gb?: number | null;
+  gpu_name?: string;
+  gpu_count?: number;
+  gpu_memory_gb?: number | null;
+  /** The on-demand and spot prices per hour, in `currency` (ISO 4217). Never converted. */
+  hourly?: number | null;
+  hourly_spot?: number | null;
+  currency?: string;
+  available?: boolean | null;
+  unavailable_reason?: string;
+  capacity?: string;
+  recommended?: boolean;
+  /** The values for the catalog's own `columns`, by column key. */
+  cells?: { [key: string]: string | number };
+}
+
+export interface PluginNodeCatalog {
+  offers?: PluginNodeOffer[];
+  /** Where the offers were priced. */
+  location?: string;
+  /** Why the list is short. */
+  error?: string;
+  columns?: { key: string; label: string; type?: 'text' | 'num' }[];
+}
+
+export interface PluginNodeLocation {
+  id: string;
+  label?: string;
+  /** Whether the size asked about can start there; null when the provider cannot tell. */
+  available?: boolean | null;
+  capacity?: string;
+}
+
+export interface PluginNodeLocations {
+  locations?: PluginNodeLocation[];
+  node_type?: string;
+  /** Where a request that names no location goes; '' when the provider chooses per request. */
+  default?: string;
+  error?: string;
+}
+
+export interface PluginNodeCheck {
+  name: string;
+  level: 'ok' | 'warning' | 'blocked';
+  detail?: string;
+  /** What to do about it; set on every `blocked` check. */
+  remedy?: string;
+}
+
+/** What a page can use of the size picker. */
+export interface TlcSizePickerState {
+  /** `getSelected()`. */
+  selected: PluginNodeOffer | null;
+  /** A catalog is being asked for. */
+  loading: boolean;
+  /**
+   * The last lookup failed or answered with an error; false again when the next one starts. A catalog that
+   * answers with an `error` may still list offers, so a size can be chosen while this is true: nothing can be
+   * started only when `failed` and `selected` is null.
+   */
+  failed: boolean;
+}
+
+/** What a page can use of the location picker. */
+export interface TlcLocationPickerState {
+  /** `getValue()`. */
+  value: string;
+  /** The places are being asked for. */
+  loading: boolean;
+  /**
+   * The last lookup failed or answered with an error; false again when the next one starts. An answer with an
+   * `error` may still list places (the Connection's default, say), so a place can be chosen while this is true:
+   * only `failed` with no `value` stops a start.
+   */
+  failed: boolean;
+}
+
+/** The size picker of a provider's create page (`TlcNodePickers.sizes`). */
+export interface TlcSizePicker {
+  /**
+   * The size a node can be started with now: the chosen offer as the current catalog answers it. Null with
+   * none chosen, and while a catalog is being asked for (another location or kind, a reload).
+   */
+  getSelected(): PluginNodeOffer | null;
+  /** Whether a catalog is being asked for. */
+  isLoading(): boolean;
+  /** What the page can use now: the size, whether a catalog is being asked for, whether the last lookup failed. */
+  getState(): TlcSizePickerState;
+  /** null (or '') waits for a Connection: nothing is looked up without one. */
+  setConnection(connectionId: string | null): void;
+  /** Prices follow the location: the catalog is fetched again, and the choice kept when still offered. */
+  /** `label` is the place's name, for what the picker says about it (no size there can be started). */
+  setLocation(location: string, label?: string): void;
+  setKind(kind: string): void;
+  setPricing(pricing: 'on_demand' | 'spot'): void;
+  /** Ask the provider again, forgetting everything kept for the Connection, the location picker's answers included. */
+  reload(): void;
+  destroy(): void;
+}
+
+/** The location picker of a provider's create page (`TlcNodePickers.locations`). */
+export interface TlcLocationPicker {
+  /** The chosen place, as the current answer lists it; '' with none, and until an answer lists the places. */
+  getValue(): string;
+  /** Whether the places are being asked for, so the value may still move. False once the lookup has ended, failed or not. */
+  isLoading(): boolean;
+  /** What the page can use now: the place, whether the places are being asked for, whether the last lookup failed. */
+  getState(): TlcLocationPickerState;
+  /**
+   * False for a place that cannot be chosen. While no answer lists the places (one is on its way, or the last
+   * lookup failed) the place is kept as wanted and becomes the value when an answer offers it.
+   */
+  setValue(location: string): boolean;
+  setConnection(connectionId: string | null): void;
+  /** Limit the places to where this size is offered. */
+  setNodeType(nodeType: string): void;
+  reload(): void;
+  destroy(): void;
+}
+
+/**
+ * The shared size and location pickers, injected for a fragment with the class `tlc-node-pickers`. They
+ * read `PLUGIN_API.nodes.catalog` and `.locations`, and keep each answer per Connection for the page's life;
+ * a picker's `reload()` asks again.
+ */
+export interface TlcNodePickersApi {
+  sizes(container: HTMLElement, options?: {
+    connectionId?: string | null;
+    /** More than one shows the GPU / CPU switch. */
+    kinds?: string[];
+    /** The kind to start with; the first of `kinds` when left out. */
+    kind?: string;
+    location?: string;
+    /** The location's name, for what the picker says about it. */
+    locationLabel?: string;
+    pricing?: 'on_demand' | 'spot';
+    /** The size to start with, by id; one that cannot start now stays unchosen. */
+    value?: string;
+    /**
+     * Called whenever `getSelected()` changes: the size on a choice and when a new catalog reprices it; null
+     * when a lookup starts with a size chosen (`loading` true) and when the size is no longer listed or the
+     * lookup failed.
+     */
+    onSelect?(offer: PluginNodeOffer | null, state: { loading: boolean }): void;
+    /**
+     * Called on every change of `getState()` after the picker is mounted: a lookup starts, ends or fails, or
+     * the choice changes. Called after `onSelect`.
+     */
+    onState?(state: TlcSizePickerState): void;
+  }): TlcSizePicker;
+  locations(container: HTMLElement, options?: {
+    connectionId?: string | null;
+    nodeType?: string;
+    value?: string;
+    /** The field's label: the provider's word for a location. Default "Location". */
+    label?: string;
+    /** The entry that leaves the choice to a provider without a default location. */
+    anyLabel?: string;
+    onChange?(location: string, place: PluginNodeLocation | null): void;
+    /**
+     * Called on every change of `getState()` after the picker is mounted: a lookup starts, ends (also on the
+     * place already chosen) or fails, or the place changes. Called after `onChange`.
+     */
+    onState?(state: TlcLocationPickerState): void;
+  }): TlcLocationPicker;
+}
+
 export interface TlcPickerApi {
   /** Show the list under `anchor`, closing any other list first. */
   open(anchor: HTMLElement, opts: TlcPickerOptions): { close(): void };
@@ -1114,6 +1331,8 @@ declare global {
 
   /** The Hub's list for dropdowns; feature-detect it (`typeof TlcPicker !== 'undefined'`). */
   const TlcPicker: TlcPickerApi | undefined;
+  /** Present in a fragment with the class `tlc-node-pickers`. */
+  const TlcNodePickers: TlcNodePickersApi | undefined;
 
   /** Injected by `3lc-compute-plugin-sdk` (`shared.job_tracker`) into the plugin fragment. */
   const PluginJobs: PluginJobsApi;
@@ -1254,6 +1473,7 @@ declare global {
     PluginJobs: PluginJobsApi;
     TlcApi: TlcApi;
     TlcPicker?: TlcPickerApi;
+    TlcNodePickers?: TlcNodePickersApi;
   }
 }
 

@@ -1,5 +1,7 @@
 # Infrastructure provider contract
 
+For node and deployment boot integration, see [Shared provider boot policy](provider-boot.md).
+
 This is the specification of contract generation 2 of the infrastructure plugin surface: the
 Python packages `tlc_plugin_sdk.infrastructure` and `tlc_plugin_sdk.connections`, and the HTTP
 routes the SDK mounts from them. A provider plugin implements it; a host (a 3LC Compute Service)
@@ -78,7 +80,7 @@ Every request and answer is JSON. The SDK's wire types are plain dataclasses wit
   field that is `None`, and the optional keys of `CreateNodeResponse`, `NodeStateResponse` and the
   storage types.
 - One exception to "never raises": a request a provider acts on refuses an enum value it does not
-  know. In `CreateNodeRequest` (`kind`, `pricing`), `DeploymentRequest` (`mode`) and every
+  know. In `CreateNodeRequest` and `NodeCheckRequest` (`kind`, `pricing`), `DeploymentRequest` (`mode`) and every
   `StorageRoot` (`access`, `role`), a value that is set and is not one of the field's values is an
   `InvalidRequest` (400) whose remedy names the allowed values, so nothing launches on a default
   nobody chose. An unset or empty value is the field's default; case does not matter for `kind`
@@ -87,8 +89,9 @@ Every request and answer is JSON. The SDK's wire types are plain dataclasses wit
 - A body the framework cannot parse as JSON answers 400 `invalid_request`.
 - A value a person must see comes with its display text from the provider. Nothing above the
   plugin parses a provider identifier.
-- There is no untyped `extra` and no free-form display map, with two exceptions: the labelled rows
-  of `ConnectionVerification.facts`, and the transitional `WorkspaceInstance` (section 13). A value
+- There is no untyped `extra`. Free-form text is for display only, in two places: the labelled
+  rows of `ConnectionVerification.facts`, and a node's bounded detail rows (section 8.2). Nothing
+  above the plugin reads either. A value the host or the Hub acts on is a typed field, and a value
   only the plugin's own page needs is served by the plugin's own routes, which the host proxies
   and never calls.
 - Secret-bearing fields (`CreateNodeRequest.token`, `DeploymentBootstrap.token`,
@@ -512,8 +515,10 @@ exactly when `node_storage` is `option`.
 
 `NodeCapabilities`: `kinds` (`gpu`, `cpu`; default `["gpu"]`), `types` (the configured node
 types), `type_label` ("Machine"), `pricing` (`on_demand`, `spot`; default `["on_demand"]`),
-`storage_access` (how nodes reach storage: `identity`, `ambient`) and `type_connections` (node
-type to Connection id, for a provider whose node types each have a credential of their own).
+`storage_access` (how nodes reach storage: `identity`, `ambient`), `type_connections` (node
+type to Connection id, for a provider whose node types each have a credential of their own),
+`options` (a list of `FormField`: the provider's own choices for one node, section 8.3) and
+`create_page` (`CreatePage` or `null`, section 8.5).
 
 `DeploymentCapabilities`: `certificate` (`machine`: the machine obtains its certificates;
 `provider`: the provider issues them, in a launcher's zone), `shared_ingress` (`check` answers an
@@ -532,8 +537,10 @@ and that option, like any option keyed `deployments_start_nodes`, lists all of `
 `node.describe` and `node.terminate`; `node_storage` is `never`, `always` or `option`;
 `node_storage_option` is set exactly when `node_storage` is `option` and names a declared `grant`
 option of purpose `nodes` that does not enable `node.create`; a `node_storage` other than `never`
-needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; `nodes` and `deployments`
-are set exactly as the class's mixins say. The conformance kit also checks that `provider` equals
+needs a `storage` schema and a `NodeProvider`; `max_rules` is 1 to 20; a node's `options` follow
+the field rules, none is a `secret`, a select lists choices and a `pattern` compiles; a
+`create_page` lists each intent once and only intents the contract defines; `nodes` and
+`deployments` are set exactly as the class's mixins say. The conformance kit also checks that `provider` equals
 the plugin id.
 
 **Readiness.** `InfrastructurePlugin.readiness()` answers `{ready, missing_fields}` from the
@@ -615,14 +622,18 @@ the credential is and which account it is in, and read back the installed grant 
 | `facts` | `dict[str, str]` | Labelled rows shown under the check. |
 
 A step that fails raises. A sample that could not be confirmed is a check at level `warning`; a
-refused operation is a check at level `error`, which the host records as a failed verification.
+refused operation is a check at level `blocked`, which the host records as a failed verification.
 
 `GrantObservation`, evidence of what is installed rather than a copy of what was asked:
 `permissions`, `account` (the account the grant was found in), `resource_ref` (opaque: a stack id,
 a template deployment id), `status` (`complete`, `in_progress` or `failed`) and `version`.
 
-`PreflightCheck` is `{name, ok, level, detail}` with `level` one of `info` (the default), `warning`
-and `error`. `PreflightResponse` is `{ok, checks, summary}`.
+`PreflightCheck` is `{name, level, detail, remedy}`. `level` is `ok` (the default), `warning`
+(something a person should know that stops nothing) or `blocked` (something that stops what was
+asked until a person acts). `detail` is what was found, in a sentence, and `remedy` what to do
+about it: every `blocked` check has one, and the key is omitted when empty. A level the contract
+does not define reads as `blocked`. `PreflightResponse` is `{ok, checks, summary}`, with `ok` false
+exactly when a check is `blocked`.
 
 ### 7.4 `connection_node_access` (`connection.node_access`)
 
@@ -669,19 +680,23 @@ A provider that starts nodes adds `NodeProvider` and declares `nodes`.
 | `compute_spec` | `str` | The requirement for the node's `3lc-compute`. |
 | `storage_roots` | list of `StorageRoot` | What the node's identity should at least reach. |
 | `storage_id` | `str` | Provider storage to attach (a network volume). |
+| `options` | `dict[str, str]` | The values chosen for `nodes.options`, by field key (section 8.3). |
 
 `StorageRoot` is `{url, access, role}` with `access` `read` or `read_write` (default) and `role`
 `project_root` (default), `scan` or `data`.
 
-`CreateNodeResponse`: `provider_id` (required), `agent_url`, `token`, `pricing`, `detail`,
-`hourly_rate`, `location` (where the node lives, in the provider's words), `identity` (the node
-identity attached, for display) and `storage_access` (`identity`, `ambient` or `none`).
+`CreateNodeResponse`: `provider_id` (required), `agent_url`, `token`, `detail`, `identity` (the
+node identity attached, for display), `storage_access` (`identity`, `ambient` or `none`), and the
+node's facts and rows (section 8.2).
 
 `NodeStateResponse`: `state` (`pending`, `running`, `exited`, `terminated`, `gone` or `unknown`),
-`detail`, `restartable` (for an `exited` node, whether it will come back as a node), and the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
-`bootstrap_stage` and `diagnostics`.
+`detail`, `restartable` (for an `exited` node, whether it will come back as a node), the startup fields `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed`,
+`bootstrap_stage` and `diagnostics`, and any facts and rows the provider has learned since the
+create (section 8.2).
 
-`NodeCheckRequest`: `node_type`, `pricing`, `location` and `storage_roots`.
+`NodeCheckRequest`: `node_type`, `pricing`, `location`, `storage_roots`, `kind` (`gpu`, `cpu` or
+`""` when none is chosen), `storage_id` and `options`: the node a create would ask for. Like a
+create, it refuses a `kind` or `pricing` the contract does not define.
 
 What a provider guarantees:
 
@@ -728,10 +743,10 @@ What a provider guarantees:
   boot log. It is served by the `node.state` route with `diagnostics=true`; a provider that does not
   implement it answers the plain state there.
 - **Location.** A node request names where it goes with one string, `location`, chosen from
-  `locations()`. Everything finer (a subnet, a security group, a machine image) is the plugin's own
-  settings.
+  `locations()`. Everything finer that a person chooses per node (a subnet, a machine image, a
+  volume) is a declared option (section 8.3).
 - **Checks.** `check_node` answers whether a node of this shape could start now (funds, stock,
-  quota), with the host's storage roots in the body.
+  quota), with the host's storage roots in the body (section 8.4).
 
 **The node's bootstrap.** The host, not the provider, gives a worker node its credential for 3LC
 services, in the create request's `env`; the provider passes `env` to the node agent and adds no
@@ -749,8 +764,19 @@ nothing to power off, so its removal is all there is.
 A provider adds `CatalogFacet` to offer node types, deployment sizes and locations.
 
 `CatalogRequest`: `purpose` (`gpu_node`, `cpu_node` or `deployment`) and `location` (`""` prices in
-the Connection's default location). `Catalog`: `offers` (at most 500), `location` and `error`. A
-failed lookup is an empty list with `error` set, never an exception.
+the Connection's default location). `Catalog`: `offers` (at most 500), `location`, `error` and
+`columns`. A failed lookup is an empty list with `error` set, never an exception.
+
+**A provider's own columns.** Every offer has the typed fields below, which a size picker sorts
+and filters on. A provider may add at most 6 columns of its own: `Catalog.columns` is a list of
+`CatalogColumn`, `{key, label, type}`, with `key` matching the field-key pattern and unique,
+`label` of 1 to 40 printable characters, and `type` `text` (the default; searched) or `num` (sorted
+as a number). Each offer fills them in `cells`, by column key: a string of at most 120 printable
+characters for a `text` column, a finite number for a `num` one. A column an offer leaves out
+shows blank. A catalog that breaks these bounds, or has a cell no column declares, is served
+without the provider's own columns and cells; an offer priced without an ISO 4217 `currency` is
+served without its prices. The offers and their typed fields stay, the SDK logs what it left out
+as an error, and the conformance kit fails the provider (`catalog_problems`).
 
 `Offer`:
 
@@ -769,12 +795,130 @@ failed lookup is an empty list with `error` set, never an exception.
 | `unavailable_reason` | `str` | Quota, not offered here. |
 | `capacity` | `str` | The provider's words for stock; `""` when unknown. |
 | `recommended` | `bool` | |
+| `cells` | `dict[str, str or number]` | The offer's values for the catalog's `columns`. |
 
 `locations(node_type=...)` answers `Locations`: `locations` (a list of `Location`: `id`, the value
 sent back as `location`; `label`; `available` for the node type asked about, `null` when unknown;
 `capacity`), `node_type`, `default` (where a request that names none goes; `""` when chosen per
 request) and `error`. A provider's saved placement setting is its own setting, served by its own
 routes.
+
+### 8.2 A node's facts and rows
+
+A node is described in one language whoever started it. A fact is typed when the host or the Hub
+acts on it, or when someone would otherwise parse it out of text. A typed value is still the
+provider's own: nothing above the plugin interprets it. Every fact may be unknown, and unknown is
+never zero.
+
+| Field | Type | Meaning | Unknown |
+|---|---|---|---|
+| `pricing` | `on_demand`, `spot` or `""` | How the node is paid for. | `""`, read as on-demand |
+| `hourly_rate` | `float` or `null` | The price per hour of the node's compute, in `currency`. Never an estimate. What is billed on top (an address, a disk) is a row. | `null` |
+| `currency` | `str` | The ISO 4217 code of `hourly_rate`, in upper case; default `USD`. Written exactly when `hourly_rate` is. Prices are added up per currency and never converted. | |
+| `location` | `str` | Where the node lives, in the provider's words: one printable line of at most 120 characters. | `""` |
+| `location_id` | `str` | The `Location.id` the node went to: the one the request named, or the default the provider chose. It is what a later create like this node sends as `location`. Bounded as `location`. | `""` |
+| `size` | `NodeSize` or `null` | What the node is made of. | `null` |
+| `rows` | list of `DetailRow` | The provider's own words about the node. | `[]` |
+
+`NodeSize` carries the catalog offer's own size fields, copied when the node is created
+(`NodeSize.from_offer(offer)`): `gpu_name` (`""` when unknown or when there is none; bounded as
+`location`), `gpu_count` (`0` is a node without a GPU, `null` unknown), `gpu_memory_gb` (per GPU),
+`vcpus` and `memory_gb`, each `null` when unknown. The two counts are whole numbers. A machine the provider cannot describe before its agent reports answers
+no `size`, and the host shows what the agent's heartbeat says.
+
+`CreateNodeResponse` carries all of them. `NodeStateResponse` carries the same fields for a
+provider that learns one only after the create (the datacenter a container was placed in): a fact
+it leaves unset says nothing and the host keeps what it has, and one it sets replaces it. `rows`
+in a state answer replaces the whole list; the key is omitted to keep it. The host reads facts from
+the create answer and from state answers, not from the answer of a delete.
+
+**Rows.** A `DetailRow` is `{label, value}`: the image a node booted from, an extra the cloud bills
+on top ("Public IP", "Billed by the cloud"), a machine's address. Rows are for display only. The
+Hub writes them as text, never as markup, and nothing above the plugin reads one, so a value
+anything acts on is a typed field or a declared option and never a row. Rows are bounded: at most
+12 on a node, a label of 1 to 40 characters and a value of at most 120, all printable and on one
+line (Python's `str.isprintable`: no line break, tab, control or formatting character).
+
+**What breaks a bound is left out whole, never cut, and never fails the call.** A lifecycle call
+does not fail over what a node shows: the host needs the id of a node that was started and the
+state of one that has ended. So the SDK serves a create or state answer without the part that
+breaks its bounds, and logs what it left out as an error, once. A host applies the same rule to
+an answer before it stores it (`without_bad_node_facts`); a provider checks its own answers with
+`node_facts_problems`:
+
+- Rows over a bound, without a label or not printable: the whole `rows` list is left out. In a
+  state answer that keeps the rows the host has.
+- An `hourly_rate` that is negative or not finite, or whose `currency` is not an ISO 4217 code: no
+  price.
+- A `size` with a negative or non-finite amount, a count that is not a whole number, or a
+  `gpu_name` over its bound: no size.
+- A `location`, a `location_id` or a `pricing` outside its bound or values: that field alone.
+
+The conformance kit fails a provider whose answer had a part left out. A provider that passes a
+cloud's own text on (an image name, a zone's display name) shortens it itself before it goes in a
+row or a fact.
+
+### 8.3 Options: a provider's own choices for one node
+
+What a person chooses for one node beyond its type, kind, location and pricing (a subnet, a
+machine image, a volume) is a declared option. `nodes.options` is a list of `FormField`, the same
+type the Connection form is drawn from. A create request and a check request carry the chosen
+values in `options`, by field key, all strings.
+
+The SDK checks `options` against the declaration before the provider sees the request, on
+`POST /infra/nodes` and `POST /infra/nodes/check` alike, and answers 400 `invalid_request` naming
+what is wrong (`node_option_problems`): `options` that is not an object; a key the provider does
+not declare; a value that is not a string, is longer than its field's `max_length`, is not
+printable on one line, is not one of a select's choices or does not match its field's `pattern` as
+a whole; a `required` field without a value. An empty value is an option left unset. A field's `default` is what a form starts with:
+the SDK does not fill it into a request, so a provider reads `request.options.get(key)` and applies
+its own default.
+
+The host keeps a node's options on the node and gives them back, so the provider's page can start
+another node like it, and it never reads them. That is why an option is never a secret: the SDK
+refuses a declaration with an option of kind `secret`, a select without choices, a `pattern`
+that is not a regular expression, or a `default` the field itself would not accept.
+
+A `FormField` is `required` unless it says otherwise, and a required option makes every create
+and check without it a 400. A released plugin page starts nodes through the Hub without naming a
+Connection, and the Hub sends no `options` for it, so a required option breaks node creation from
+such a page. Declare an option `required=False` and apply your own default until your page sends
+`options` itself. Options are per node. A value that holds for every node of an
+account belongs in the Connection's `defaults`, and one for the whole plugin in its settings.
+
+### 8.4 Checks before a node starts
+
+`check_node` is asked with the node a create would ask for and answers a `PreflightResponse`. Each
+`PreflightCheck` has one of three levels:
+
+| Level | Meaning | What a page does |
+|---|---|---|
+| `ok` | Nothing in the way. | Shows it, or nothing. |
+| `warning` | Something the person should know that stops nothing (spot stock is low, the node will not reach a storage root). | Shows `detail`; the person may start the node anyway. |
+| `blocked` | The node cannot start until the person acts (no quota, no funds, the size is not offered here). | Shows `detail` and `remedy`, and does not offer to start. |
+
+`detail` says what was found and `remedy` what to do about it, each in a sentence a person can act
+on. Every `blocked` check has a `remedy`. `ok` in the answer is false exactly when a check is
+`blocked`. A provider that wants to warn that a location is far from the project's data does so
+with a check of its own; nothing in the contract asks for it.
+
+### 8.5 The create page
+
+Each provider's own page creates its nodes: the plugin's page lays out the form, from the SDK's
+shared size and location pickers over `catalog` and `locations`, its declared options and the
+checks. A provider says so with `nodes.create_page`, a `CreatePage`, and the Hub links to the
+plugin's page by that declaration. `null`, the default, is a provider without a create page.
+
+A declared page always handles a plain new node. `CreatePage.intents` lists what else it can be
+opened for:
+
+| Intent | The page is opened with | The page |
+|---|---|---|
+| `like_node` | A node to copy. | Prefills itself from the node's facts and options, decides which carry over, checks again and shows the current price. |
+| `for_plugin` | A plugin that is waiting to run on the new node. | Starts the node for that plugin and hands it back when it has started. |
+
+The SDK refuses a declaration that lists an intent twice or one the contract does not define. A
+host reading capabilities drops an intent it does not know.
 
 ## 9. Deployments
 
@@ -1107,7 +1251,9 @@ storage accepts the browser's cross-origin upload; `null` when unknown).
 Bounds: a binding 8 KiB; an identity token 8 KiB; a secret value 4 KiB; a storage rule 256
 characters, 20 per Connection; `list_deployments` 500 items, `storage_candidates` 2000 with
 `truncated`, `catalog` 500 offers, all unpaged; a DNS listing paged at 300; a DNS change 100
-records; an error `detail` 500 characters.
+records; an error `detail` 500 characters; a node's detail rows 12, a row's label 40 characters and
+its value 120, which also bounds a node's `location`, `location_id` and `size.gpu_name`; a
+catalog's own columns 6, a column's label 40 characters and a text cell 120.
 
 The time a host allows each call, which a provider's method finishes within:
 
@@ -1134,32 +1280,13 @@ The time a host allows each call, which a provider's method finishes within:
 Deadlines a launcher keeps across calls: all of prepare 25 minutes, readiness after create 15
 minutes, the whole launch 40 minutes.
 
-## 13. The transitional deployment surface
+## 13. Installed Connection configuration
 
-**Transitional.** Besides the typed deployment group, the SDK carries a second path by which a host
-launches a deployment: as a node. It lives in `tlc_plugin_sdk.infrastructure.transitional` and in
-blocks marked `transitional` in the modules that must hold it. A new provider implements
-`DeploymentProvider` and does not need it.
-
-- A provider that also subclasses `WorkspaceFacet` creates a deployment from `POST /infra/nodes`
-  when `CreateNodeRequest.flavor` is `"workspace"`, reading `CreateNodeRequest.workspace`
-  (`WorkspaceRequest`), and answers with `CreateNodeResponse.services`, `.placement` and
-  `.ingress`. A provider without the facet answers such a request 400.
-- `WorkspaceFacet` mounts four routes: `GET /infra/workspaces?owner=` (`list_workspaces`, abstract;
-  answers `WorkspaceListing` of `WorkspaceInstance`, which keeps an emit-only `extra`),
-  `GET /infra/workspace-placement?region=&vpc_id=` (`workspace_placement`, answering
-  `WorkspacePlacement`), `GET /infra/workspace-diagnostics/{provider_id}` and
-  `POST /infra/workspace-retain/{provider_id}`.
-- `capabilities.operations` lists, after the typed operations, `workspace.create` for a class that
-  is both a `NodeProvider` and a `WorkspaceFacet`, and `workspace.name_check` and
-  `workspace.sweep` when the class names them in `WorkspaceFacet.private_operations` (for routes the
-  plugin mounts itself). `TRANSITIONAL_OPERATIONS` holds the three ids.
-- `ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
-  shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
-  two together are over the binding's size limit it sends the configuration alone: the listing route
-  then has no named storage to add, and a refused listing says the storage rules are too large, not
-  that the Connection is unverified.
-- The conformance kit's `workspaces` group checks this surface.
+`ConnectionBinding.configuration` carries the installed configuration in the Config Service's own
+shape, when the host sends it. A host states the same rules as `permissions` beside it. Where the
+two together exceed the binding's size limit it sends the configuration alone: the listing route
+then has no named storage to add, and a refused listing says the storage rules are too large,
+rather than treating the Connection as unverified.
 
 ## 14. Testing a provider
 
@@ -1167,10 +1294,13 @@ blocks marked `transitional` in the modules that must hold it. A new provider im
 plugin_id=...)` drives a provider through its routes in process and reports each check;
 `assert_conformant` raises with the report when one fails. By default it runs only checks that
 create nothing; `create_nodes`, `create_deployments`, `dns_zone` and `live_storage` add the
-lifecycles. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
+lifecycles. A node is created and checked with `node_options`, by default every declared option
+that has a `default`: give them for a provider with a required option that has none. The kit
+fails a provider when the SDK had to leave a part out of a node answer or a catalog for breaking
+its bounds. `unattended_s` with `create_nodes` leaves a node with a short idle TTL alone and waits
 for it to end itself, which takes a real account; `assert_node_script(script, ends_itself=True)`
 checks in a provider's own tests that a boot script can, a cloud machine's or a container's. The groups are `shape`, `connect`, `lifecycle`, `check`, `errors`, `settings`,
-`storage`, `catalog`, `deployments`, `dns`, `workspaces` and `routes`; `skip` leaves any out. It is
+`storage`, `catalog`, `deployments`, `dns` and `routes`; `skip` leaves any out. It is
 also a command: `python -m tlc_plugin_sdk.infrastructure.testing <plugin_dir> [options]`.
 
 `connection_headers(binding, ...)` builds the Connection headers of a request and
@@ -1179,3 +1309,10 @@ an identity token. `FakeProvider` is the SDK's in-memory reference implementatio
 operation (`FakeProvider.require_identity_token()` makes its `KEYLESS` method need a token). The
 golden fixtures under `tests/fixtures/contract/` in this repository are the wire form of every type,
 each `{type, route, example}`, emitted by `FakeProvider`.
+
+### Provider view declarations
+
+`FormField.href` carries a help link, including one converted from a settings field.
+`HostIdentity.principal` identifies the host for grant setup; `matches` only scopes Connections.
+Each `AccessMethod.asks_locations` explicitly chooses whether its form asks for storage locations.
+`NodeCapabilities.type_label` and `location_label` supply the words used by node forms.

@@ -20,9 +20,12 @@ without it; the routes that read this host's own identity are refused a Connecti
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 from litestar import MediaType, Request, Response
@@ -58,12 +61,12 @@ from tlc_plugin_sdk.infrastructure.plugin import (
     settle_permissions,
     settle_readiness,
 )
-from tlc_plugin_sdk.infrastructure.transitional import WorkspaceFacet
 from tlc_plugin_sdk.infrastructure.types import (
     STORAGE_KINDS,
     BundleRequest,
     CatalogRequest,
     CreateNodeRequest,
+    CreateNodeResponse,
     CreateStorageRequest,
     DeleteObjectsRequest,
     DeploymentCheckRequest,
@@ -76,6 +79,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     GrantUpdateRequest,
     NodeAccessRequest,
     NodeCheckRequest,
+    NodeStateResponse,
     PresignRequest,
     StorageItem,
     StorageKind,
@@ -83,6 +87,9 @@ from tlc_plugin_sdk.infrastructure.types import (
     SweepRequest,
     TransferRequest,
     VerifyRequest,
+    _without_bad_catalog_parts,
+    node_option_problems,
+    without_bad_node_facts,
 )
 from tlc_plugin_sdk.shared.settings import SettingsUnreadable
 from tlc_plugin_sdk.shared.storage_transfer import TransferError
@@ -94,10 +101,10 @@ __all__ = [
     "build_infra_handlers",
     "describe_unexpected",
     "error_handlers",
+    "left_out",
     "scrub",
     "settings_handlers",
     "storage_handlers",
-    "workspace_handlers",
 ]
 
 T = TypeVar("T")
@@ -526,23 +533,85 @@ def _candidates_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 # ── Nodes ──────────────────────────────────────────────────────────────────────
 
 
+_log = logging.getLogger(__name__)
+
+_left_out_recorders: ContextVar[tuple[list[str], ...]] = ContextVar("left_out", default=())
+
+_logged_left_out: set[tuple[str, str, tuple[str, ...]]] = set()
+_MAX_LOGGED_LEFT_OUT = 1000
+
+
+@contextlib.contextmanager
+def left_out() -> Iterator[list[str]]:
+    """Collect what the routes leave out of a provider's answers inside the block, one sentence each.
+
+    The conformance kit reads it: a node answer or a catalog that breaks a bound is still served,
+    without the part that breaks it, so the answer alone does not show the problem.
+    """
+    problems: list[str] = []
+    token = _left_out_recorders.set((*_left_out_recorders.get(), problems))
+    try:
+        yield problems
+    finally:
+        _left_out_recorders.reset(token)
+
+
+def _note_left_out(plugin: InfrastructurePlugin, what: str, problems: list[str]) -> None:
+    """Log, as an error, the parts of an answer that were left out for breaking the contract.
+
+    The same problems of the same plugin are logged once per process: a node's state is asked
+    for on every heartbeat.
+    """
+    if not problems:
+        return
+    seen = (plugin.id, what, tuple(problems))
+    if seen not in _logged_left_out and len(_logged_left_out) < _MAX_LOGGED_LEFT_OUT:
+        _logged_left_out.add(seen)
+        _log.error(
+            "Plugin %s: left out of its %s for breaking the provider contract: %s",
+            plugin.id,
+            what,
+            scrub("; ".join(problems[:5]), plugin.secret_values()),
+        )
+    for recorder in _left_out_recorders.get():
+        recorder.extend(f"{what}: {problem}" for problem in problems)
+
+
+def _check_options(plugin: InfrastructurePlugin, data: Any) -> None:
+    """Refuse a node request whose ``options`` are not what the provider's capabilities declare."""
+    nodes = plugin.capabilities().nodes
+    problems = node_option_problems(
+        nodes.options if nodes is not None else [], data.get("options") if isinstance(data, dict) else None
+    )
+    if problems:
+        msg = "These options cannot be used: " + ", ".join(problems[:5])
+        raise InvalidRequest(msg, remedy="Send the options this provider declares, each within its field's rules.")
+
+
+def _node_answer(plugin: InfrastructurePlugin, said: CreateNodeResponse | NodeStateResponse) -> dict[str, Any]:
+    """A node answer as sent: a fact or row list that breaks its bounds is left out, never the answer.
+
+    A lifecycle call does not fail over what a node shows: the host needs the id of a node that
+    was started and the state of one that has ended, whatever its rows say.
+    """
+    cleaned, problems = without_bad_node_facts(said)
+    _note_left_out(plugin, "node answer", problems)
+    return cleaned.to_dict()
+
+
 def _node_create_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     provider = _node_provider(plugin)
 
     @http_post("/infra/nodes", status_code=201, sync_to_thread=True, exception_handlers=_ERRORS)
     def _create_node(data: dict[str, Any]) -> dict[str, Any]:
+        if "workspace" in data or data.get("flavor"):
+            raise ProviderHTTPError(400, "Use the deployment routes to create deployments", "invalid_request")
         req = answer(plugin, lambda: CreateNodeRequest.from_dict(data))
         if not req.node_id or not req.token:
             raise ProviderHTTPError(400, "The create call needs both a node_id and a token", "invalid_request")
-        # ── transitional ──
-        if req.flavor == "workspace" and not isinstance(plugin, WorkspaceFacet):
-            raise ProviderHTTPError(400, "This provider starts no deployment from a node request", "invalid_request")
-        # ── end transitional ──
-        # The node token and a deployment's bootstrap token are the request's own secrets: a
-        # provider's error that quotes its request must not put either in the host's ledger.
-        return answer(
-            plugin, lambda: provider.create_node(req).to_dict(), secrets=[req.token, req.workspace.bootstrap_token]
-        )
+        answer(plugin, lambda: _check_options(plugin, data), secrets=[req.token])
+        # The provider only receives a node request; deployment tokens use the deployment route.
+        return answer(plugin, lambda: _node_answer(plugin, provider.create_node(req)), secrets=[req.token])
 
     return [_create_node]
 
@@ -560,8 +629,8 @@ def _node_state_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     @http_get("/infra/nodes/{provider_id:str}", sync_to_thread=True, exception_handlers=_ERRORS)
     def _node_state(provider_id: str, diagnostics: bool = False) -> dict[str, Any]:
         if diagnostics:
-            return answer(plugin, lambda: provider.node_diagnostics(provider_id).to_dict())
-        return answer(plugin, lambda: provider.node_state(provider_id).to_dict())
+            return answer(plugin, lambda: _node_answer(plugin, provider.node_diagnostics(provider_id)))
+        return answer(plugin, lambda: _node_answer(plugin, provider.node_state(provider_id)))
 
     return [_node_state]
 
@@ -581,7 +650,11 @@ def _node_check_handlers(plugin: InfrastructurePlugin) -> list[Any]:
 
     @http_post("/infra/nodes/check", status_code=200, sync_to_thread=True, exception_handlers=_ERRORS)
     def _check_node(data: dict[str, Any] | None = None) -> dict[str, Any]:
-        return answer(plugin, lambda: provider.check_node(NodeCheckRequest.from_dict(data)).to_dict())
+        def run() -> dict[str, Any]:
+            _check_options(plugin, data)
+            return provider.check_node(NodeCheckRequest.from_dict(data)).to_dict()
+
+        return answer(plugin, run)
 
     return [_check_node]
 
@@ -610,7 +683,9 @@ def _catalog_handlers(plugin: InfrastructurePlugin) -> list[Any]:
             if data.get("purpose") not in _CATALOG_PURPOSES:
                 msg = f"A catalog is asked for a purpose: one of {', '.join(_CATALOG_PURPOSES)}"
                 raise InvalidRequest(msg)
-            return facet.catalog(CatalogRequest.from_dict(data)).to_dict()
+            catalog, problems = _without_bad_catalog_parts(facet.catalog(CatalogRequest.from_dict(data)))
+            _note_left_out(plugin, "catalog", problems)
+            return catalog.to_dict()
 
         return answer(plugin, run)
 
@@ -1029,50 +1104,6 @@ def storage_handlers(plugin: InfrastructurePlugin) -> list[Any]:
     ]
 
 
-# ── transitional: the workspace routes ─────────────────────────────────────────
-
-
-def workspace_handlers(plugin: InfrastructurePlugin) -> list[Any]:
-    """The four workspace routes of the transitional deployment surface.
-
-    Args:
-        plugin: A plugin whose class implements
-            :class:`~tlc_plugin_sdk.infrastructure.transitional.WorkspaceFacet`.
-
-    Returns:
-        The handlers.
-
-    Raises:
-        TypeError: When the plugin has no workspace facet.
-    """
-    if not isinstance(plugin, WorkspaceFacet):
-        msg = "workspace_handlers needs a WorkspaceFacet plugin"
-        raise TypeError(msg)
-    facet: WorkspaceFacet = plugin
-
-    @http_get("/infra/workspaces", sync_to_thread=True, exception_handlers=_ERRORS)
-    def _list_workspaces(owner: str = "") -> dict[str, Any]:
-        return answer(plugin, lambda: facet.list_workspaces(owner=owner).to_dict())
-
-    @http_get("/infra/workspace-placement", sync_to_thread=True, exception_handlers=_ERRORS)
-    def _workspace_placement(region: str = "", vpc_id: str = "") -> dict[str, Any]:
-        return answer(plugin, lambda: facet.workspace_placement(region=region, vpc_id=vpc_id).to_dict())
-
-    @http_get("/infra/workspace-diagnostics/{provider_id:str}", sync_to_thread=True, exception_handlers=_ERRORS)
-    def _workspace_diagnostics(provider_id: str) -> dict[str, Any]:
-        return answer(plugin, lambda: facet.workspace_diagnostics(provider_id).to_dict())
-
-    @http_post(
-        "/infra/workspace-retain/{provider_id:str}", sync_to_thread=True, status_code=200, exception_handlers=_ERRORS
-    )
-    def _workspace_retain(provider_id: str) -> dict[str, Any]:
-        return answer(plugin, lambda: facet.workspace_retain_failed(provider_id).to_dict())
-
-    return [_list_workspaces, _workspace_placement, _workspace_diagnostics, _workspace_retain]
-
-
-# ── end transitional ───────────────────────────────────────────────────────────
-
 # ── Settings ───────────────────────────────────────────────────────────────────
 
 
@@ -1162,10 +1193,6 @@ def build_infra_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         build = OPERATION_HANDLERS.get(operation)
         if build is not None:
             handlers += build(plugin)
-    # ── transitional ──
-    if isinstance(plugin, WorkspaceFacet):
-        handlers += workspace_handlers(plugin)
-    # ── end transitional ──
     if plugin.settings is not None:
         handlers += settings_handlers(plugin)
     return handlers

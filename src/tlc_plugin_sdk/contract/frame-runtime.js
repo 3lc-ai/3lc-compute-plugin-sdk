@@ -488,10 +488,21 @@
         word = word.replace(/_/g, ' ');
         return word ? word.charAt(0).toUpperCase() + word.slice(1) : '';
       },
+      // The rate the node's record carries, in the record's own currency (US dollars when it names none), never
+      // converted. A rate that is unknown, or rounds to zero at the three decimals shown, is "-". The rule and the
+      // print are the catalogue table's (shared/catalog_table.py: priced, money).
       nodeHourlyCost: function (node) {
         var rate = node.hourly_rate;
-        if (typeof rate !== 'number' || !isFinite(rate) || rate < 0) return 'Cost unavailable';
-        return (node.pricing === 'spot' ? 'Spot estimate ' : '≈ ') + '$' + rate.toFixed(rate > 0 && rate < 0.1 ? 3 : 2) + '/h';
+        if (typeof rate !== 'number' || !isFinite(rate) || rate < 0.0005) return '-';
+        var least = rate < 100 ? 2 : 0, most = rate < 0.1 ? 3 : least;
+        var code = typeof node.currency === 'string' && node.currency ? node.currency : 'USD';
+        var amount;
+        try {
+          amount = new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: least, maximumFractionDigits: most, useGrouping: false }).format(rate);
+        } catch (error) {
+          amount = (most > least ? rate.toFixed(most).replace(/0$/, '') : rate.toFixed(least)) + ' ' + code;
+        }
+        return (node.pricing === 'spot' ? 'Spot estimate ' : '≈ ') + amount + '/h';
       },
       failureSummary: function (detail, max) {
         var text = String(detail || '').replace(/\s+/g, ' ').trim();
@@ -945,6 +956,42 @@
             dashboardUrl: dashboard ? api.dashboardUrl : null });
         },
       };
+    }
+    // An infrastructure plugin's create page: what its provider offers, asked as the Connection the page names,
+    // the Hub's Connection chooser, and the intent the Hub opened the page with. The Hub names the plugin itself.
+    function lookup(path, query, options) {
+      var asked = new URLSearchParams();
+      Object.keys(query).forEach(function (key) { if (query[key]) asked.set(key, String(query[key])); });
+      var search = asked.toString();
+      return computeRequest('/api/infra/nodes/' + path + (search ? '?' + search : ''), { method: 'GET', signal: options && options.signal })
+        .then(function (response) { return response.json(); });
+    }
+    if (has('nodes.catalog')) {
+      api.nodes.catalog = function (query, options) {
+        var q = query || {};
+        return lookup('catalog', { connection_id: q.connection_id, kind: q.kind, location: q.location }, options);
+      };
+    }
+    if (has('nodes.locations')) {
+      api.nodes.locations = function (query, options) {
+        var q = query || {};
+        return lookup('catalog/locations', { connection_id: q.connection_id, node_type: q.node_type }, options);
+      };
+    }
+    if (has('nodes.check')) {
+      api.nodes.check = function (request, options) {
+        return computeRequest('/api/infra/nodes/preflight', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request || {}), signal: options && options.signal }).then(function (response) { return response.json(); });
+      };
+    }
+    // The Hub's chooser waits on a person: {id, name} of the Connection, or null when they close it.
+    if (has('connections.choose')) {
+      api.connections = { choose: function () { return call('connections.choose', ['nodes'], 600000); } };
+    }
+    if (has('intent.get') || has('intent.done')) api.intent = {};
+    if (has('intent.get')) api.intent.get = function () { return call('intent.get', []); };
+    if (has('intent.done')) {
+      api.intent.done = function (node) { return call('intent.done', [String((node && typeof node === 'object' ? node.id : node) || '')]); };
     }
 
     // The names pages already use, kept as aliases of the namespaced calls.

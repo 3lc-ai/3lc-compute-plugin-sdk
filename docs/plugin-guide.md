@@ -1,5 +1,7 @@
 # 3LC Compute Service — Plugin Development Guide
 
+For node and deployment boot integration, see [Shared provider boot policy](provider-boot.md).
+
 ## Overview
 
 The 3LC Compute Service uses a plugin architecture where each feature (training, import, export, insights, etc.) is a self-contained plugin. Plugins provide:
@@ -677,22 +679,25 @@ anything it says about this host is read from the machine's own identity.
     default), `always` (your template always gives the node identity storage access, as on
     Azure), or `option`, with `node_storage_option` naming the `grant` option that decides it.
 - **`nodes`**, set exactly when the class is a `NodeProvider`: kinds, configured types, pricing,
-  how a node reaches storage, and `type_connections` for node types that each have a credential
-  of their own.
+  how a node reaches storage, `type_connections` for node types that each have a credential
+  of their own, `options` (your own choices for one node) and `create_page` (your page creates
+  the nodes); see *Nodes* below.
 - **`deployments`**, set exactly when the class is a `DeploymentProvider`: who obtains the
   certificate (`machine` or `provider`), `shared_ingress`, and `sslip` (the provider can name a
   deployment by its own address).
 - **`storage`** and **`operations`** are filled by the SDK; a value you set is overwritten.
 
 Every value a person sees comes with its display text from you (`label`, `help`, `example`):
-the Hub renders a `FormField` and never parses a provider identifier. There is no `extra` and no
-free-form map: a value the host or the Hub needs is a typed field, and a value only your own
-page needs is served by your own route.
+the Hub renders a `FormField` and never parses a provider identifier. There is no `extra`: a
+value the host or the Hub needs is a typed field, and a value only your own page needs is served
+by your own route. The one place for your own free-form words is a node's detail rows, which are
+bounded and for display only (see *What a node says about itself* below).
 
 The SDK checks the declaration before answering and answers 502 with the rules it breaks
 (`capabilities_problems`): a provider slug or field key of the wrong shape, a key listed twice,
-a field whose `secret` and `kind` disagree, two methods of one kind, two `preferred`, and
-`nodes` or `deployments` that disagree with the class.
+a field whose `secret` and `kind` disagree, two methods of one kind, two `preferred`, a node
+option that is a secret, a create-page intent the contract does not define, and `nodes` or
+`deployments` that disagree with the class.
 
 ### The wire, typed
 
@@ -731,8 +736,8 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
   who the credential is (`identity`), the `account` your cloud's API says it is in (as your
   account fields, so the Config Service can compare it without knowing your grammar), the steps
   that succeeded (`checked`), and the installed grant as read back (`observation`). A step that
-  fails raises; a sample that could not be confirmed is a `warn` check; a refused operation is an
-  `error` check. `facts` are labelled rows the Hub shows under the check.
+  fails raises; a sample that could not be confirmed is a `warning` check; a refused operation is a
+  `blocked` check. `facts` are labelled rows the Hub shows under the check.
 - **`connection_node_access(request, apply=False)`** is how a machine on its own sign-in sets up
   a scoped node identity directly, when it has the rights to. `GET` inspects and must change
   nothing; `POST` applies the displayed setup. `ready` confirms configuration, not a live data
@@ -753,8 +758,9 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
     `node`, `3lc-id` = `node_id`, `3lc-owner` = `owner` and `3lc-host` = `host_id` (or the
     nearest thing your cloud has).
   - *`kind`* is `gpu` or `cpu`. *`location`* is one string from your `locations()`; `""` is the
-    Connection's default (`binding.defaults`), else your own setting. Anything finer (a subnet,
-    an image) is your settings.
+    Connection's default (`binding.defaults`), else your own setting. Anything finer a person
+    chooses per node (a subnet, an image, a volume) is a declared option, read from
+    `request.options`.
   - *Identity.* The request carries no identity. Attach the node identity the Connection's grant
     created, which you read from the binding's `access`, and say which in `identity`. Never copy
     a credential onto the node; drop credential variables from `env`.
@@ -765,8 +771,12 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
 - **`node_state(provider_id)`** answers `pending`, `running`, `exited`, `terminated`, `gone` or
   `unknown`. An id you do not know is `gone`, not an error.
 - **`delete_node(provider_id)`** is idempotent: a repeat answers `terminated` or `gone`.
-- **`check_node(request)`** answers a `PreflightResponse`: checks with a level (`info`, `warn`,
-  `error`) and `ok`, which is false when an `error` check failed.
+- **`check_node(request)`** is asked with the node a create would ask for (type, kind, pricing,
+  location, storage roots, `storage_id` and `options`) and answers a `PreflightResponse`. Each
+  `PreflightCheck` has a level: `ok`, `warning` (the person should know, and may start the node
+  anyway) or `blocked` (the node cannot start until they act). Say what you found in `detail`
+  and, on every `blocked` check, what to do in `remedy`. `ok` is false exactly when a check is
+  `blocked`.
 - **`node_diagnostics(provider_id)`** fills the `bootstrap_*` fields of the state:
   the milestones seen, the current one in a sentence, and whether startup failed (`None` when
   you cannot tell).
@@ -774,6 +784,146 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
 A machine with more than one identity attached tells its workers which to use through the
 machine's environment, under a name the node agent passes to workers. Which machine image, GPU
 driver and boot script a node gets is yours and not part of the contract.
+
+#### What a node says about itself
+
+Every node is described the same way, whoever started it, so the Hub can list nodes, add up
+their cost and offer them to a plugin without knowing your cloud. Answer what you know in
+`create_node`, and leave the rest unset: unknown is shown as unknown, never as zero.
+
+```python
+return CreateNodeResponse(
+    provider_id=vm.id,
+    agent_url=f"https://{vm.address}:{request.agent_port}",
+    pricing="spot",
+    hourly_rate=offer.hourly_spot,            # the compute alone, never an estimate
+    currency=offer.currency,                  # ISO 4217; prices are added up per currency
+    location="West Europe",                   # your words
+    location_id="westeurope",                 # the Location.id the node went to
+    size=NodeSize.from_offer(offer),          # GPU name, count and memory, vCPUs, RAM
+    rows=[
+        DetailRow(label="Image", value=image.name[:120]),
+        DetailRow(label="Public IP", value="Billed by the cloud"),
+    ],
+)
+```
+
+- **Typed facts** are what the host or the Hub acts on: `pricing`, `hourly_rate` with its
+  `currency`, `location` with its `location_id`, and `size`. They stay your values; nothing parses
+  them.
+- **Rows** are your own words, for display only: at most 12, a label of 1 to 40 characters and a
+  value of at most 120, printable text on one line. Nothing above your plugin reads a row, so a
+  value anything acts on is a typed field or an option, never a row. The SDK never cuts a row to
+  fit and never fails a create or a state over one: it leaves the whole `rows` list out of an
+  answer that breaks a bound, logs an error, and the conformance kit fails you. A typed fact out
+  of bounds (a `location` over 120 characters, a price without a currency) is left out the same
+  way. Shorten a long value from your cloud yourself, as above.
+- **Later knowledge** goes in `node_state`: set a fact there once you know it (the datacenter a
+  container landed in) and the host keeps the latest. A fact you leave unset keeps what the host
+  has; `rows` there replaces the whole list.
+
+#### Options and the create page
+
+Your page creates your nodes. Declare it, and what a person chooses on it beyond type, kind,
+location and pricing, in `nodes`:
+
+```python
+nodes=NodeCapabilities(
+    kinds=["gpu", "cpu"],
+    types=[...],
+    options=[
+        FormField(key="subnet", label="Subnet", required=False, pattern=r"subnet-[0-9a-f]+"),
+        FormField(key="disk_gb", label="Disk size (GB)", required=False, pattern=r"[1-9][0-9]{0,3}"),
+    ],
+    create_page=CreatePage(intents=["like_node", "for_plugin"]),
+)
+```
+
+- **Options** are per node. The create and check requests carry the chosen values in
+  `request.options`, all strings on one printable line, and the SDK has already refused (400) a
+  key you did not declare, a value that breaks its field's `max_length`, `pattern` or choices,
+  and a missing `required` one. A field is required unless you say `required=False`, and a
+  released page that starts nodes through the Hub without a Connection sends no options: keep an
+  option optional until your page sends it. A `default` is what your form starts with; the SDK does not fill it in, so read
+  `request.options.get("disk_gb")` and apply your own. The host keeps the options on the node and
+  hands them back to your page for a node like it, which is why an option is never a secret. A
+  value for every node of an account is a Connection default; one for the whole plugin is a
+  setting.
+- **`create_page`** tells the Hub your page creates nodes. List `like_node` when the page can
+  prefill itself from a node to copy, and `for_plugin` when it can start a node for a plugin that
+  is waiting and hand the node back.
+
+**The page's shared parts.** The Connection comes first, since it decides what the rest can offer;
+size and location follow in the order your page finds clearest. Give any element of the fragment
+the class `tlc-node-pickers` and the worker injects `window.TlcNodePickers` ahead of your script:
+
+```javascript
+const API = window.PLUGIN_API;
+const connection = await API.connections.choose();          // the Hub's chooser: {id, name}, or null when closed
+if (!connection) return;
+const sizes = TlcNodePickers.sizes(document.getElementById('sizes'), {
+  connectionId: connection.id, kinds: ['gpu', 'cpu'],
+  onSelect: (offer, state) => {
+    if (!state.loading) places.setNodeType(offer ? offer.id : ''); // the places this size is offered
+  },
+  onState: ready,
+});
+const places = TlcNodePickers.locations(document.getElementById('location'), {
+  connectionId: connection.id, label: 'Region',
+  onChange: (id, place) => sizes.setLocation(id, place && place.label), // the price follows the location
+  onState: ready,
+});
+// A node starts with a size the current catalog offers, once the places have answered.
+function ready() {
+  const place = places.getState();
+  start.disabled = !sizes.getSelected() || place.loading || (place.failed && !place.value);
+}
+ready();
+```
+
+- **`TlcNodePickers.sizes`** lists your `catalog` answer as the chosen Connection: the typed facts
+  of every offer, your own `columns` (a `num` column sorts, a `text` column is searched), the
+  price per hour in the offer's own currency and whether it can start now, with a search box and
+  filters on the typed facts. An unknown price shows "—"; prices are never converted.
+  `sizes.getSelected()` is the size a node can be started with now, and `onSelect(offer,
+  {loading})` hears every change of it: the offer on a choice and when a new location reprices it,
+  `null` while a new catalog is on its way (`loading` true) and when the size is no longer listed.
+  Start a node only with `getSelected()`, and keep Start disabled while it is `null`.
+- **`onState(state)`** on either picker hears every change of what the page can use, and
+  `getState()` reads it: `{selected, loading, failed}` for sizes, `{value, loading, failed}` for
+  locations. `loading` is true from the start of a lookup to its end, also when the answer leaves
+  the choice as it was; `failed` is true when the last lookup failed or answered with an error,
+  until the next one starts, and what a failure means is your page's call. `failed` is also
+  true when your answer carries an `error` and still lists what it could: a catalog whose stock
+  could not be read, or the Connection's default place when it may not list the others. Only a
+  failure that leaves no size or no place chosen stops a start (a lookup of locations that fails
+  empties the list, and the person's place is lost with it), so say that the sizes or the places
+  could not be read only when `failed` and nothing is chosen. It is not called for
+  the state a picker is mounted in, so set the page up once from the handles, as `ready()` does.
+- **`TlcNodePickers.locations`** lists your `locations` answer for the chosen size, with the
+  Connection's default (the answer's `default`) selected and the places the size is not offered
+  disabled. A provider that answers no default gets a first entry that leaves the choice to it.
+- A size that cannot start now (`available` false) is listed with your reason and cannot be
+  chosen. When none of the sizes listed can start, the picker says so and names the location, by
+  the label your page passes to `setLocation`.
+- A long catalog scrolls inside the size picker, under its header, so the page keeps a normal
+  height.
+- Both wait, and look nothing up, while `connectionId` is `null` or `''`, say that they are
+  loading, and show a failed lookup with Retry. Each lookup takes out a grant for the Connection,
+  so answers are kept per Connection for the page's life. Stock and quota words age with them:
+  give the page a refresh control that calls `reload()` on both pickers, which forgets everything
+  kept for the Connection and asks again.
+- `API.nodes.catalog`, `API.nodes.locations` and `API.nodes.check` are requests to the compute's
+  node routes, sent through `http.request` under its rules and timeouts, not bridge calls of
+  their own; the Hub allows them to an infrastructure plugin's page and names the plugin itself.
+- **Check and start** are the page's own: `API.nodes.check(request)` answers your `check_node`
+  list, and `API.intent.get()` / `API.intent.done(node)` read what the Hub opened the page for and
+  hand the started node back. For a node to copy (`like_node`) the intent carries `connection`:
+  `{id, name}`, a Connection the person can use, to start the pickers with; when it is `null`
+  (they have no grant on the node's Connection) or absent (a Hub that does not resolve it), ask
+  with `API.connections.choose()`. Feature-detect each call (`API.has('nodes.check')`).
+
+See `tlc_plugin_sdk/shared/node_pickers.py` for every option and handle method.
 
 #### The node boot script
 
@@ -802,7 +952,7 @@ Where things go is a `NodeLayout`; three are ready:
 |---|---|---|
 | `MACHINE` | A cloud VM's first boot (user data, custom data), as root | Logs to `/var/log/3lc-node-agent-boot.log`, reports on the serial console, installs uv (the image needs `curl` and CA certificates for that) and then the system packages the image lacks (bounded to six minutes), starts the agent in the background and waits for it to answer |
 | `CONTAINER` | A container's start command (`["bash", "-lc", script]`) | Carries none of the environment's values (pass `node_environment(request, ...)` to the container), prints everything, becomes the agent |
-| `USER` | A machine of the user's own, reached as that user | Keeps and upgrades `~/.3lc-node-agent/venv` in a directory only that user reads, prints its progress, starts nothing. An agent started in `before_agent` inherits `TLC_COMPUTE_UV`; one you start from another shell needs `layout.python` and `TLC_COMPUTE_UV=layout.uv` in double quotes, not `shlex.quote`d, since both hold `$HOME` for the remote shell to expand. A virtualenv whose interpreter is gone is made afresh. A machine without `curl` fails in `installing uv` |
+| `USER` | A machine of the user's own, reached as that user | Keeps and upgrades `~/.3lc-node-agent/venv` in a directory only that user reads, prints its progress, starts nothing. An agent started in `before_agent` inherits `TLC_COMPUTE_UV`; one you start from another shell needs `layout.python` and `TLC_COMPUTE_UV=layout.uv` in double quotes, not `shlex.quote`d, since both hold `$HOME` for the remote shell to expand. A virtualenv whose interpreter is gone is made afresh. A machine without `curl` fails in `installing uv`. For an interpreter you did not install (the owner's `python3`), `render_node_agent_start(..., python=...)` and `node_agent_command(..., python=...)` run the agent with it as written and export no `TLC_COMPUTE_UV`: the agent then uses the uv beside that interpreter or on the machine's `PATH` |
 
 What differs per provider is a parameter:
 
@@ -812,6 +962,7 @@ What differs per provider is a parameter:
 | `env` | Your additions to the agent's environment (the identity's client id); the SDK adds `TLC_NODE_TOKEN` and `TLC_NODE_IDLE_TTL_S` from the request |
 | `drop_env` | Names never copied onto a node, whoever put them in the environment (your cloud's credential variables) |
 | `wheel_urls`, `download_command`, `wheel_fallback` | Wheels in your storage, each `<url>#sha256=<hex>`, and the shell that downloads `$1` into the directory `$2` with the machine's identity. A wheel of `3lc-compute` replaces the requirement. A file with another digest always fails the boot; a download that fails installs from the index, or fails the boot without `wheel_fallback` |
+| `wheel_schemes` | The URL schemes your `download_command` fetches (`["s3"]`). The host may select wheels of its own for a node (`TLC_NODE_AGENT_WHEEL_URLS`), which never fall back to the index; they are one build, so when any of them is on a scheme you do not list they are all left out, the script reports `host wheels left out`, and the node installs as if the host had sent none. A host whose wheels are in another cloud's storage then still gets a node. Without it every host wheel is taken. Ignored when you pass `wheel_urls`: you then own the host's addresses |
 | `terminate_command` | Shell that removes this machine at your cloud; written to a file the agent runs on idle. On `MACHINE` the file tries it three times and then powers the machine off whatever came of it, and runs without a command too, so set your cloud's shutdown behaviour to remove a machine that powers off where it has one. On `CONTAINER` the file is your command alone: give one unless your platform removes a container whose process has ended. The file also runs when the boot fails or brings no agent up within 30 minutes, with the agent's environment. The script sets `TLC_NODE_TERMINATE_CMD` itself and leaves out an `env` entry of that name. A command that needs `uvx` names the one beside the script's uv, `f"{layout.uv_dir}/uvx"`, not `$HOME/.local/bin/uvx` |
 | `files` | Files to write first, such as a script your terminate command runs |
 | `before_install`, `before_agent` | Shell lines of your own, before anything is installed and once the agent is installed. `before_install` runs before uv exists, so a warm-up that needs `uv` or `uvx` (an AWS CLI fetched with `uvx`, say) goes in `before_agent` |
@@ -829,10 +980,17 @@ cannot go into the script raises `InvalidBootInput`, a 400.
 
 `catalog(request)` answers typed `Offer`s for one `purpose` (`gpu_node`, `cpu_node`,
 `deployment`) and location: an id to send back, what it is (CPUs, memory, GPUs), `hourly` and
-`hourly_spot` in USD, `available` (`None` when you cannot tell) with an `unavailable_reason`,
-and your own words for stock in `capacity`. At most 500 offers. A failed lookup is an empty list
-with `error` set, never an exception. `locations(node_type=)` answers the places a `location`
-may name, with stock where known and the `default`.
+`hourly_spot` in the offer's `currency` (an ISO 4217 code, default `USD`), `available` (`None`
+when you cannot tell) with an `unavailable_reason`, and your own words for stock in `capacity`.
+At most 500 offers. A failed lookup is an empty list with `error` set, never an exception.
+`locations(node_type=)` answers the places a `location` may name, with stock where known and the
+`default`.
+
+For a column of your own beside the typed ones, declare it once in `Catalog.columns`
+(`CatalogColumn(key="family", label="Family")`, or `type="num"` for one that sorts as a number;
+at most 6) and fill it per offer in `Offer.cells` (`{"family": "NC"}`). A text cell follows the
+bounds of a node's row value: at most 120 printable characters. A catalog that breaks them is
+served without your columns.
 
 Your own catalogue page reads these through your plugin's routes like any fragment; see *Listing
 what a provider offers* below for `TlcCatalog`.
@@ -932,6 +1090,7 @@ What differs per cloud is a parameter:
 | `storage`, `confine_object_service` | The storage schema your capabilities declare (`permissions.storage`): a full deployment's Object Service is bound to its `schemes` and to the deployment's local project roots. The conformance kit checks every script rendered while it runs your deployment lifecycle (`create_deployments=True`); `testing.assert_deployment_script(script, storage=...)` checks one script on its own |
 | `public_address_command` | Shell that prints the machine's public IPv4 address, from your metadata service |
 | `download_command`, `wheel_urls` | Shell that downloads the storage URL `$1` into the directory `$2` with the machine's identity, and the wheels to install that way in place of the `3lc-compute` requirement |
+| `wheel_schemes` | The URL schemes your `download_command` fetches; when a wheel the host selects is on another scheme, the host's wheels are all left out and the script says so, as for a node. Ignored when you pass `wheel_urls`: you then own the host's addresses |
 | `before_install`, `after_services` | Shell lines of your own, before the first package install and once the services are started |
 | `tls` | `"machine"`: Caddy obtains the certificates on the machine (`certificate == "machine"`). `"load_balancer"`: your load balancer holds the certificate and Caddy routes by host name behind it, over HTTP on 80, or over HTTPS on 443 with a self-signed certificate when `backend_tls`. `"none"`: no Caddy |
 | `wait_for_dns` | With `"machine"` and names in a zone: wait up to five minutes for each name to resolve to the machine's public address before Caddy first asks for a certificate |
@@ -953,17 +1112,6 @@ same values succeeds; with other values it raises `Conflict` and nothing in the 
 applied, so two launches racing for a name cannot both win. A delete removes a record only when
 it matches exactly as listed, and a missing one is success. Only `A`, `AAAA`, `CNAME` and `TXT`
 are ever written.
-
-### The transitional deployment surface
-
-A host that does not yet drive the deployment group creates a deployment as a node:
-`POST /infra/nodes` with `flavor == "workspace"` and a `workspace` object, answered with
-`services`. A provider serving that path adds `WorkspaceFacet`
-(`tlc_plugin_sdk.infrastructure.transitional`): `list_workspaces`, and optionally
-`workspace_placement`, `workspace_diagnostics` and `workspace_retain_failed`. The SDK then lists
-the operation `workspace.create`; a provider that mounts its own name-check and sweep routes
-names them in `private_operations = ("workspace.name_check", "workspace.sweep")`. New providers
-implement `DeploymentProvider`.
 
 ### Identity: the credential seam
 
@@ -1562,7 +1710,8 @@ plugin remote-ready; all are optional locally and additive:
 details, unavailable})` renders a sortable, searchable table with one action button per row and
 a row that opens to the details you return; `handle.update(rows)` re-renders with fresh data
 and keeps the sort, search and open rows. Column types: `text` (with an optional `sub` line),
-`num` (right-aligned, optional `unit`), `price` (`$/h`, missing prices sort last), `status`
+`num` (right-aligned, optional `unit`), `price` (per hour in the row's `currency`, US dollars
+when none is given; missing prices sort last), `status`
 (a coloured dot from `column.status(row)` → `{level: ok|warn|bad|muted, text}`). See
 `tlc_plugin_sdk/shared/catalog_table.py` for the full option list.
 

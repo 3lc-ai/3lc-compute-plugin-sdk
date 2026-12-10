@@ -167,7 +167,7 @@ def test_verification_says_who_the_connection_is_and_what_is_installed(fake: Any
     )
     assert found.identity == "fake:keyless:123456789012" and found.account == {"account_id": "123456789012"}
     assert found.checked == ["resolve", "whoami"]
-    assert [(c.ok, c.level) for c in found.checks] == [(True, "info"), (False, "warn")]
+    assert [c.level for c in found.checks] == ["ok", "warning"]
     assert found.observation is not None and found.observation.status == "complete"
     assert found.observation.permissions == _PERMISSIONS and found.observation.resource_ref == "fake:grant/conn-1"
     assert found.facts == {"Grant version": "1"}
@@ -283,7 +283,11 @@ def test_a_node_is_created_described_and_deleted_with_each_kind_of_connection(
     assert record["location"] == ("fake-2" if headers else "fake-1"), (
         "the Connection's default location, else the plugin's"
     )
-    assert h.get("/infra/nodes/fake-n1", headers=headers).json() == {"state": "running"}
+    state = h.get("/infra/nodes/fake-n1", headers=headers).json()
+    assert state["state"] == "running" and state["location_id"] == record["location"]
+    assert {key: state[key] for key in ("pricing", "hourly_rate", "currency", "location", "size", "rows")} == {
+        key: r.json()[key] for key in ("pricing", "hourly_rate", "currency", "location", "size", "rows")
+    }, "a state answer repeats the facts the create answered"
     diagnosed = NodeStateResponse.from_dict(h.get("/infra/nodes/fake-n1?diagnostics=true", headers=headers).json())
     assert diagnosed.bootstrap_history == ["Starting node agent"] and diagnosed.bootstrap_failed is False
     assert h.call("DELETE", "/infra/nodes/fake-n1", headers=headers).json() == {"state": "terminated"}
@@ -296,7 +300,7 @@ def test_create_is_idempotent_on_the_node_id(fake: Any) -> None:
     first = h.post("/infra/nodes", json_body=_node(pricing="spot", location="fake-1"), headers=_KEYLESS).json()
     again = h.post("/infra/nodes", json_body=_node(pricing="on_demand", location="fake-2"), headers=_KEYLESS).json()
     assert again == first and len(plugin.nodes) == 1, "a repeat returns what the first call created"
-    assert first["pricing"] == "spot" and first["hourly_rate"] == 0.5 and first["location"] == "fake-1"
+    assert first["pricing"] == "spot" and first["hourly_rate"] == 0.5 and first["location_id"] == "fake-1"
     assert plugin.nodes["fake-n1"]["resource_id"] == "node-1" and plugin.nodes["fake-n1"]["source_identity"] == "ada"
 
 
@@ -307,7 +311,8 @@ def test_a_node_request_names_one_location_and_bad_input_says_what_to_change(fak
     r = h.post("/infra/nodes", json_body={**_node(), "node_type": "node-token-1 is not a type"})
     assert r.status_code == 400 and "node-token-1" not in r.text, "the node token is scrubbed from an error"
     check = h.post("/infra/nodes/check", json_body={"node_type": "fake-gpu", "location": "mars-1"}).json()
-    assert check["ok"] is False and [c["ok"] for c in check["checks"]] == [True, False]
+    assert check["ok"] is False and [c["level"] for c in check["checks"]] == ["ok", "blocked"]
+    assert "remedy" not in check["checks"][0] and "fake-1" in check["checks"][1]["remedy"]
     assert h.post("/infra/nodes/check", json_body={}).json()["ok"] is True
 
 

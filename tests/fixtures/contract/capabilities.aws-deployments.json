@@ -19,6 +19,7 @@
           "required": true,
           "secret": false,
           "help": "The 12-digit ID of the account 3LC is let into.",
+          "href": "",
           "example": "123456789012",
           "pattern": "^\\d{12}$",
           "max_length": 12,
@@ -34,6 +35,7 @@
           "required": false,
           "secret": false,
           "help": "",
+          "href": "",
           "example": "eu-west-1",
           "pattern": "",
           "max_length": 32,
@@ -64,6 +66,7 @@
             "required": true,
             "secret": false,
             "help": "The name of the role the grant creates.",
+            "href": "",
             "example": "3lc-connection",
             "pattern": "^[\\w+=,.@-]{1,53}$",
             "max_length": 53,
@@ -72,6 +75,7 @@
           }
         ],
         "grants": true,
+        "asks_locations": false,
         "paste_back": []
       },
       {
@@ -87,11 +91,13 @@
         "preferred": false,
         "fields": [],
         "grants": false,
+        "asks_locations": false,
         "paste_back": []
       }
     ],
     "host": {
       "display": "arn:aws:iam::111122223333:role/3lc-launcher",
+      "principal": "",
       "matches": {
         "setup_identity": "arn:aws:iam::111122223333:role/3lc-launcher"
       },
@@ -190,6 +196,7 @@
         "g6.2xlarge"
       ],
       "type_label": "Instance type",
+      "location_label": "Location",
       "pricing": [
         "on_demand",
         "spot"
@@ -197,7 +204,8 @@
       "storage_access": [
         "identity"
       ],
-      "type_connections": {}
+      "type_connections": {},
+      "options": []
     },
     "deployments": {
       "certificate": "provider",

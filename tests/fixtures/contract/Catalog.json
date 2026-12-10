@@ -18,7 +18,11 @@
         "available": true,
         "unavailable_reason": "",
         "capacity": "High",
-        "recommended": true
+        "recommended": true,
+        "cells": {
+          "family": "Fake T",
+          "disk_gb": 100
+        }
       },
       {
         "id": "fake-gpu-xl",
@@ -34,10 +38,23 @@
         "available": false,
         "unavailable_reason": "Your fake quota for this family is zero.",
         "capacity": "",
-        "recommended": false
+        "recommended": false,
+        "cells": {}
       }
     ],
     "location": "fake-1",
-    "error": ""
+    "error": "",
+    "columns": [
+      {
+        "key": "family",
+        "label": "Family",
+        "type": "text"
+      },
+      {
+        "key": "disk_gb",
+        "label": "Disk (GB)",
+        "type": "num"
+      }
+    ]
   }
 }

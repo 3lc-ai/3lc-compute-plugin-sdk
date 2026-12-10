@@ -185,6 +185,9 @@ class _Nodes(InfrastructurePlugin, NodeProvider):
         )
 
     def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+        from tlc_plugin_sdk.infrastructure.node_boot import USER, render_node_script
+
+        render_node_script(request, layout=USER, default_compute_spec="3lc-compute")
         return CreateNodeResponse(
             provider_id=f"p-{request.node_id}", agent_url="http://box:8800", storage_access="ambient"
         )
@@ -449,3 +452,60 @@ def test_the_scripts_a_provider_renders_are_checked_against_the_schemes_it_decla
     # Nothing is rendered when no deployment is created, and nothing is claimed.
     report = check_provider(_Rendering(), plugin_id="fake", config_root=tmp_path / "third")
     assert report.ok and _SCHEMES_CHECK not in {c.name for c in report.checks}
+
+
+def test_node_conformance_refuses_a_provider_that_skips_shared_boot(tmp_path: Path) -> None:
+    class NoBoot(_Nodes):
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            return CreateNodeResponse(provider_id="p-1", agent_url="http://box:8800")
+
+    report = check_provider(NoBoot(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
+    assert any(not check.ok and "renders the shared boot" in check.name for check in report.checks)
+
+
+def test_node_conformance_requires_restartability_for_exited(tmp_path: Path) -> None:
+    class Exited(_Nodes):
+        def node_state(self, provider_id: str) -> NodeStateResponse:
+            return NodeStateResponse(state="exited")
+
+    report = check_provider(Exited(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
+    assert any(not check.ok and "restartable" in check.name for check in report.checks)
+
+
+@pytest.mark.parametrize("kind,mode", [("KEYLESS", "identity"), ("AMBIENT", "ambient"), ("SECRET", "none")])
+def test_storage_probe_observes_each_connection_mode(tmp_path: Path, kind: str, mode: str) -> None:
+    from typing import cast
+
+    from tlc_plugin_sdk.connections import ConnectionKind
+
+    binding = ConnectionBinding("c1", "fake", cast(ConnectionKind, kind), access={"role_name": "r"})
+    headers = connection_headers(binding, credential=SecretToken("fake", "key-1", "c1") if kind == "SECRET" else None)
+    seen = []
+
+    def probe(node):
+        seen.append(node.storage_access)
+        return node.storage_access == mode
+
+    report = check_provider(
+        FakeProvider(),
+        plugin_id="fake",
+        config_root=tmp_path,
+        create_nodes=True,
+        headers=headers,
+        node_storage_probe=probe,
+    )
+    assert report.ok, report.text()
+    assert seen == [mode]
+
+
+def test_failed_storage_probe_still_deletes_node(tmp_path: Path) -> None:
+    plugin = FakeProvider()
+
+    def probe(node):
+        message = "secret-value"
+        raise RuntimeError(message)
+
+    report = check_provider(plugin, plugin_id="fake", config_root=tmp_path, create_nodes=True, node_storage_probe=probe)
+    assert any(not c.ok and "storage access behavior" in c.name for c in report.checks)
+    assert "secret-value" not in report.text()
+    assert all(node["state"] == "terminated" for node in plugin.nodes.values())

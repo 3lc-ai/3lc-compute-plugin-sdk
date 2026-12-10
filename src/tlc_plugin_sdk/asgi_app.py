@@ -30,6 +30,7 @@ from litestar import Litestar, Request, get, post
 
 from tlc_plugin_sdk.shared.catalog_table import CATALOG_MARKER, CATALOG_TABLE_JS
 from tlc_plugin_sdk.shared.job_tracker import JOB_TRACKER_JS
+from tlc_plugin_sdk.shared.node_pickers import NODE_PICKERS_JS, NODE_PICKERS_MARKER
 from tlc_plugin_sdk.shared.ui_inject import inject_scripts
 
 if TYPE_CHECKING:
@@ -80,7 +81,13 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
         raw = plugin.get_ui_fragment()
         # The catalogue table rides along only for fragments that use it (a container with the
         # ``tlc-catalog`` class): most plugins never list provider offerings.
-        scripts = [JOB_TRACKER_JS, CATALOG_TABLE_JS] if CATALOG_MARKER in raw else [JOB_TRACKER_JS]
+        # The size and location pickers of a provider's create page (``tlc-node-pickers``) draw
+        # their sizes with that table.
+        scripts = [JOB_TRACKER_JS]
+        if CATALOG_MARKER in raw or NODE_PICKERS_MARKER in raw:
+            scripts.append(CATALOG_TABLE_JS)
+        if NODE_PICKERS_MARKER in raw:
+            scripts.append(NODE_PICKERS_JS)
         try:
             return model + inject_scripts(raw, *scripts)
         except ValueError:

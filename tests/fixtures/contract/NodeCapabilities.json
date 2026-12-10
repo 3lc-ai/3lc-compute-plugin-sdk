@@ -11,6 +11,7 @@
       "fake-cpu"
     ],
     "type_label": "Fake machine",
+    "location_label": "Location",
     "pricing": [
       "on_demand",
       "spot"
@@ -19,6 +20,51 @@
       "identity",
       "ambient"
     ],
-    "type_connections": {}
+    "type_connections": {},
+    "options": [
+      {
+        "key": "image",
+        "label": "Image",
+        "kind": "select",
+        "required": false,
+        "secret": false,
+        "help": "What the node boots from.",
+        "href": "",
+        "example": "",
+        "pattern": "",
+        "max_length": 256,
+        "choices": [
+          {
+            "id": "fake-os-1",
+            "label": "Fake OS 1"
+          },
+          {
+            "id": "fake-os-2",
+            "label": "Fake OS 2"
+          }
+        ],
+        "default": "fake-os-1"
+      },
+      {
+        "key": "disk_gb",
+        "label": "Disk size (GB)",
+        "kind": "text",
+        "required": false,
+        "secret": false,
+        "help": "A disk of the node's own, billed while the node exists.",
+        "href": "",
+        "example": "100",
+        "pattern": "[1-9][0-9]{0,3}",
+        "max_length": 4,
+        "choices": [],
+        "default": ""
+      }
+    ],
+    "create_page": {
+      "intents": [
+        "like_node",
+        "for_plugin"
+      ]
+    }
   }
 }

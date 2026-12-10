@@ -115,7 +115,7 @@ def test_a_machine_exports_the_environment_and_authenticates_indexes_by_name() -
     assert f"export TLC_NODE_TOKEN={_TOKEN}\n" in script
     assert "export AZURE_CLIENT_ID=cid\n" in script
     assert "export TLC_NODE_PIP_INDEX_STAGING_PASSWORD='it'\"'\"'s $ecret'\n" in script
-    assert "TLC_NODE_CORE_SPEC" not in script.split('stage="installing uv"')[0]
+    assert "export TLC_NODE_CORE_SPEC=" not in script.split('stage="installing uv"')[0]
     assert 'export UV_INDEX_STAGING_PASSWORD="$TLC_NODE_PIP_INDEX_STAGING_PASSWORD"\n' in script
     assert (
         'uv pip install --python "/opt/3lc-agent/bin/python" --index-strategy unsafe-first-match '
@@ -179,15 +179,23 @@ def test_an_agent_wheel_replaces_the_requirement_and_another_wheel_does_not() ->
         _render(wheel_urls=["s3://b/3lc_compute-1.3-py3-none-any.whl"], download_command="true")
 
 
-def test_extra_specs_go_into_the_agents_install_from_the_same_indexes() -> None:
-    script = _render(extra_specs=["azure-identity>=1.15", "azure-mgmt-compute"])
-    assert (
-        "--index staging=https://staging.example.test/simple 3lc-compute==1.3.0.dev5 3lc==3.6.0.dev4 "
-        "'azure-identity>=1.15' azure-mgmt-compute\n"
-    ) in script
-    agent = pin_wheel("s3://b/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
-    with_wheel = _render(wheel_urls=[agent], download_command="true", extra_specs=["azure-mgmt-compute"])
-    assert '"${INSTALL[@]}" 3lc==3.6.0.dev4 azure-mgmt-compute\n' in with_wheel
+def test_the_providers_addresses_for_the_hosts_wheels_are_the_ones_downloaded() -> None:
+    host = pin_wheel("abfss://c@acct.dfs.core.windows.net/w/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
+    blob = pin_wheel("https://acct.blob.core.windows.net/c/w/3lc_compute-1.3-py3-none-any.whl", "a" * 64)
+    request = _request(env={"TLC_NODE_AGENT_WHEEL_URLS": host})
+    # The provider's download command fetches the Blob endpoint, so that is the address it passes.
+    mapped = _render(request, wheel_urls=[blob], download_command="true", wheel_fallback=True)
+    assert "https://acct.blob.core.windows.net/c/w/3lc_compute-1.3-py3-none-any.whl" in mapped
+    assert "abfss://" not in mapped
+    # They are still the host's wheels: a download that fails ends the boot.
+    assert "installing from the index" not in mapped
+    # A provider that passes none has the host's downloaded as written, ahead of its settings'.
+    setting = pin_wheel("s3://b/3lc_compute-1.2-py3-none-any.whl", "b" * 64)
+    as_written = _render(request, download_command="true", settings_env={"TLC_NODE_AGENT_WHEEL_URLS": setting})
+    assert "abfss://c@acct.dfs.core.windows.net/w/3lc_compute-1.3-py3-none-any.whl" in as_written
+    assert "s3://b/" not in as_written
+    from_settings = _render(download_command="true", settings_env={"TLC_NODE_AGENT_WHEEL_URLS": setting})
+    assert "s3://b/3lc_compute-1.2-py3-none-any.whl" in from_settings
 
 
 @pytest.mark.parametrize(
@@ -198,8 +206,6 @@ def test_a_spec_that_is_not_a_requirement_is_refused(spec: str) -> None:
         _render(_request(compute_spec=spec))
     with pytest.raises(InvalidBootInput, match="not a package requirement"):
         _render(_request(compute_spec=""), default_compute_spec=spec)
-    with pytest.raises(InvalidBootInput, match="not a package requirement"):
-        _render(extra_specs=[spec])
     assert "https://x.example.test/3lc_compute-1.3-py3-none-any.whl" in _render(
         _request(compute_spec="https://x.example.test/3lc_compute-1.3-py3-none-any.whl")
     )
@@ -311,7 +317,13 @@ def test_the_agent_environment_drops_directives_and_named_variables() -> None:
         env={"A": "2"},
         drop_env=["SECRET_X"],
     )
-    assert env == {"A": "2", "TLC_NODE_TOKEN": _TOKEN, "TLC_NODE_IDLE_TTL_S": "1800"}
+    assert env == {
+        "A": "2",
+        "TLC_NODE_TOKEN": _TOKEN,
+        "TLC_NODE_IDLE_TTL_S": "1800",
+        "TLC_NODE_WORKER_ENV_NAMES": "[]",
+        "TLC_NODE_COPY_ENV_NAMES": "[]",
+    }
     assert node_environment(_request(idle_ttl_s=90.7))["TLC_NODE_IDLE_TTL_S"] == "90"
 
 

@@ -367,6 +367,7 @@ def test_provider_snippets_run_before_the_install_and_after_the_services() -> No
 def test_wheels_are_downloaded_with_the_providers_command_and_fall_back_to_the_spec() -> None:
     script = _render(
         _request(compute_spec="3lc-compute>=1.2"),
+        wheel_fallback=True,
         wheel_urls=[pin_wheel("s3://bucket/a b.whl", "a" * 64), pin_wheel("s3://bucket/c.whl", "B" * 64)],
         download_command='aws s3 cp "$1" "$2"',
     )
@@ -585,3 +586,87 @@ def test_the_object_service_is_bound_to_the_schemes_the_provider_declares() -> N
         assert_deployment_script(_render(storage=two), storage=_schema("abfss"))
     with pytest.raises(AssertionError, match="sets no TLC_SERVICE_ALLOWED_URLS"):
         assert_deployment_script(_render(confine_object_service=False), storage=one)
+
+
+def test_host_wheel_directive_is_private_and_never_falls_back() -> None:
+    wheel = pin_wheel("https://example.test/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    script = _render(_request(env={"TLC_NODE_AGENT_WHEEL_URLS": wheel}), download_command="false", wheel_fallback=True)
+    assert "a download failed after three tries" in script
+    assert "service wheels unavailable: installing from the index" not in script
+    assert "TLC_NODE_AGENT_WHEEL_URLS" not in _env_file(script)
+    with pytest.raises(InvalidBootInput, match="over the"):
+        _render(max_bytes=1)
+
+
+def test_the_providers_addresses_for_the_hosts_wheels_are_the_ones_downloaded() -> None:
+    host = pin_wheel("abfss://c@acct.dfs.core.windows.net/w/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    blob = pin_wheel("https://acct.blob.core.windows.net/c/w/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    request = _request(env={"TLC_NODE_AGENT_WHEEL_URLS": host})
+    script = _render(request, wheel_urls=[blob], download_command="true", wheel_fallback=True)
+    assert "https://acct.blob.core.windows.net/c/w/3lc_compute-1-py3-none-any.whl" in script
+    assert "abfss://c@acct" not in script
+    # They are still the host's wheels: a download that fails ends the boot.
+    assert "service wheels unavailable: installing from the index" not in script
+    assert "abfss://c@acct.dfs.core.windows.net/w/" in _render(request, download_command="true")
+
+
+def test_a_failure_before_the_services_start_is_told_with_the_log_not_a_journal() -> None:
+    from tlc_plugin_sdk.infrastructure.deployment_boot import read_deployment_console
+
+    journal = "3LC_JOURNAL_BEGIN 3lc-compute watch\n3LC_JOURNAL 3lc-compute stale line\n3LC_JOURNAL_END 3lc-compute\n"
+    early = read_deployment_console(
+        "3LC_BOOT installing the services\n"
+        + journal
+        + "3LC_BOOT failed: installing the services (exit 2)\n3LC_BOOT_LOG error: no solution for 3lc-compute\n"
+    )
+    assert early.journals == ()
+    assert early.detail == (
+        "The boot script failed while installing the services (exit 2). Log: error: no solution for 3lc-compute"
+    )
+    # Once the services are started their journals say why they do not answer.
+    late = read_deployment_console(
+        "3LC_BOOT installing the services\n3LC_BOOT starting the services\n3LC_BOOT obtaining certificates\n"
+        + journal
+        + "3LC_BOOT failed: obtaining certificates (exit 1)\n3LC_BOOT_LOG caddy: no certificate\n"
+    )
+    assert late.journals == (("3lc-compute", ("stale line",)),)
+    assert late.detail == (
+        "The boot script failed while obtaining certificates (exit 1). Compute Service's journal: stale line."
+    )
+
+
+def test_host_wheels_on_a_scheme_the_provider_does_not_fetch_are_left_out() -> None:
+    kept = pin_wheel("s3://bucket/wheels/3lc_compute-1-py3-none-any.whl", "a" * 64)
+    foreign = pin_wheel("abfss://wheels@account.dfs.core.windows.net/3lc_compute-1-py3-none-any.whl", "b" * 64)
+    left_out = 'report "host wheels left out: this machine cannot download them"\n'
+
+    def render(*addresses: str, **kwargs: Any) -> str:
+        env = {"TLC_NODE_AGENT_WHEEL_URLS": ",".join(addresses)}
+        return _render(_request(env=env), download_command="fetch", **kwargs)
+
+    # A listed scheme is kept, and still never falls back.
+    listed = render(kept, wheel_schemes=["s3"])
+    assert listed == render(kept)
+    assert "s3://bucket/wheels/3lc_compute-1-py3-none-any.whl" in listed
+    assert "a download failed after three tries" in listed
+    # An unlisted one is left out: but for the line that says so, the script of a request whose host selected none.
+    dropped = render(foreign, wheel_schemes=["s3"])
+    assert "abfss://" not in dropped
+    assert "downloading service wheels" not in dropped
+    assert dropped.count(left_out) == 1
+    assert dropped.replace(left_out, "") == render("")
+    # The host's wheels are one build: one on another scheme leaves out all of them.
+    assert render(kept, foreign, wheel_schemes=["s3"]) == dropped
+    # Without wheel_schemes the wheel is taken, whatever its scheme.
+    assert "abfss://wheels@account.dfs.core.windows.net/3lc_compute-1-py3-none-any.whl" in render(foreign)
+    # The schemes do not judge the addresses a provider passes for the host's wheels, which still never fall back.
+    mapped = pin_wheel("https://account.blob.core.windows.net/wheels/3lc_compute-1-py3-none-any.whl", "b" * 64)
+    script = render(foreign, wheel_schemes=["https"], wheel_urls=[mapped], wheel_fallback=True)
+    assert "https://account.blob.core.windows.net/wheels/3lc_compute-1-py3-none-any.whl" in script
+    assert "abfss://" not in script and left_out not in script
+    assert "service wheels unavailable: installing from the index" not in script
+    for schemes in ("s3", ["s3://"], [""]):
+        with pytest.raises(InvalidBootInput, match="A wheel scheme is a URL scheme such as s3"):
+            render(kept, wheel_schemes=schemes)
+        with pytest.raises(InvalidBootInput, match="A wheel scheme is a URL scheme such as s3"):
+            render(kept, wheel_schemes=schemes, wheel_urls=[kept])

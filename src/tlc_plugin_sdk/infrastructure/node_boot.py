@@ -36,55 +36,73 @@ Standard library only, and no import of the rest of the SDK at run time.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import json
 import math
 import re
 import shlex
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Literal
 
 from tlc_plugin_sdk.infrastructure.boot import (
+    AGENT_WHEEL_URLS_ENV,
     CORE_SPEC_ENV,
     SYSTEM_PACKAGES,
     BootProgress,
     InvalidBootInput,
+    apply_boot_progress,
     apt_block,
+    checked_schemes,
     core_spec,
+    env_key,
+    host_wheels,
     index_install_flags,
     preamble,
     read_boot_lines,
     requirement_spec,
+    script_size,
     shell_path,
     snippet,
     uv_install_block,
+    wheel_directives,
     wheels_block,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-    from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest
+    from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest, NodeStateResponse
 
 __all__ = [
     "AGENT_WHEEL_URLS_ENV",
     "BOOT_DEADLINE_S",
     "BOOT_FAILURE_GRACE_S",
     "CONTAINER",
+    "COPY_ENV_NAMES_ENV",
     "CORE_SPEC_ENV",
     "MACHINE",
+    "NEVER_FORWARD_ENV",
     "NODE_STAGES",
+    "TERMINATE_ENV",
     "USER",
+    "WORKER_ENV_NAMES_ENV",
     "BootProgress",
     "NodeLayout",
+    "RenderedNodeBoot",
+    "apply_node_boot",
+    "node_agent_command",
     "node_environment",
+    "parse_forwarded_env_names",
     "read_boot_console",
+    "render_node_agent_start",
     "render_node_script",
+    "rendered_boots",
+    "rendered_scripts",
 ]
 
 _AGENT_DISTRIBUTION = "3lc-compute"
 _NODE_PYTHON = "3.12"
-#: The create request's ``env`` entry naming agent wheels the host uploaded to project storage, comma-separated,
-#: each ``<url>#sha256=<hex>``. The provider passes the ones its download command reaches as ``wheel_urls``.
-AGENT_WHEEL_URLS_ENV = "TLC_NODE_AGENT_WHEEL_URLS"
 #: How long a node's boot may take to bring the agent up before the node ends itself: twice a host's wait
 #: for a new node's agent, so no boot a host still waits for is cut short.
 BOOT_DEADLINE_S = 1800
@@ -95,7 +113,7 @@ _TERMINATE_ATTEMPT_S = 90
 # Entries of the create request's ``env`` that direct the boot script and never reach the agent's environment.
 _DIRECTIVES = frozenset({CORE_SPEC_ENV, AGENT_WHEEL_URLS_ENV})
 # The agent's terminate command. The script sets it whenever it writes a terminate script.
-_TERMINATE_ENV = "TLC_NODE_TERMINATE_CMD"
+TERMINATE_ENV = "TLC_NODE_TERMINATE_CMD"
 # Bind addresses that mean every interface: a process on the machine reaches such an agent on the loopback.
 _EVERY_INTERFACE = frozenset({"0.0.0.0", "::"})
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]*$|^::[A-Za-z0-9.:]*$")
@@ -119,7 +137,41 @@ NODE_STAGES = (
 # fails in ``installing uv``, so apt never installs them here.
 _NODE_PACKAGES = tuple(package for package in SYSTEM_PACKAGES if package not in {"curl", "ca-certificates"})
 
-_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+WORKER_ENV_NAMES_ENV = "TLC_NODE_WORKER_ENV_NAMES"
+COPY_ENV_NAMES_ENV = "TLC_NODE_COPY_ENV_NAMES"
+#: Host credentials and bootstrap directives never become worker or copy-tool credentials.
+NEVER_FORWARD_ENV = frozenset({"TLC_API_KEY", "TLC_CONFIG_API_KEY", "TLC_COMPUTE_TOKEN", "TLC_BOOTSTRAP_TOKEN"})
+
+
+def parse_forwarded_env_names(value: str) -> tuple[str, ...]:
+    """Read an exact-name JSON declaration; malformed declarations fail closed."""
+    try:
+        raw = json.loads(value)
+    except (ValueError, TypeError):
+        return ()
+    if not isinstance(raw, list) or len(raw) > 256 or any(not isinstance(name, str) for name in raw):
+        return ()
+    names: list[str] = []
+    for name in raw:
+        try:
+            env_key(name)
+        except InvalidBootInput:
+            return ()
+        if name.startswith(("TLC_NODE_", "UV_INDEX_")) or name in NEVER_FORWARD_ENV:
+            return ()
+        if name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def _forwarding_declaration(names: Sequence[str]) -> str:
+    encoded = json.dumps(list(dict.fromkeys(names)), separators=(",", ":"))
+    if names and not parse_forwarded_env_names(encoded):
+        msg = "A forwarded environment declaration names an invalid or reserved variable"
+        raise InvalidBootInput(msg)
+    return encoded
+
+
 _FILE_EOF = "__3LC_FILE__"
 _WHEEL_NAME_RE = re.compile(r"^([A-Za-z0-9_.]+)-[^/]*\.whl$")
 
@@ -246,8 +298,41 @@ USER = NodeLayout(
 )
 
 
+def _excluded_names(drop_env: Sequence[str]) -> tuple[str, ...]:
+    """Names removed from both supplied values and an inherited launch shell."""
+    return tuple(
+        sorted(
+            _DIRECTIVES
+            | NEVER_FORWARD_ENV
+            | {env_key(name) for name in drop_env}
+            | {WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV}
+        )
+    )
+
+
+def _unset_environment(drop_env: Sequence[str], *, inherited_names: Sequence[str] = ()) -> str:
+    # Container platforms supply the declared environment. Every other inherited node control belongs
+    # to a different launch and must not select credentials, commands, or forwarding policy for this one.
+    keep = "|".join(env_key(name) for name in inherited_names if name.startswith("TLC_NODE_"))
+    skip = f"case $_tlc_inherited_name in {keep}) continue ;; esac\n" if keep else ""
+    return (
+        "for _tlc_inherited_name in ${!TLC_NODE_@}; do\n"
+        + skip
+        + 'unset "$_tlc_inherited_name"\ndone\nunset _tlc_inherited_name\n'
+        + "unset "
+        + " ".join(_excluded_names(drop_env))
+        + "\n"
+    )
+
+
 def node_environment(
-    request: CreateNodeRequest, *, env: Mapping[str, str] | None = None, drop_env: Sequence[str] = ()
+    request: CreateNodeRequest,
+    *,
+    env: Mapping[str, str] | None = None,
+    drop_env: Sequence[str] = (),
+    settings_env: Mapping[str, str] | None = None,
+    worker_env: Sequence[str] = (),
+    copy_env: Sequence[str] = (),
 ) -> dict[str, str]:
     """The node agent's environment: ``request.env``, its token and idle TTL, then ``env``, less directives.
 
@@ -265,22 +350,26 @@ def node_environment(
     except (TypeError, ValueError):
         ttl = math.nan
     merged = {
+        **(settings_env or {}),
         **request.env,
         "TLC_NODE_TOKEN": request.token,
         "TLC_NODE_IDLE_TTL_S": str(int(ttl)) if math.isfinite(ttl) else "1800",
         **(env or {}),
     }
-    dropped = _DIRECTIVES | set(drop_env)
+    dropped = set(_excluded_names(drop_env))
     kept: dict[str, str] = {}
     for key, value in merged.items():
-        if not _ENV_NAME_RE.fullmatch(str(key)):
-            msg = f"{str(key)[:80]!r} is not an environment variable name"
-            raise InvalidBootInput(msg)
+        env_key(key)
         if "\0" in str(value):
             msg = f"The value of {key} holds a NUL character"
             raise InvalidBootInput(msg)
         if key not in dropped:
             kept[key] = str(value)
+    for declaration, names in ((WORKER_ENV_NAMES_ENV, worker_env), (COPY_ENV_NAMES_ENV, copy_env)):
+        if set(names) & dropped:
+            msg = "A forwarded environment declaration names an excluded variable"
+            raise InvalidBootInput(msg)
+        kept[declaration] = _forwarding_declaration(names)
     return kept
 
 
@@ -435,7 +524,7 @@ def _failure_block(layout: NodeLayout) -> str:
 
 def _start_block(layout: NodeLayout, host: str, port: int) -> str:
     address = _probe_address(host)
-    command = f"{shell_path(layout.python)} -m tlc_compute.node_agent --host {shlex.quote(host)} --port {port}"
+    command = node_agent_command(layout=layout, host=host, port=port)
     if layout.start == "none":
         return ""
     if layout.start == "exec":
@@ -474,12 +563,16 @@ def render_node_script(
     *,
     layout: NodeLayout,
     default_compute_spec: str,
-    extra_specs: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
+    settings_env: Mapping[str, str] | None = None,
+    worker_env: Sequence[str] = (),
+    copy_env: Sequence[str] = (),
+    max_bytes: int | None = None,
     drop_env: Sequence[str] = (),
     wheel_urls: Sequence[str] = (),
     download_command: str = "",
     wheel_fallback: bool = True,
+    wheel_schemes: Sequence[str] | None = None,
     terminate_command: str = "",
     files: Mapping[str, str] | None = None,
     before_install: str = "",
@@ -499,16 +592,30 @@ def render_node_script(
         request: The node asked for.
         layout: Where things go and how the script runs (:data:`MACHINE`, :data:`CONTAINER`, :data:`USER`).
         default_compute_spec: The requirement for ``3lc-compute`` when the request names none.
-        extra_specs: Further requirements installed into the agent's virtualenv by the same install, from the
-            same indexes (a cloud SDK the terminate command uses, say).
+        settings_env: Default environment, overridden by request values and provider additions.
+        worker_env: Exact names workers may inherit; reserved control names are refused.
+        copy_env: Exact names copy tools may inherit; independent of worker access.
+        max_bytes: The provider's maximum script size in UTF-8 bytes, if bounded.
         env: The provider's additions to the agent's environment (its identity's client id, a TTL of its own).
         drop_env: Names never copied onto the node, whoever put them in the environment (credential variables).
         wheel_urls: Wheels to download with ``download_command`` and install as files, each
             ``<url>#sha256=<hex>``; the ``3lc-compute`` requirement is left out when one of them holds it.
+            Without any, the wheels the host names in the request's :data:`AGENT_WHEEL_URLS_ENV` are
+            downloaded as written, else those ``settings_env`` names. A provider whose download command
+            takes another address than the host writes (an ``https://`` endpoint for an ``abfss://`` URL,
+            say) passes the host's wheels here in that form.
+            A provider that passes addresses owns the choice between the host's wheels and its configured
+            ones, and ``wheel_schemes`` is then not consulted.
         download_command: Shell that downloads the URL ``$1`` into the directory ``$2`` with the machine's
             identity. Needed with ``wheel_urls``.
         wheel_fallback: When a download fails after three tries, install from the index instead of failing.
-            A file with another digest than its address names always fails the boot.
+            Never when the host names wheels, whoever passes their addresses. A file with another digest
+            than its address names always fails the boot.
+        wheel_schemes: The URL schemes ``download_command`` fetches (``["s3"]``). When a wheel the host
+            selects (:data:`AGENT_WHEEL_URLS_ENV`) is on any other scheme, the host's wheels are all left
+            out, the script says so, and the node installs as if the host had sent none. ``None`` takes
+            every host wheel. Not consulted when ``wheel_urls`` are passed: the provider then owns the
+            host's addresses.
         terminate_command: Shell that removes this machine at its provider, which the agent runs when nothing
             has talked to it for the idle TTL (``TLC_NODE_TERMINATE_CMD``, through
             :attr:`NodeLayout.terminate_script`). A layout with :attr:`NodeLayout.power_off` tries it three
@@ -536,14 +643,26 @@ def render_node_script(
         InvalidBootInput: An environment name or value, a directive, a requirement, a wheel address or a file
             cannot go into the script, or a parameter a chosen option needs is missing.
     """
+    checked_schemes(wheel_schemes)
     if terminate_command.strip() and layout.start == "none":
         msg = "A node whose agent the provider starts gets its terminate command from the provider"
         raise InvalidBootInput(msg)
     ends = bool(terminate_command.strip()) or layout.power_off
     address = _probe_address(agent_host)
-    agent_env = node_environment(request, env=env, drop_env=(*drop_env, _TERMINATE_ENV) if ends else drop_env)
-    install_env = {**request.env, **(env or {})}
+    agent_env = node_environment(
+        request,
+        env=env,
+        settings_env=settings_env,
+        worker_env=worker_env,
+        copy_env=copy_env,
+        drop_env=(*drop_env, TERMINATE_ENV) if ends else drop_env,
+    )
+    install_env = {**(settings_env or {}), **request.env, **(env or {})}
     exports = ""
+    if layout.inherit_env:
+        exports = "".join(
+            f"export {key}={shlex.quote(agent_env[key])}\n" for key in (WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV)
+        )
     if layout.start != "none" and not layout.inherit_env:
         exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in sorted(agent_env.items()))
     inline = layout.start == "none"
@@ -552,22 +671,34 @@ def render_node_script(
     if ends:
         path = layout.terminate_script
         terminate = _files_block({path: _terminate_script(layout, terminate_command.strip())}) + (
-            f"export {_TERMINATE_ENV}={shell_path('/bin/bash ' + path)}\n"
+            f"export {TERMINATE_ENV}={shell_path('/bin/bash ' + path)}\n"
         )
         # A node without an idle TTL is one its host means to keep: it is not ended for a slow or failed boot either.
         if _has_idle_ttl(agent_env):
             terminate += _deadline_block(layout, address, int(request.agent_port))
             on_failure = _failure_block(layout)
+    # Wheels the host names are the build that must run: a download that fails ends the boot. The provider's
+    # own addresses for them are the ones its download command fetches. Without any, the host's are downloaded
+    # as written, unless the download command cannot fetch them: then the node installs as if it had named none.
+    left_out = ""
+    if wheel_urls:
+        if wheel_directives(request.env):
+            wheel_fallback = False
+    else:
+        selected, left_out = host_wheels(request.env, schemes=wheel_schemes)
+        if selected:
+            wheel_urls, wheel_fallback = selected, False
+        else:
+            wheel_urls = wheel_directives(settings_env or {})
     spec = requirement_spec(request.compute_spec.strip() or default_compute_spec.strip() or _AGENT_DISTRIBUTION)
-    extras = [requirement_spec(extra) for extra in extra_specs]
     core = core_spec(install_env, default="")
     venv = shell_path(layout.venv)
     targets: list[str] = []
-    wheels = ""
+    wheels = left_out
     if wheel_urls:
         holds_agent = any(_is_agent_wheel(address) for address in wheel_urls)
         fallback = None if not wheel_fallback else [spec] if holds_agent else []
-        wheels = wheels_block(wheel_urls, download_command, label="agent wheels", fallback=fallback)
+        wheels += wheels_block(wheel_urls, download_command, label="agent wheels", fallback=fallback)
         targets.append('"${INSTALL[@]}"')
         if not holds_agent:
             targets.append(shlex.quote(spec))
@@ -575,7 +706,6 @@ def render_node_script(
         targets.append(shlex.quote(spec))
     if core:
         targets.append(shlex.quote(core))
-    targets += [shlex.quote(extra) for extra in extras]
     upgrade = " --upgrade-package 3lc-compute --upgrade-package 3lc" if layout.keep_venv else ""
     flags = f" {index_flags}" if index_flags else ""
     create = (
@@ -588,10 +718,14 @@ def render_node_script(
     apt = apt_block(_NODE_PACKAGES, update_s=60, install_s=300)
     system = f'stage="installing system packages"\nreport "$stage"\n{apt}' if layout.apt else ""
     gpu = _gpu_block() if request.kind == "gpu" else ""
-    return (
+    script = (
         preamble(log_file=layout.log_file, progress=layout.progress, home=layout.home, on_failure=on_failure)
         + 'report "$stage"\n'
         + f"(umask 077 && mkdir -p {shell_path(layout.root)})\n"
+        + _unset_environment(
+            (*drop_env, TERMINATE_ENV) if ends else drop_env,
+            inherited_names=tuple(agent_env) if layout.inherit_env else (),
+        )
         + exports
         + terminate
         + _files_block(files or {})
@@ -611,14 +745,132 @@ def render_node_script(
         + _start_block(layout, agent_host, int(request.agent_port))
     )
 
+    script_size(script, max_bytes)
+    for seen in _recorders.get():
+        seen.append(script)
+    for boots in _boot_recorders.get():
+        boots.append(RenderedNodeBoot(script, layout, dict(agent_env), ends and _has_idle_ttl(agent_env)))
+    return script
+
+
+_recorders: ContextVar[tuple[list[str], ...]] = ContextVar("node_scripts", default=())
+
+
+@dataclasses.dataclass(frozen=True)
+class RenderedNodeBoot:
+    """A rendered boot and the policy its conformance checks exercise."""
+
+    script: str
+    layout: NodeLayout
+    environment: dict[str, str]
+    ends_itself: bool
+
+
+_boot_recorders: ContextVar[tuple[list[RenderedNodeBoot], ...]] = ContextVar("node_boots", default=())
+
+
+@contextlib.contextmanager
+def rendered_boots() -> Iterator[list[RenderedNodeBoot]]:
+    """Collect boot policy in this context and threads to which its context propagates."""
+    boots: list[RenderedNodeBoot] = []
+    token = _boot_recorders.set((*_boot_recorders.get(), boots))
+    try:
+        yield boots
+    finally:
+        _boot_recorders.reset(token)
+
+
+@contextlib.contextmanager
+def rendered_scripts() -> Iterator[list[str]]:
+    """Collect node scripts rendered inside the block, including worker threads inheriting its context."""
+    scripts: list[str] = []
+    token = _recorders.set((*_recorders.get(), scripts))
+    try:
+        yield scripts
+    finally:
+        _recorders.reset(token)
+
 
 # ── reading the progress back ────────────────────────────────────────────────
 
 
-def read_boot_console(text: str) -> BootProgress:
+def read_boot_console(text: str, *, secrets: Iterable[str] = ()) -> BootProgress:
     """The node script's progress from the text its ``3LC_BOOT`` lines went to (a console, an output).
 
     Its :data:`NODE_STAGES`, GPU names, and a failure with its exit code and the redacted log it quoted. A
     script that runs again (a restarted container) starts the reading afresh.
     """
-    return read_boot_lines(text, NODE_STAGES)
+    return read_boot_lines(text, NODE_STAGES, secrets=secrets)
+
+
+def apply_node_boot(state: NodeStateResponse, text: str, *, secrets: Iterable[str] = ()) -> NodeStateResponse:
+    """Fill node boot diagnostics without changing the provider's lifecycle decision."""
+    return apply_boot_progress(state, read_boot_console(text, secrets=secrets))
+
+
+def node_agent_command(*, layout: NodeLayout = USER, host: str, port: int, python: str | None = None) -> str:
+    """The shared agent command for a provider that owns process supervision or SSH.
+
+    Args:
+        layout: Where the SDK's script installed the agent; its interpreter runs it. Not used with ``python``.
+        host: The address the agent listens on.
+        port: The port the agent listens on.
+        python: An interpreter the provider did not install (``python3``, ``/opt/env/bin/python3.12``,
+            ``~/env/bin/python``), on a machine its owner set up. It runs the agent in place of the layout's,
+            as written, without the whitespace around it; a leading ``~/`` is written ``$HOME/``, which the
+            double quotes expand, and any other leading ``~`` is refused.
+
+    Raises:
+        InvalidBootInput: The host, the port or ``python`` cannot go into the command.
+    """
+    _probe_address(host)
+    if not 1 <= port <= 65535:
+        msg = "The node agent port must be between 1 and 65535"
+        raise InvalidBootInput(msg)
+    if python is None:
+        python = layout.python
+    else:
+        python = python.strip()
+        if python.startswith("~/"):
+            python = "$HOME/" + python[2:]
+        elif python.startswith("~"):
+            # Double quotes expand no tilde, and another user's home has no $HOME to write in its place.
+            msg = f"{python[:80]!r} cannot be the node agent's interpreter. Write $HOME/ in place of ~"
+            raise InvalidBootInput(msg)
+    interpreter = shell_path(python)
+    return f"{interpreter} -m tlc_compute.node_agent --host {shlex.quote(host)} --port {port}"
+
+
+def render_node_agent_start(
+    request: CreateNodeRequest,
+    *,
+    layout: NodeLayout = USER,
+    host: str = "127.0.0.1",
+    settings_env: Mapping[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
+    drop_env: Sequence[str] = (),
+    worker_env: Sequence[str] = (),
+    copy_env: Sequence[str] = (),
+    python: str | None = None,
+) -> str:
+    """Shell that starts an installed agent with the shared environment policy.
+
+    A provider owns SSH, detachment, log redirection and PID tracking. This fragment replaces its shell
+    with the agent; it never powers off a user's machine or copies boot install directives to the agent.
+
+    ``python`` is an interpreter the provider did not install (:func:`node_agent_command`). The fragment then
+    exports no ``TLC_COMPUTE_UV``: the layout's uv is not known to be on such a machine, and the agent uses
+    the uv beside that interpreter or on the machine's ``PATH``.
+    """
+    environment = node_environment(
+        request, settings_env=settings_env, env=env, drop_env=drop_env, worker_env=worker_env, copy_env=copy_env
+    )
+    exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in sorted(environment.items()))
+    return (
+        _unset_environment(drop_env)
+        + exports
+        + (f"export TLC_COMPUTE_UV={shell_path(layout.uv)}\n" if python is None else "")
+        + "exec "
+        + node_agent_command(layout=layout, host=host, port=request.agent_port, python=python)
+        + "\n"
+    )

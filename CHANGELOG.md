@@ -16,6 +16,13 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 ### Added
 
+- Shared boot helpers provide scrubbed progress and journal summaries, wheel selection, settings
+  environment precedence, Retry-After parsing, script limits, and agent startup for existing machines.
+- Provider conformance checks shared node scripts, exited-state restartability, and explicit storage
+  probes. A missing access probe is reported as unverified.
+- Providers declare separate exact environment names for node workers and storage-copy tools. Typed
+  fields carry help links, host principals, per-method storage-location prompts, and location labels.
+
 - Capabilities are typed end to end: `account`, `access_methods`, `host`, `permissions`, `nodes`,
   `deployments`, `missing_fields` and `requires_connection`, with `contract: 2`. The SDK validates
   the declaration (`capabilities_problems`) and fills `operations` with the operations whose routes
@@ -250,12 +257,13 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   with the tools its scripts offered. Framed hosts.
 - `ctx.request_host(operation, payload)` asks the host for a service through the job's own channel,
   for plugins the host grants `host_services`.
-- Transitional, removed before 0.8.0 is released: a deployment created as a `flavor ==
-  "workspace"` node, `WorkspaceFacet` and its routes, `ConnectionBinding.configuration` and the
-  operation ids `workspace.create`, `workspace.name_check` and `workspace.sweep`
-  (`tlc_plugin_sdk.infrastructure.transitional`).
 
 ### Removed
+
+- The unreleased transitional workspace interface, node workspace payloads, and their routes;
+  deployments use the typed deployment contract.
+- Unused `UV_INSTALL`, `CORE_PRERELEASES`, and node-renderer `extra_specs` exports. Deployment boot
+  helpers still used by provider integrations remain available.
 
 - `CapabilitiesResponse.extra`, `flavors` and `missing`; `CreateNodeResponse.worker_url_template`;
   `InfrastructurePlugin.preflight` and `GET /infra/preflight` (use `check_node`); the `gpu_type`
@@ -265,6 +273,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 - A stopped job is reported stopped, not failed, when it ends by raising: its host requests are refused
   once it is stopped, so a job waiting on the host when the stop came ended as a `RuntimeError`.
+- Explicit host wheel failures stop boot instead of selecting another build. Host secrets and
+  undeclared inherited node controls are removed at launch boundaries.
 - The data-source picker says why a provider's storage is missing: under the list it shows "Storage
   of <Connection> could not be listed." with the provider's reason.
 - A plugin page that grows no longer jumps sideways: its frame showed a scrollbar of its own until the

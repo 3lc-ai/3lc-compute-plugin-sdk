@@ -14,8 +14,7 @@
     "checks": [
       {
         "name": "fake://fake-data/projects",
-        "ok": true,
-        "level": "info",
+        "level": "ok",
         "detail": ""
       }
     ],

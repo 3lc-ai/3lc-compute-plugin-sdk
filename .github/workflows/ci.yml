@@ -32,8 +32,8 @@ jobs:
           uv pip install --no-deps .
           uv pip install pytest playwright==1.64.1
           .venv/bin/python -m playwright install --with-deps chromium
-      - name: Frame layout regression tests
-        run: .venv/bin/python -m pytest tests/test_frame_layout_browser.py -q
+      - name: Frame layout and node picker tests
+        run: .venv/bin/python -m pytest tests/test_frame_layout_browser.py tests/test_node_pickers_browser.py -q
 
   lint-type-test:
     name: ruff · mypy · pytest

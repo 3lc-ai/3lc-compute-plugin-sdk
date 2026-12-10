@@ -16,6 +16,10 @@
     "available": true,
     "unavailable_reason": "",
     "capacity": "High",
-    "recommended": true
+    "recommended": true,
+    "cells": {
+      "family": "Fake T",
+      "disk_gb": 100
+    }
   }
 }
