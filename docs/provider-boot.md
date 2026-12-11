@@ -13,7 +13,9 @@ The request's `agent_tls` becomes `TLS_MODE_ENV` (`TLC_NODE_TLS_MODE`) and, in t
 and `TLS_KEY_ENV`, from `agent_tls` alone; a provider cannot set, drop or forward them. The key travels where the
 token does, and no further: a `MACHINE` script sets the three names on the agent's start command alone, not
 exported, so the install, the `before_agent` lines and the deadline watcher never see the key; `CONTAINER` and
-`USER` scripts never hold it (a container's platform environment carries it); and `render_node_agent_start` sets
+`USER` scripts never hold it. A container's platform environment carries it, so a `CONTAINER` script's first
+step moves the names it inherits into unexported shell variables and unsets them, and its `exec` line sets them
+for the agent alone; and `render_node_agent_start` sets
 them on its `exec` line in the provider's ssh session. See `provider-contract.md`, section 8.6.
 `TERMINATE_ENV` names the terminate command; the renderer owns it when it writes a terminate script.
 

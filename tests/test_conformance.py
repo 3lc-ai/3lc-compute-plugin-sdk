@@ -481,6 +481,37 @@ def test_a_provider_whose_platform_ends_tls_is_created_in_that_mode(tmp_path: Pa
     assert seen and all(r.agent_tls is not None and r.agent_tls.mode == "provider" for r in seen)
 
 
+class _Containers(_Nodes):
+    """A container provider whose agent serves TLS: the key comes in the container's environment."""
+
+    def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+        from tlc_plugin_sdk.infrastructure.node_boot import CONTAINER, render_node_script
+
+        render_node_script(request, layout=CONTAINER, default_compute_spec="3lc-compute")
+        return CreateNodeResponse(
+            provider_id=f"p-{request.node_id}", agent_url="https://box:8800", storage_access="ambient"
+        )
+
+
+_HELD = "lifecycle: an inherited agent key is unset first and set on the agent's start alone"
+
+
+def test_a_container_in_the_agent_mode_holds_its_inherited_key_back(tmp_path: Path) -> None:
+    report = check_provider(_Containers(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
+    assert report.ok, report.text()
+    assert any(check.name == _HELD for check in report.checks)
+
+
+def test_a_container_script_that_leaves_its_inherited_key_exported_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tlc_plugin_sdk.infrastructure import node_boot
+
+    monkeypatch.setattr(node_boot, "_held_tls", lambda agent_env: ("", ""))
+    report = check_provider(_Containers(), plugin_id="nodes", config_root=tmp_path, create_nodes=True)
+    assert [check.name for check in report.failures()] == [_HELD]
+
+
 def test_node_conformance_refuses_a_provider_that_skips_shared_boot(tmp_path: Path) -> None:
     class NoBoot(_Nodes):
         def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:

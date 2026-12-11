@@ -365,6 +365,7 @@ case "$1" in
     cp "$STUB_DIR/fake-python" "$dir/bin/python" ;;
   pip)
     echo "pip $*" >> "$STUB_CALLS"
+    if [ -n "${{TLC_NODE_TLS_KEY+x}}" ]; then echo "pip saw the agent key" >> "$STUB_CALLS"; fi
     if [ -n "$STUB_PIP_SAYS" ]; then echo "$STUB_PIP_SAYS"; fi
     exit "${{STUB_PIP_EXIT:-0}}" ;;
 esac
@@ -372,7 +373,11 @@ esac
 
 # The agent: ``-c`` is the script's import check; with STUB_AGENT_LISTEN it listens on its port for a while.
 _FAKE_PYTHON = """#!/bin/bash
-if [ "$1" = -c ]; then exit "${STUB_IMPORT_EXIT:-0}"; fi
+if [ "$1" = -c ]; then
+  if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "the import check saw the agent key" >> "$STUB_CALLS"; fi
+  exit "${STUB_IMPORT_EXIT:-0}"
+fi
+if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "agent key=$TLC_NODE_TLS_KEY mode=$TLC_NODE_TLS_MODE" >> "$STUB_CALLS"; fi
 echo "agent $* uv=$TLC_COMPUTE_UV"
 if [ -n "$STUB_AGENT_LISTEN" ]; then
   listen="import socket, time; s = socket.socket(); s.bind(('127.0.0.1', ${@: -1})); s.listen(); time.sleep(5)"
@@ -383,6 +388,7 @@ exit "${STUB_AGENT_EXIT:-0}"
 
 _FAKE_CURL = """#!/bin/bash
 echo "curl $*" >> "$STUB_CALLS"
+if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "curl saw the agent key" >> "$STUB_CALLS"; fi
 if [ -n "$STUB_CURL_EXIT" ]; then exit "$STUB_CURL_EXIT"; fi
 if [ -n "$STUB_INSTALLER_EMPTY" ]; then exit 0; fi
 printf 'mkdir -p "$UV_UNMANAGED_INSTALL" && cp %s "$UV_UNMANAGED_INSTALL/uv"\\n' "$STUB_DIR/fake-uv"
@@ -828,6 +834,31 @@ def test_a_container_keeps_the_tls_it_was_given_and_unsets_one_it_was_not() -> N
     assert TLS_KEY_ENV in kept(_render(layout=CONTAINER)), "the names its platform supplies are kept"
     bare = _render(_request(agent_tls=None), layout=CONTAINER)
     assert TLS_KEY_ENV not in kept(bare), "an inherited TLS variable the request did not send is unset"
+
+
+def test_a_container_holds_the_inherited_tls_back_from_everything_but_the_agent(tmp_path: Path) -> None:
+    """Run as bash with the TLS names in the container's environment: only the agent's exec gets them."""
+    layout = _local(tmp_path, inherit_env=True, log_file="", agent_log="")
+    child = 'bash -c \'if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "%s saw the agent key" >> "$STUB_CALLS"; fi\'\n'
+    script = _render(
+        _request(kind="cpu"),
+        layout=layout,
+        before_install=child % "before_install",
+        before_agent=child % "before_agent",
+    )
+    assert _TLS.key not in script
+    inherited = {TLS_MODE_ENV: "agent", TLS_CERT_ENV: _TLS.certificate, TLS_KEY_ENV: _TLS.key}
+    code, out, calls = _run(tmp_path, script, **inherited)
+    assert code == 0, out
+    assert "curl " in calls and "pip install" in calls, calls
+    assert "saw the agent key" not in calls, calls
+    assert f"agent key={_TLS.key} mode=agent" in calls.splitlines(), calls
+
+
+def test_a_container_given_no_agent_key_holds_back_only_the_names_it_gets() -> None:
+    script = _render(_request(agent_tls=AgentTls(mode="provider")), layout=CONTAINER)
+    assert f"unset {TLS_MODE_ENV}\n" in script
+    assert f'{TLS_MODE_ENV}="$_tlc_node_tls_mode" exec ' in script and TLS_KEY_ENV not in script
 
 
 def test_the_agent_key_is_never_a_name_workers_or_copy_tools_may_inherit() -> None:

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import itertools
 import json
 import re
 import sys
@@ -733,6 +734,13 @@ class _Run:
                     "lifecycle: a script that does not carry the agent's environment holds no agent key",
                     tls.key not in boot.script or not tls.key,
                 )
+                if boot.layout.inherit_env and TLS_KEY_ENV in boot.environment:
+                    problem = _inherited_key_problem(boot.script)
+                    self.check(
+                        "lifecycle: an inherited agent key is unset first and set on the agent's start alone",
+                        not problem,
+                        problem,
+                    )
             elif tls.key:
                 outside = [
                     line[:80]
@@ -1549,6 +1557,26 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
         raise AssertionError(report.text())
 
 
+def _inherited_key_problem(script: str) -> str:
+    """What is wrong with how a script whose environment is inherited holds the agent key back; ``""`` if nothing.
+
+    Inherited, the key is exported: the script's first step after its preamble must take it out, and the
+    agent's start command alone set it again.
+    """
+    from tlc_plugin_sdk.infrastructure.node_boot import TLS_KEY_ENV
+
+    lines = script.splitlines()
+    first = lines.index("trap boot_exit EXIT") + 1 if "trap boot_exit EXIT" in lines else 0
+    held = list(itertools.takewhile(lambda line: line.startswith("declare +x "), lines[first:]))
+    step = lines[first + len(held)] if first + len(held) < len(lines) else ""
+    if not step.startswith("unset ") or TLS_KEY_ENV not in step.split():
+        return f"{TLS_KEY_ENV} is not unset as the script's first step"
+    started = [line for line in lines if "tlc_compute.node_agent" in line and f'{TLS_KEY_ENV}="$' in line]
+    if len(started) != 1:
+        return f"{len(started)} agent start line(s) set {TLS_KEY_ENV}"
+    return ""
+
+
 def assert_node_script(
     script: str, *, secrets: Iterable[str] = (), max_bytes: int | None = None, ends_itself: bool = False
 ) -> None:
@@ -1597,7 +1625,7 @@ def assert_node_script(
             "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; for look in 1 2 3 4 5 6; do ",
             "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; for attempt in 1 2 3; do /bin/bash ",
         }
-        if not re.search(r"^exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):
+        if not re.search(r"^(?:[A-Z_]+=\S+ )*exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):
             needed["a power-off after the provider's removal"] = "\nshutdown -P now || poweroff -f\n"
         missing = [what for what, text in needed.items() if text not in script]
         if script.count("\nexport TLC_NODE_TERMINATE_CMD=") > 1:

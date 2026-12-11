@@ -201,10 +201,11 @@ class NodeLayout:
         start: ``background``: start the agent and wait for it to answer. ``exec``: become the agent (a
             container's main process). ``none``: stop once it is installed; the provider starts it.
         inherit_env: The agent's environment is already in the script's (a container's), so the script
-            carries none of its values and its install reads the index credentials by name. Without it, a
-            script that starts the agent exports the environment but for the TLS names, which it sets on the
-            agent's start command alone, and one that does not (``start="none"``)
-            carries only the index credentials, for its install. Not with ``start="none"``.
+            carries none of its values and its install reads the index credentials by name. Its first lines
+            move the TLS names it inherits into unexported shell variables, and its start command sets them
+            for the agent alone. Without it, a script that starts the agent exports the environment but for the
+            TLS names, which it sets on the agent's start command alone, and one that does not
+            (``start="none"``) carries only the index credentials, for its install. Not with ``start="none"``.
         keep_venv: Keep an existing virtualenv and upgrade ``3lc-compute`` and ``3lc`` in it, instead of
             building it afresh.
         apt: Install the :data:`~tlc_plugin_sdk.infrastructure.boot.SYSTEM_PACKAGES` that are missing, but for
@@ -557,6 +558,19 @@ def _tls_assignments(agent_env: Mapping[str, str]) -> str:
     return "".join(f"{key}={shlex.quote(agent_env[key])} " for key in sorted(_TLS_ENV) if key in agent_env)
 
 
+def _held_tls(agent_env: Mapping[str, str]) -> tuple[str, str]:
+    """For an inherited environment: the lines that take the agent's TLS names out of it, and their start prefix.
+
+    The script's first lines move each TLS name the agent gets into an unexported shell variable and unset
+    it, so nothing the script runs sees the key, and the agent's start command sets them again for itself.
+    """
+    names = sorted(name for name in _TLS_ENV if name in agent_env)
+    if not names:
+        return "", ""
+    hold = "".join(f'declare +x _{name.lower()}="${name}"\n' for name in names) + f"unset {' '.join(names)}\n"
+    return hold, "".join(f'{name}="$_{name.lower()}" ' for name in names)
+
+
 def _start_block(layout: NodeLayout, host: str, port: int, *, tls: str = "") -> str:
     address = _probe_address(host)
     command = node_agent_command(layout=layout, host=host, port=port)
@@ -698,7 +712,9 @@ def render_node_script(
         exports = "".join(
             f"export {key}={shlex.quote(agent_env[key])}\n" for key in (WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV)
         )
-    tls = ""
+    tls, held = "", ""
+    if layout.inherit_env:
+        held, tls = _held_tls(agent_env)
     if layout.start != "none" and not layout.inherit_env:
         exports = "".join(
             f"export {key}={shlex.quote(value)}\n" for key, value in sorted(agent_env.items()) if key not in _TLS_ENV
@@ -759,6 +775,7 @@ def render_node_script(
     gpu = _gpu_block() if request.kind == "gpu" else ""
     script = (
         preamble(log_file=layout.log_file, progress=layout.progress, home=layout.home, on_failure=on_failure)
+        + held
         + 'report "$stage"\n'
         + f"(umask 077 && mkdir -p {shell_path(layout.root)})\n"
         + _unset_environment(
