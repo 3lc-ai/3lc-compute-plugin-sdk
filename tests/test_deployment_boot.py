@@ -224,7 +224,14 @@ def test_demo_mode_has_a_local_root_the_public_examples_and_no_default_plugins()
     assert written["TLC_COMPUTE_DEFAULT_PLUGINS"] == '""'
     assert "TLC_SERVICE_ALLOWED_URLS" not in written
     assert "--port 5015\n" in script
+    assert written["TLC_SERVICE_PUBLIC_EXAMPLES"] == '"1"'  # 3lc 3.5 and later index them only when asked
     assert "TLC_COMPUTE_DEFAULT_PLUGINS" not in _env_file(_render())
+
+
+def test_only_the_demo_indexes_the_public_examples() -> None:
+    assert "TLC_SERVICE_PUBLIC_EXAMPLES" not in _env_file(_render())
+    inherited = _render(_request(env={"TLC_SERVICE_PUBLIC_EXAMPLES": "1"}))
+    assert "TLC_SERVICE_PUBLIC_EXAMPLES" not in _env_file(inherited)  # the launching host's choice never travels
 
 
 def test_plugins_are_the_install_sources_of_the_first_start() -> None:

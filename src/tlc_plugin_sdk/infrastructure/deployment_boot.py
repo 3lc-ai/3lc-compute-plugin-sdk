@@ -84,6 +84,7 @@ __all__ = [
     "JOURNAL_WATCH_UNIT",
     "OBJECT_SERVICE_ENV_FILE",
     "OBJECT_SERVICE_PORT",
+    "PUBLIC_EXAMPLES_ENV",
     "REDACT_FUNCTION",
     "ROOT_ENV_KEYS",
     "SERVICE_UNITS",
@@ -397,6 +398,9 @@ ROOT_ENV_KEYS = ("TLC_PROJECT_ROOT_URL", "TLC_CONFIG_PROJECT_ROOT_URL")
 #: The Object Service's storage bound (``service.allowed-urls``): only that service honours it.
 ALLOWED_URLS_ENV = "TLC_SERVICE_ALLOWED_URLS"
 
+#: Has the Object Service (3lc 3.5 and later) index the 3LC public examples: only the demo sets it.
+PUBLIC_EXAMPLES_ENV = "TLC_SERVICE_PUBLIC_EXAMPLES"
+
 #: The core's default project root on a workspace (services run as root, ``HOME=/root``): where a
 #: workspace without a named or central root keeps its projects.
 WORKSPACE_DEFAULT_ROOT = "/root/.local/share/3LC/projects"
@@ -610,7 +614,11 @@ def render_deployment_script(
     for key in ("TLC_NODE_TOKEN", "TLC_NODE_IDLE_TTL_S", "TLC_NODE_TERMINATE_CMD", "TLC_NODE_STAGE"):
         service_env.pop(key, None)
     # A deployment of one's own indexes its own projects; the public tutorial projects belong to the
-    # 3LC-hosted demo only (they are what a visitor browses there).
+    # 3LC-hosted demo only (they are what a visitor browses there). 3lc 3.5 indexes them only when
+    # TLC_SERVICE_PUBLIC_EXAMPLES is set; an older 3lc indexes them unless told --no-public-examples.
+    service_env.pop(PUBLIC_EXAMPLES_ENV, None)
+    if mode == "demo":
+        service_env[PUBLIC_EXAMPLES_ENV] = "1"
     examples = "" if mode == "demo" else " --no-public-examples"
     object_unit = _unit(
         "3LC Object Service",
