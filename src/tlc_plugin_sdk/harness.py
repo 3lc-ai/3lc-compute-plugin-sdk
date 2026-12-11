@@ -545,6 +545,7 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
     - a field that sets its own start (``value``, ``min``, ``max``, ``maxlength``, ``checked``, a
       ``selected`` option): the runtime gives it the model's;
     - a ``<select>`` whose options are not the values of its field's ``Literal``, in order;
+    - a start button whose ``data-start-each`` names no list field of the model;
     - a tool file (``[mcp] tools``) that is not what the model writes.
 
     Args:
@@ -587,6 +588,15 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
             values = re.findall(r'<option\b[^>]*\svalue\s*=\s*"([^"]*)"', options, re.IGNORECASE)
             if choices and values != [str(choice) for choice in choices]:
                 problems.append(f"The options of {name.group(1)} are {values}; the model's are {list(choices)}")
+    each = re.search(r'\sdata-start-each\s*=\s*"([^"]*)"', html)
+    if each:
+        field = each.group(1)
+        schema = model.model_json_schema().get("properties", {}).get(field)
+        named_by = f"The start button's data-start-each names {field}"
+        if schema is None:
+            problems.append(f"{named_by}, which the request model doesn't have")
+        elif "array" not in {schema.get("type"), *(part.get("type") for part in schema.get("anyOf", []))}:
+            problems.append(f"{named_by}, which is not a list in the request model")
     problems += [
         f"The page has a field {name} the request model doesn't" for name in sorted(named - set(model.model_fields))
     ]

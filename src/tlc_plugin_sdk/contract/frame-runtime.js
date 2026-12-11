@@ -791,21 +791,45 @@
     }
     // The plugin's job, with the form as its body: resolves the service's answer ({job_id, ...}), or rejects with
     // its reason as the error's message ('' when it gave none).
-    function startJob() {
-      return api.jobs.start(api.pluginId, formValues(root)).then(function (answer) {
+    function startJob() { return startBody(formValues(root)); }
+    function startBody(body) {
+      return api.jobs.start(api.pluginId, body).then(function (answer) {
         if (answer && answer.job_id) return answer;
         throw new Error(String((answer && (answer.error || answer.detail)) || ''));
+      });
+    }
+    // The start of a button marked `data-start-each="<list field>"`: one job per item of that field, each body
+    // holding that one item in the field's own shape, started in the field's order; with one item or none, one job
+    // with the form as it is. The field's value is a list (a `<select multiple>`, a list component), or lines of
+    // text, one item per line (a `<textarea>` a widget writes). A refusal stops the rest, and its message says how
+    // many had started.
+    function startEach(field) {
+      var body = formValues(root), value = body[field], lines = typeof value === 'string';
+      var items = lines ? value.split('\n').map(function (line) { return line.trim(); }).filter(Boolean) : value;
+      if (!Array.isArray(items) || items.length < 2) return startBody(body);
+      var started = 0;
+      return items.reduce(function (previous, item) {
+        return previous.then(function () {
+          var one = Object.assign({}, body);
+          one[field] = lines ? item : [item];
+          return startBody(one).then(function () { started += 1; });
+        });
+      }, Promise.resolve()).catch(function (error) {
+        if (started) error.message = 'Started ' + started + ' of ' + items.length + ' jobs. ' + (error.message || START_FAILED);
+        throw error;
       });
     }
 
     // The page's start button: the button marked `data-start` starts the plugin's job with the form. It waits,
     // disabled, with the reason as its title and in the element marked `data-start-why`, while a required field is
     // empty, a field is not valid, the plugin's check refuses the form, or a start is under way. A start the
-    // service refuses is a toast. A page with such a button writes no gate and no start of its own.
+    // service refuses is a toast. A page with such a button writes no gate and no start of its own. Marked
+    // `data-start-each`, it starts one job per item of the list field it names (`startEach`).
     wireStart = function () {
       var button = root.querySelector('[data-start]');
       if (!button) return;
       var why = root.querySelector('[data-start-why]');
+      var each = button.getAttribute('data-start-each');
       var action = button.textContent.replace(/^[^\w\s]\s*/, '').trim();
       var starting = false, verdict = null;
       // What an empty field asks for: its own `data-needs`, a table for a table field, tables for a table list (as
@@ -837,7 +861,7 @@
       button.addEventListener('click', function () {
         starting = true;
         draw();
-        startJob().catch(function (error) {
+        (each ? startEach(each) : startJob()).catch(function (error) {
           toast(error.message || START_FAILED, 'error');
         }).then(function () {
           starting = false;

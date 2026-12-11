@@ -299,6 +299,15 @@ table" ("Add two or more tables" when its `min` is 2), any other field for its l
 in; `data-needs` on the field words it otherwise. A table list shorter than its `min`, or naming a
 table that no longer exists, is not valid.
 
+Marked `data-start-each="<field>"`, the button starts one job per item of that list field, each
+with the rest of the form and that one item in the field's own shape: a list of one for a list (a
+`<select multiple>`, a list component), one line for a field that holds one item per line (a
+`<textarea>` a widget writes, which the model turns into a list). The jobs start in the field's
+order; one item or none is one job with the form as it is. A refusal stops the rest, and its toast
+says how many had started. The check and the tool still take the whole list, so a job imports
+every item its body names and only the page splits a start. `request_page_problems` reports a
+`data-start-each` that names no list field of the model.
+
 A page that shows what the check found listens to it, and one that starts its job another way
 calls `start` itself:
 

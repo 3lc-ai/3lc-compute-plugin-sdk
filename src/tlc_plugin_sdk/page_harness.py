@@ -214,7 +214,7 @@ def open_page(
     context: dict[str, Any] | None = None,
     capabilities: list[str] | None = None,
     state: dict[str, Any] | None = None,
-    run_answer: dict[str, Any] | None = None,
+    run_answer: dict[str, Any] | list[dict[str, Any]] | None = None,
 ) -> Iterator[PluginPage]:
     """Open the harnessed plugin's page in ``browser``.
 
@@ -227,6 +227,7 @@ def open_page(
         capabilities: The manifest capabilities the Hub honours, e.g. ``["keep"]``.
         state: A kept page's form as the Hub hands it back (``{field: value}``).
         run_answer: What the service answers a start; by default a queued job. ``{"error": "…"}`` refuses it.
+            A list answers the starts in turn, its last answer every start after it.
 
     Yields:
         The page, once its scripts ran.
@@ -234,7 +235,8 @@ def open_page(
     with ExitStack() as stack:
         if browser is None:
             browser = stack.enter_context(_browser())
-        answer = run_answer if run_answer is not None else {"job_id": "job-1", "status": "queued"}
+        queued = {"job_id": "job-1", "status": "queued"}
+        answers = run_answer if isinstance(run_answer, list) else [run_answer or queued]
         prefix = f"/api/plugins/{harness.plugin_id}"
         page = browser.new_page()
         opened = PluginPage(frame=None, hub=page)
@@ -251,6 +253,7 @@ def open_page(
             path = target.path[len(prefix) :]
             opened.requests.append((asked["method"], path, body))
             if path == "/run":
+                answer = answers[min(len(opened.started()), len(answers)) - 1]
                 route.fulfill(status=200, content_type="application/json", body=json.dumps(answer))
                 return
             response = harness.call(

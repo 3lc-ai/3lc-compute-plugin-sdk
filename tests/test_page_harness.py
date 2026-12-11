@@ -11,7 +11,7 @@ import pytest
 
 from tlc_plugin_sdk.harness import PluginHarness, request_page_problems
 from tlc_plugin_sdk.mcp import main as write_tools
-from tlc_plugin_sdk.page_harness import GONE_TABLE, open_page
+from tlc_plugin_sdk.page_harness import GONE_TABLE, PluginPage, open_page
 
 _PLUGIN = '''
 from typing import Any, Literal
@@ -105,6 +105,41 @@ window.PLUGIN_API.state.check(function (verdict) {
 </script>"""
 
 
+# A plugin that imports splits of a dataset, one job per chosen split: a list field and a start marked each. The page
+# keeps the splits one per line in a text field, as a widget that draws them would.
+_EACH_PLUGIN = '''
+from typing import Any
+
+from pydantic import Field, field_validator
+from tlc_plugin_sdk.contract import ComputePlugin
+from tlc_plugin_sdk.request import RunRequest
+
+
+class ImportRequest(RunRequest):
+    """Import splits of a dataset."""
+
+    tool = "import_splits"
+    dataset: str = Field(min_length=1, description="The dataset")
+    splits: list[str] = Field(default_factory=list, description="The splits to import; empty: every split")
+
+    @field_validator("splits", mode="before")
+    @classmethod
+    def _lines(cls, value: Any) -> Any:
+        return [line.strip() for line in value.splitlines() if line.strip()] if isinstance(value, str) else value
+
+
+class ImportPlugin(ComputePlugin):
+    request_model = ImportRequest
+
+    def check(self, request: ImportRequest) -> dict[str, Any]:
+        return {"splits": len(request.splits)}
+'''
+
+_EACH_PAGE = """<label for="imp-dataset">Dataset</label><input type="text" id="imp-dataset" name="dataset">
+<label for="imp-splits">Splits</label><textarea id="imp-splits" name="splits"></textarea>
+<button type="button" data-start data-start-each="splits">Import</button><p data-start-why></p>"""
+
+
 def _write_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, plugin: tuple[str, str], page: str
 ) -> Path:
@@ -127,6 +162,12 @@ def plugin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.
     # A module name of its own per test: an imported module outlives the test that wrote it.
     name = f"tlc_plugin_pick_{abs(hash(request.node.name))}"
     return _write_plugin(tmp_path, monkeypatch, name, ("PickPlugin", _PLUGIN), _PAGE)
+
+
+@pytest.fixture
+def each_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
+    name = f"tlc_plugin_each_{abs(hash(request.node.name))}"
+    return _write_plugin(tmp_path, monkeypatch, name, ("ImportPlugin", _EACH_PLUGIN), _EACH_PAGE)
 
 
 @pytest.fixture
@@ -269,3 +310,81 @@ def test_a_page_opened_for_several_tables_lists_those_its_table_fields_left(join
         page.frame.wait_for_function("() => document.getElementById('join-facts').textContent === '2 tables'")
         assert page.checked()[-1] == {"reference_url": "s3://b/ref", "table_urls": ["s3://b/a", "s3://b/b"]}
         assert page.errors == []
+
+
+def test_a_start_marked_each_names_a_list_of_the_model(each_dir: Path) -> None:
+    assert request_page_problems(each_dir) == []
+    page = each_dir / "ui.html"
+    page.write_text(_EACH_PAGE.replace('data-start-each="splits"', 'data-start-each="dataset"'), encoding="utf-8")
+    assert request_page_problems(each_dir) == [
+        "The start button's data-start-each names dataset, which is not a list in the request model"
+    ]
+    page.write_text(_EACH_PAGE.replace('data-start-each="splits"', 'data-start-each="parts"'), encoding="utf-8")
+    assert request_page_problems(each_dir) == [
+        "The start button's data-start-each names parts, which the request model doesn't have"
+    ]
+
+
+def _start(page: PluginPage) -> None:
+    page.frame.wait_for_function("() => !document.querySelector('[data-start]').disabled")
+    page.frame.click("[data-start]")
+    page.frame.wait_for_function("() => !document.querySelector('[data-start]').disabled")
+
+
+def test_a_start_marked_each_starts_one_job_per_item_of_its_list(each_dir: Path) -> None:
+    with PluginHarness.from_manifest(each_dir) as harness, open_page(harness) as page:
+        page.set("#imp-dataset", "squad")
+        page.set("#imp-splits", "train\n\ntest\n")
+        _start(page)
+        assert page.started() == [
+            {"dataset": "squad", "splits": "train"},
+            {"dataset": "squad", "splits": "test"},
+        ], "one job per line, in the field's order, each body a line as the field holds it"
+
+        page.set("#imp-splits", "train")
+        _start(page)
+        page.set("#imp-splits", "")
+        _start(page)
+        assert page.started()[2:] == [
+            {"dataset": "squad", "splits": "train"},
+            {"dataset": "squad", "splits": ""},
+        ], "one item or none: one job with the form as it is"
+        assert page.toasts() == []
+        assert page.errors == []
+
+
+def test_a_start_marked_each_on_a_list_gives_each_job_a_list_of_one(each_dir: Path) -> None:
+    (each_dir / "ui.html").write_text(
+        _EACH_PAGE.replace(
+            '<textarea id="imp-splits" name="splits"></textarea>',
+            '<select multiple id="imp-splits" name="splits"><option>train</option><option>val</option>'
+            "<option>test</option></select>",
+        ),
+        encoding="utf-8",
+    )
+    assert request_page_problems(each_dir) == []
+    with PluginHarness.from_manifest(each_dir) as harness, open_page(harness) as page:
+        page.set("#imp-dataset", "squad")
+        page.frame.select_option("#imp-splits", ["val", "test"])
+        _start(page)
+        assert page.started() == [{"dataset": "squad", "splits": ["val"]}, {"dataset": "squad", "splits": ["test"]}]
+        assert page.errors == []
+
+
+def test_a_refused_start_marked_each_starts_no_more(each_dir: Path) -> None:
+    with PluginHarness.from_manifest(each_dir) as harness, open_page(harness, run_answer={"error": "No room"}) as page:
+        page.set("#imp-dataset", "squad")
+        page.set("#imp-splits", "train\nval")
+        _start(page)
+        assert page.started() == [{"dataset": "squad", "splits": "train"}], "the refusal stopped the rest"
+        assert page.toasts() == [("No room", "error")]
+
+
+def test_a_start_marked_each_refused_part_way_says_how_many_started(each_dir: Path) -> None:
+    answers = [{"job_id": "job-1", "status": "queued"}, {"error": "No room"}]
+    with PluginHarness.from_manifest(each_dir) as harness, open_page(harness, run_answer=answers) as page:
+        page.set("#imp-dataset", "squad")
+        page.set("#imp-splits", "train\nval\ntest")
+        _start(page)
+        assert [body["splits"] for body in page.started()] == ["train", "val"], "the refusal stopped the rest"
+        assert page.toasts() == [("Started 1 of 3 jobs. No room", "error")]

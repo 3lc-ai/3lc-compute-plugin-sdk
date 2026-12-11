@@ -1933,6 +1933,10 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label
   to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
   no gate and no click handler.
+- **One job per item, when a person should see one job each.** `data-start-each="splits"` on the
+  start button starts one job per item of the list field `splits`, each body holding that one item
+  (a list of one, or one line of a field that holds one item per line); one item or none is one
+  job. The model still takes the whole list, as the check and the tool do.
 - **A page opened for a table starts with it.** Launched from a table in the Hub, or by a link
   that names one (`?table=`), the page's first `<tlc-table-field>` holds that table before the
   page's scripts run (two tables, the first two fields, and the tables no field takes, the page's
@@ -2017,7 +2021,8 @@ def test_the_page_shows_what_a_split_would_make_and_starts_it():
 - **`open_page(harness)`** opens the page in a real browser (Playwright; the test is skipped where
   it is missing) on the packaged runtime, the plugin itself answering its check and its routes:
   test what the page draws from a verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
-  `state=` as a kept page, `run_answer={"error": …}` refuses the start. A table list is set with a
+  `state=` as a kept page, `run_answer={"error": …}` refuses the start, and a list of answers answers
+  the starts in turn. A table list is set with a
   list (`page.set("#join-tables", [A, B])`), and each of its rows gets its `rowDetail`. `page.hide()` and
   `page.show()` hide and show it as the Hub does a kept page, for a page that lets go of heavy data while
   hidden. The gate, the kept form and the launched table are the runtime's and tested there; a page's test

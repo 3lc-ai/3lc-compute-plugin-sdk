@@ -216,6 +216,13 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   refuses the form, or a start is under way; a refused start is a toast. An empty number field is
   left out of the body, so the model's default applies. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.
+- **One job per item of a list: `data-start-each`.** A start button marked
+  `data-start-each="<field>"` starts one job per item of that list field, in its order, each body
+  holding that one item in the field's own shape (a list of one, or one line of a field that holds
+  one item per line); one item or none is one job. A refusal stops the rest, and its toast says how
+  many had started. The check and the tool take the whole list. `request_page_problems` reports a
+  `data-start-each` that names no list field of the model, and `open_page(run_answer=[...])`
+  answers the starts in turn.
 - **A page opened for a table starts with it.** The tables a page is launched with, from the Hub
   or by a link that names them, go into its `<tlc-table-field>`s, in order, and those left over into
   its `<tlc-table-list>`, before its scripts run.
