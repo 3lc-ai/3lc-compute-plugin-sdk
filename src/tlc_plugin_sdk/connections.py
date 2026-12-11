@@ -65,7 +65,7 @@ import contextlib
 import contextvars
 import json
 import warnings
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
@@ -857,7 +857,7 @@ def credential_environment(credential: SecretToken) -> dict[str, str]:
 
 
 @contextlib.contextmanager
-def bound_credential(credential: SecretToken | None) -> Iterator[None]:
+def bound_credential(credential: SecretToken | None) -> Generator[None, None, None]:
     """Expose a token for the ``with`` block as :func:`current_credential`, in this context only.
 
     The worker wraps ``run_job`` in this on the job's own thread, and
@@ -889,7 +889,7 @@ def bound_credential(credential: SecretToken | None) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def bound_credentials(credentials: Mapping[str, SecretToken]) -> Iterator[None]:
+def bound_credentials(credentials: Mapping[str, SecretToken]) -> Generator[None, None, None]:
     """Bind a job's service tokens for this context only, restoring both contexts on exit."""
     for service, credential in credentials.items():
         if service != credential.provider:

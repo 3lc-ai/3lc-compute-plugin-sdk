@@ -70,7 +70,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Generator, Iterable, Mapping, Sequence
 
     from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest, NodeStateResponse
 
@@ -839,7 +839,7 @@ _boot_recorders: ContextVar[tuple[list[RenderedNodeBoot], ...]] = ContextVar("no
 
 
 @contextlib.contextmanager
-def rendered_boots() -> Iterator[list[RenderedNodeBoot]]:
+def rendered_boots() -> Generator[list[RenderedNodeBoot], None, None]:
     """Collect boot policy in this context and threads to which its context propagates."""
     boots: list[RenderedNodeBoot] = []
     token = _boot_recorders.set((*_boot_recorders.get(), boots))
@@ -850,7 +850,7 @@ def rendered_boots() -> Iterator[list[RenderedNodeBoot]]:
 
 
 @contextlib.contextmanager
-def rendered_scripts() -> Iterator[list[str]]:
+def rendered_scripts() -> Generator[list[str], None, None]:
     """Collect node scripts rendered inside the block, including worker threads inheriting its context."""
     scripts: list[str] = []
     token = _recorders.set((*_recorders.get(), scripts))

@@ -76,7 +76,8 @@
         ],
         "grants": true,
         "asks_locations": false,
-        "paste_back": []
+        "paste_back": [],
+        "setup_title": "Grant access in AWS"
       },
       {
         "kind": "AMBIENT",
@@ -92,7 +93,8 @@
         "fields": [],
         "grants": false,
         "asks_locations": false,
-        "paste_back": []
+        "paste_back": [],
+        "setup_title": ""
       }
     ],
     "host": {
@@ -181,7 +183,8 @@
         "max_rules": 20,
         "schemes": [
           "s3"
-        ]
+        ],
+        "container_noun": "buckets"
       },
       "node_storage": "option",
       "node_storage_option": "node_storage"

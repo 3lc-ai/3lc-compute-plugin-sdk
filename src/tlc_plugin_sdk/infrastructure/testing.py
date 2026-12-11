@@ -45,7 +45,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -214,7 +214,7 @@ def acting_as(
     credential: ResolvedCredential | None = None,
     use: ConnectionUse | None = None,
     token: IdentityToken | None = None,
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Act on ``binding`` in code a unit test calls directly, as a request through the routes would.
 
     Inside the block :func:`~tlc_plugin_sdk.connections.current_connection`,
@@ -1914,7 +1914,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
     # ── capabilities ──
 
     def capabilities(self) -> CapabilitiesResponse:
-        s = self.settings.load()
+        s = self.settings.load()  # ty: ignore[missing-union-attribute]
         return CapabilitiesResponse(
             provider="fake",
             display_name="Fake cloud",
@@ -2155,7 +2155,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
     # ── nodes ──
 
     def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
-        s = self.settings.load()
+        s = self.settings.load()  # ty: ignore[missing-union-attribute]
         if request.node_type not in s.node_types:
             msg = f"'{request.node_type[:40]}' is not a configured node type"
             raise InvalidRequest(msg, remedy="Choose one of the configured node types.")
@@ -2248,7 +2248,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         return NodeStateResponse(state="terminated")
 
     def check_node(self, request: NodeCheckRequest) -> PreflightResponse:
-        s = self.settings.load()
+        s = self.settings.load()  # ty: ignore[missing-union-attribute]
         node_type = request.node_type or (s.node_types[0] if s.node_types else "")
         location = request.location or self._default_location()
         checks = [
@@ -2275,13 +2275,13 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
     # ── storage ──
 
     def storage_capabilities(self) -> StorageCapabilities:
-        return StorageCapabilities(kind="bucket", label="Fake bucket", default_id=self.settings.load().default_storage)
+        return StorageCapabilities(kind="bucket", label="Fake bucket", default_id=self.settings.load().default_storage)  # ty: ignore[missing-union-attribute]
 
     def list_storage(self, *, fallback_url: str = "") -> StorageListing:
         if self.refuse_storage_listing:
             msg = "The fake account does not let these credentials list its buckets"
             raise PermissionDenied(msg)
-        default = self.settings.load().default_storage
+        default = self.settings.load().default_storage  # ty: ignore[missing-union-attribute]
         return StorageListing(
             capabilities=self.storage_capabilities(),
             storage=[

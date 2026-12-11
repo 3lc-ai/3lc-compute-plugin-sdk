@@ -761,6 +761,16 @@ def test_permission_enforcement_and_node_storage_round_trip_and_an_unreadable_va
     assert PermissionSchema.from_dict({"node_storage": "sometimes"}).node_storage == "never"
 
 
+def test_the_words_a_provider_gives_the_form_round_trip_and_default_to_empty() -> None:
+    method = AccessMethod(kind="KEYLESS", label="Grant", grants=True, setup_title="Grant access in Azure")
+    assert AccessMethod.from_dict(method.to_dict()) == method
+    assert AccessMethod.from_dict({"kind": "KEYLESS", "label": "Grant"}).setup_title == ""
+    storage = StorageLocationSchema(scheme="abfss", example="", pattern="", container_noun="containers")
+    assert StorageLocationSchema.from_dict(storage.to_dict()) == storage
+    assert StorageLocationSchema.from_dict({"scheme": "s3", "example": "", "pattern": ""}).container_noun == ""
+    assert StorageLocationSchema.from_dict({"scheme": "s3", "container_noun": None}).container_noun == ""
+
+
 # ── The SDK supplies the option that lets a deployment start its own nodes ──
 
 

@@ -469,6 +469,8 @@ class AccessMethod(Wire):
             and this audience in ``x-3lc-connection-token`` on every call; ``None`` for none.
         paste_back: Access fields a person reads off the finished grant and enters after it ran;
             only when ``grants``.
+        setup_title: The title of the step a person takes in their cloud after the form
+            (``"Grant access in Azure"``); ``""`` leaves the host's own title.
     """
 
     kind: ConnectionKind
@@ -483,6 +485,7 @@ class AccessMethod(Wire):
     asks_locations: bool = False
     identity_token: IdentityTokenSpec | None = None
     paste_back: list[FormField] = field(default_factory=list)
+    setup_title: str = ""
 
 
 @dataclass
@@ -555,6 +558,9 @@ class StorageLocationSchema(Wire):
             (:func:`~tlc_plugin_sdk.infrastructure.deployment_boot.render_deployment_script`), and how a
             host tells a location the deployment reaches from one in another store. Left empty it is
             ``[scheme]``.
+        container_noun: What a top-level storage container is called, plural and lower case
+            (``"buckets"``, ``"containers"``), as in "Browse containers and folders"; ``""`` leaves the
+            host's own word.
     """
 
     scheme: str
@@ -564,6 +570,7 @@ class StorageLocationSchema(Wire):
     help: str = ""
     max_rules: int = 20
     schemes: list[str] = field(default_factory=list)
+    container_noun: str = ""
 
     def __post_init__(self) -> None:
         if not self.schemes and self.scheme:

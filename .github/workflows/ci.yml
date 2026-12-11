@@ -36,7 +36,7 @@ jobs:
         run: .venv/bin/python -m pytest tests/test_frame_layout_browser.py tests/test_node_pickers_browser.py -q
 
   lint-type-test:
-    name: ruff · mypy · pytest
+    name: ruff · mypy · ty · pytest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +59,9 @@ jobs:
 
       - name: mypy (strict)
         run: uv run --python 3.12 mypy src/
+
+      - name: ty
+        run: uv run --python 3.12 ty check
 
       - name: pytest
         run: uv run --python 3.12 pytest -q

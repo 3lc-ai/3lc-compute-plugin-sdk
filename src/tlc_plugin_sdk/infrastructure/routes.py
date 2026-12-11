@@ -24,7 +24,7 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Generator, Iterable
 from contextvars import ContextVar
 from typing import Any, TypeVar
 
@@ -542,7 +542,7 @@ _MAX_LOGGED_LEFT_OUT = 1000
 
 
 @contextlib.contextmanager
-def left_out() -> Iterator[list[str]]:
+def left_out() -> Generator[list[str], None, None]:
     """Collect what the routes leave out of a provider's answers inside the block, one sentence each.
 
     The conformance kit reads it: a node answer or a catalog that breaks a bound is still served,

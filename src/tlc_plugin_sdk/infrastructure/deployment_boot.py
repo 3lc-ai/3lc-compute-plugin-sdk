@@ -65,7 +65,7 @@ from tlc_plugin_sdk.infrastructure.boot import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Generator, Iterable, Mapping, Sequence
 
     from tlc_plugin_sdk.infrastructure.types import DeploymentRequest, NodeStateResponse, StorageLocationSchema
 
@@ -681,7 +681,7 @@ _recorders: ContextVar[tuple[list[str], ...]] = ContextVar("deployment_scripts",
 
 
 @contextlib.contextmanager
-def rendered_scripts() -> Iterator[list[str]]:
+def rendered_scripts() -> Generator[list[str], None, None]:
     """Collect every script :func:`render_deployment_script` returns in this context and threads inheriting it.
 
     For checks of a provider that never hands its script out, such as the conformance suite: what its
