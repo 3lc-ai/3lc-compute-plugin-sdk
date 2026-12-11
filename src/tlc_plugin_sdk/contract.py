@@ -32,11 +32,14 @@ job-queue *lane* (``[runtime] long_running``); each is set independently. There 
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any
+import inspect
+from abc import ABC
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from tlc_plugin_sdk.job_context import JobContext
+    from tlc_plugin_sdk.request import RunRequest
 
 
 class HubPlugin(ABC):
@@ -56,10 +59,14 @@ class HubPlugin(ABC):
 
     id: str
 
-    @abstractmethod
     def get_ui_fragment(self) -> str:
-        """Return a self-contained HTML+JS+CSS fragment for the plugin UI."""
-        ...
+        """Return a self-contained HTML+JS+CSS fragment for the plugin UI.
+
+        The default is the ``ui.html`` beside the module that defines the plugin class, read each time
+        it is asked for. Override it to serve a fragment made another way (shared scripts injected,
+        a page per configuration).
+        """
+        return (Path(inspect.getfile(type(self))).parent / "ui.html").read_text(encoding="utf-8")
 
     # ── Optional behavior (safe defaults) ─────────────────────────────────────
 
@@ -112,7 +119,31 @@ class ComputePlugin(HubPlugin):
     Job listing, busy checks, and cancellation deliberately do NOT live on the
     plugin: the host owns every job's lifecycle (it started the job via run_job),
     so it lists, gates, and cancels.  A plugin only implements run_job.
+
+    Attributes:
+        request_model: What a job runs with, as one :class:`~tlc_plugin_sdk.request.RunRequest`
+            model, or ``None``. With one, the SDK validates every run body before ``run_job``
+            (``ctx.request`` is the result; a body it refuses is the job's error, word for word),
+            serves ``POST /check``, reports the job's ``title`` and ``request`` outputs, and
+            writes the plugin's MCP tool from it (``python -m tlc_plugin_sdk.mcp``).
     """
+
+    request_model: ClassVar[type[RunRequest] | None] = None
+
+    def check(self, request: Any) -> dict[str, Any]:
+        """Check a valid request against the data before anything runs; return what the page shows.
+
+        Called with an instance of :attr:`request_model` by ``POST /check`` (the page, as the person
+        types; the host, before an approval and before a run is queued) and again by the worker
+        before ``run_job``. Keep it quick: it reads what the decision needs (a table's row count, a
+        column), not the data. Refuse with ``raise RequestProblems.one("sentence", field)``. The
+        default finds nothing to say.
+
+        Returns:
+            JSON facts for the page (Split: the rows each part gets).
+
+        """
+        return {}
 
     def initialise_runtime(self) -> None:
         """Initialise the plugin's runtime resources (runners, stores, models).

@@ -348,6 +348,11 @@ export interface PluginResult {
   [key: string]: unknown;
 }
 
+/** The plugin's check of its page's form (`PluginApi.state.check`). */
+export type PluginCheckVerdict =
+  | { ok: true; title?: string; facts?: Record<string, unknown> }
+  | { ok: false; problems: { field?: string; message: string }[]; text: string };
+
 /** One field's value in `PluginApi.state.values()`. */
 export type PluginFieldValue = string | number | boolean | null | Array<string | number | null>;
 
@@ -389,8 +394,34 @@ export interface PluginApi {
    * one name, the chosen value of a radio group (null when none), the selected values of a multiple select, and
    * the text of anything else. On a kept page the runtime also keeps the form and gives it back when the page
    * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
+   * `check(onVerdict)`: the plugin's `POST /check` (its request model, then its `check()`) of the form as it is, and
+   * again 300 ms after each edit; `onVerdict` hears null while no answer holds for the form as it is, then the
+   * answer, `{ok: true, title, facts}` or `{ok: false, problems, text}`, `text` being the problems as one sentence,
+   * each field named by its `<label>`. Nothing is asked while a field the request model requires is empty. Returns
+   * a function that stops it. `start()`: the plugin's job with the form as its body; resolves the service's answer
+   * (`{job_id, ...}`) or rejects with its reason as the error's message (`''` when it gave none).
    */
-  state?: { values(): Record<string, PluginFieldValue> };
+  state?: {
+    values(): Record<string, PluginFieldValue>;
+    check?(onVerdict: (verdict: PluginCheckVerdict | null) => void): () => void;
+    start?(): Promise<{ job_id: string; [key: string]: unknown }>;
+  };
+  /**
+   * The page's own commands, for the Assistant: `handle(name, spec, fn)` offers one, under a lowercase name, with a
+   * description and the JSON Schema of its arguments; the Hub lists it with the page and checks a call's arguments
+   * against `inputSchema` before `fn(args, call)` runs. `fn` answers a JSON object (or a promise of one); a thrown
+   * error answers `{status: 'not_applied', message}`. `call.current()` is false once the answer is no longer wanted
+   * (the Hub's deadline, `timeoutMs`, at most 60 s, has passed): a command that takes longer is a job. Returns a
+   * function that withdraws the tool. A tool is what a person could do on the page, never a way into its widgets.
+   * Framed hosts (SDK 0.8).
+   */
+  tools?: {
+    handle(
+      name: string,
+      spec: { title?: string; description: string; inputSchema?: Record<string, unknown>; timeoutMs?: number },
+      fn: (args: Record<string, unknown>, call: { current(): boolean }) => unknown,
+    ): () => void;
+  };
   /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */
   http?: { request(url: string, options?: PluginFetchOptions): Promise<Response> };
   /**
@@ -417,7 +448,12 @@ export interface PluginApi {
      */
     hide?(jobIds: string[], hidden?: boolean): Promise<string[]>;
   };
-  pickers?: { table(): Promise<string | null> };
+  /**
+   * Browse Tables: resolves the chosen table's URL, or null when the person closes it. `tagged` marks tables in it,
+   * e.g. a list's own as `{url, label: 'Added'}` (Hub 1.3 and later). A `<tlc-table-field>`'s Browse… sends the
+   * field's own `tagged`.
+   */
+  pickers?: { table(options?: { tagged?: Array<{ url: string; label?: string }> }): Promise<string | null> };
   credentials?: { choose(service: string): Promise<string | null>; remembered(service: string): string | null };
   /**
    * The keyless Connection this plugin's jobs reach project storage through, for a provider the
@@ -495,7 +531,24 @@ export interface PluginApi {
    * scrolls inside itself, so `100dvh` and `innerHeight` are that space. Framed hosts only.
    */
   layout?: { mode: 'flow' | 'fill' };
-  format?: { date(value: string | number, mode?: string): string };
+  /**
+   * `date` writes a time in the person's local time. `tableName` is a table's own name, the last part of its
+   * URL or path: the rule of `tlc_plugin_sdk.shared.tables.table_name`.
+   */
+  format?: { date(value: string | number, mode?: string): string; tableName(url: string): string };
+  /**
+   * Markdown as page elements, as the Hub shows the Assistant's replies. `render(text)` returns a `div.tlc-md` to
+   * put in the page (its styles come with the Hub's); `copyAll` adds a copy button for the whole text. No text is
+   * ever read as HTML and nothing is fetched. A link to a run or a Hub page goes to the Hub like any Hub path on the
+   * page; a table, to the Dashboard when the Hub has one.
+   * <summary>
+   * Paragraphs, headings, lists, code blocks, quotes, tables and rules; bold, italic, struck and code. HTML and images
+   * are shown as written, never loaded. A table opens in the Dashboard, a run or a Hub page in the Hub, a web page in a
+   * new tab, and every address has a copy button.
+   * </summary>
+   * Absent when the Hub sent no Markdown renderer: feature-detect. Framed hosts (SDK 0.8).
+   */
+  markdown?: { render(text: string, options?: { copyAll?: boolean }): HTMLElement };
   /**
    * `toast` shows a Hub notification. `confirm` asks the Hub's yes/no question over the whole window,
    * headed with the plugin's name, and resolves true when the person confirms; Cancel, Escape and a
@@ -1145,6 +1198,43 @@ export interface TlcTableFieldElement extends HTMLElement {
   readonly validationMessage?: string;
 }
 
+// ── The table list (Hub 1.3 and later) ──────────────────────────────────────────
+
+/**
+ * `<tlc-table-list>` — the tables a page takes when it takes several (table-list.js in the Hub): one row per table
+ * with its name, URL and row count from the Hub's index ("0 rows", or "-" while the count is not known), the page's
+ * own detail and ×, and a table field under the rows that adds one, by URL or from Browse Tables, which marks the
+ * listed tables "Added". A table already listed is not added again. With `ordered` the rows are numbered and dragged
+ * by a handle to reorder them, or moved with the arrow keys on it. Each add, remove and move fires one `input`, then
+ * one `change`, from the element; `focus()` focuses the add field.
+ *
+ * It is a field of the page's form: its `name` is the run body's key, and its value goes there as a list of URLs, and
+ * into a kept page's form. A request model's `minItems` (`Field(min_length=2)` on a `list[str]`) becomes its `min`.
+ * It is not valid while it names a table the Hub's index covers but does not list ("… was not found. Remove it from
+ * the list.") or holds fewer tables than `min`. An empty list is `required`'s case: the start button asks to "Add a
+ * table", or with `min` "Add two or more tables". A page opened for several tables gets those its table fields did
+ * not take. Attributes: `name`, `ordered`, `required`, `min`, `disabled`, `placeholder` (the add field's),
+ * `empty-text` (the line while nothing is listed).
+ *
+ * A Hub before 1.3 does not define it: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
+ */
+export interface TlcTableListElement extends HTMLElement {
+  /** The listed tables' URLs, in order; a copy. Setting it takes a list, drops blanks and repeats, and fires no event. */
+  value: string[];
+  disabled: boolean;
+  required: boolean;
+  ordered: boolean;
+  /**
+   * Fills a row's detail cell: called for every listed row when it is set, then once for each row added. The cell is
+   * an empty element the page fills, and it moves with its row. A form control in it needs `autocomplete="off"`, or
+   * the runtime keeps it as a field of the page's form.
+   */
+  rowDetail: ((url: string, cell: HTMLElement) => void) | null;
+  checkValidity(): boolean;
+  /** Why it is not valid; '' while it is. */
+  readonly validationMessage: string;
+}
+
 // ── The job list (Hub 1.3 and later) ────────────────────────────────────────────
 
 /**
@@ -1232,6 +1322,7 @@ export interface TlcPresetControl {
 declare global {
   interface HTMLElementTagNameMap {
     'tlc-table-field': TlcTableFieldElement;
+    'tlc-table-list': TlcTableListElement;
     'tlc-job-list': TlcJobListElement;
   }
 

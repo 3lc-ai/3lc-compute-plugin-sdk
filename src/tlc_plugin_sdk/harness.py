@@ -467,6 +467,42 @@ class PluginHarness:
             content=response.content,
         )
 
+    def run_job(self, body: dict[str, Any], *, job_id: str = "job-1", timeout: float = 30.0) -> list[dict[str, Any]]:
+        """Run one job of the plugin as a worker runs it, and return its events.
+
+        The body goes through the plugin's request model and ``check()`` first, as every run body
+        does, so a refused body ends in an ``error`` event with the problems' sentences.
+
+        Args:
+            body: The run body.
+            job_id: The job's id, as its events carry it.
+            timeout: How long to wait for the job to end, in seconds.
+
+        Returns:
+            The job's events in order (``progress``, ``output``, ``result``, …), the last one its end:
+            ``done``, ``error`` or ``cancelled``.
+
+        Raises:
+            TimeoutError: When the job has not ended in time.
+        """
+        import tempfile
+
+        from tlc_plugin_sdk.contract import ComputePlugin
+        from tlc_plugin_sdk.worker import _Worker
+
+        if not isinstance(self.plugin, ComputePlugin):
+            msg = f"{self.plugin_id} runs no jobs"
+            raise TypeError(msg)
+        with tempfile.TemporaryDirectory() as state:
+            job = _Worker(self.plugin, self.plugin_id, Path(state)).start_job(job_id, dict(body))
+            if not job.wait(timeout):
+                msg = f"Job {job_id} of {self.plugin_id} did not end in {timeout:g} s"
+                raise TimeoutError(msg)
+            events = []
+            while not job.events.empty():
+                events.append(job.events.get_nowait())
+        return events
+
     def get(self, path: str, **kwargs: Any) -> HarnessResponse:
         """``call("GET", path, ...)``.
 
@@ -490,6 +526,90 @@ class PluginHarness:
             The plugin's response.
         """
         return self.call("POST", path, **kwargs)
+
+
+_FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field|tlc-table-list)\b[^>]*>", re.IGNORECASE | re.DOTALL)
+_STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)\s*=", re.IGNORECASE)
+
+
+def request_page_problems(plugin_dir: str | Path) -> list[str]:
+    """Where a plugin's page, its request model and its tool file disagree; empty when they are one.
+
+    A plugin with a ``request_model`` keeps one test on this::
+
+        assert request_page_problems(PLUGIN_DIR) == []
+
+    It reads the ``ui.html`` beside the manifest and reports
+
+    - a named field the model doesn't have, and a model field the page has no field for;
+    - a field that sets its own start (``value``, ``min``, ``max``, ``maxlength``, ``checked``, a
+      ``selected`` option): the runtime gives it the model's;
+    - a ``<select>`` whose options are not the values of its field's ``Literal``, in order;
+    - a start button whose ``data-start-each`` names no list field of the model;
+    - a tool file (``[mcp] tools``) that is not what the model writes.
+
+    Args:
+        plugin_dir: The directory holding the plugin's manifest and ``ui.html``.
+
+    Returns:
+        One sentence per disagreement.
+
+    Raises:
+        ValueError: When the plugin has no request model.
+    """
+    import typing
+
+    manifest = read_manifest(plugin_dir)
+    model = getattr(type(PluginHarness.from_manifest(plugin_dir).plugin), "request_model", None)
+    if model is None:
+        msg = f"{manifest.id} has no request model"
+        raise ValueError(msg)
+    html = (manifest.source_dir / "ui.html").read_text(encoding="utf-8")
+    problems: list[str] = []
+    named: set[str] = set()
+    for tag in _FIELD_TAG.finditer(html):
+        name = re.search(r'\sname\s*=\s*"([^"]*)"', tag.group())
+        if name is None:
+            continue
+        named.add(name.group(1))
+        if _STARTS_ITSELF.search(tag.group()):
+            problems.append(
+                f"The field {name.group(1)} sets its own start; the model's default and range are the page's"
+            )
+        if tag.group(1).lower() == "select" and name.group(1) in model.model_fields:
+            end = html.find("</select>", tag.end())
+            options = html[tag.end() : end]
+            if re.search(r"<option\b[^>]*\sselected\b", options, re.IGNORECASE):
+                problems.append(
+                    f"An option of {name.group(1)} is selected in the markup; the model's default is the page's"
+                )
+            annotation = model.model_fields[name.group(1)].annotation
+            choices = typing.get_args(annotation) if typing.get_origin(annotation) is typing.Literal else ()
+            values = re.findall(r'<option\b[^>]*\svalue\s*=\s*"([^"]*)"', options, re.IGNORECASE)
+            if choices and values != [str(choice) for choice in choices]:
+                problems.append(f"The options of {name.group(1)} are {values}; the model's are {list(choices)}")
+    each = re.search(r'\sdata-start-each\s*=\s*"([^"]*)"', html)
+    if each:
+        field = each.group(1)
+        schema = model.model_json_schema().get("properties", {}).get(field)
+        named_by = f"The start button's data-start-each names {field}"
+        if schema is None:
+            problems.append(f"{named_by}, which the request model doesn't have")
+        elif "array" not in {schema.get("type"), *(part.get("type") for part in schema.get("anyOf", []))}:
+            problems.append(f"{named_by}, which is not a list in the request model")
+    problems += [
+        f"The page has a field {name} the request model doesn't" for name in sorted(named - set(model.model_fields))
+    ]
+    problems += [
+        f"The request model's {name} has no field on the page" for name in sorted(set(model.model_fields) - named)
+    ]
+    if model.tool:
+        from tlc_plugin_sdk.mcp import stale_tools
+
+        stale = stale_tools(manifest.source_dir)
+        if stale:
+            problems.append(stale)
+    return problems
 
 
 Forward = Callable[..., Awaitable[tuple[int, dict[str, str], bytes]]]

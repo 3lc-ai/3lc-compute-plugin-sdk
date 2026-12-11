@@ -323,6 +323,7 @@ class _Job:
         plugin: ComputePlugin,
         on_end: Callable[[str], None] | None = None,
         event_sink: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self.job_id = job_id
         self._on_end = on_end
@@ -337,7 +338,10 @@ class _Job:
         self._revision = 0
         self._status_path = state_dir / "worker-status.json"
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
-        self._cancel = threading.Event()
+        from tlc_plugin_sdk.host_requests import MAX_PENDING, HostRequests, model_concurrency
+
+        self._cancel = cancel_event if cancel_event is not None else threading.Event()
+        self.host_requests = HostRequests(self._put_event, self._cancel, model_concurrency(params) or MAX_PENDING)
         # Host-owned keys: popped here so a plugin's ``ctx.params`` never carries them (a plugin
         # that persists its params must not persist who ran them, nor the token it was granted).
         identity = JobIdentity.from_wire(params.pop(IDENTITY_KEY, None))
@@ -370,6 +374,8 @@ class _Job:
             identity=identity,
             credential=credential,
             credentials=credentials,
+            host_request=self.host_requests.call,
+            async_host_request=self.host_requests.call_async,
         )
         self._plugin = plugin
         self._thread = threading.Thread(target=self._run, name=f"job-{job_id}", daemon=True)
@@ -449,6 +455,9 @@ class _Job:
         except queue.Empty:
             pass
 
+    def answer_host(self, request_id: str, data: dict[str, Any]) -> bool:
+        return self.host_requests.answer(request_id, data)
+
     def _put_event(self, event: dict[str, Any]) -> None:
         if self._event_sink is not None:
             with self._sink_lock:
@@ -483,15 +492,22 @@ class _Job:
             # bound for no-argument ``current_credential()`` and never keyed in the service map.
             unkeyed = None if self.ctx.credentials else self.ctx.credential
             with _alias_overrides(self.ctx), bound_credentials(self.ctx.credentials), bound_credential(unkeyed):
+                _take_request(self._plugin, self.ctx)
                 self._plugin.run_job(self.ctx)
             status = "cancelled" if self.ctx.cancelled else "completed"
             terminal: dict[str, Any] = {"event": "done", "status": status, "job_id": self.job_id}
-        except JobFailed as exc:  # a clean, user-facing failure (ctx.fail / raise JobFailed)
-            logger.info("run_job for job %s failed: %s", self.job_id, exc)
-            terminal = {"event": "error", "message": str(exc), "job_id": self.job_id}
-        except Exception as exc:  # any other exception: surfaced with its type prefix
-            logger.exception("run_job failed for job %s", self.job_id)
-            terminal = {"event": "error", "message": f"{type(exc).__name__}: {exc}", "job_id": self.job_id}
+        except Exception as exc:
+            if self.ctx.cancelled:
+                # A stopped job was stopped, however it ended: its host requests are refused once it is cancelled,
+                # so one waiting on the host when the stop came ends by raising.
+                logger.info("run_job for job %s ended after it was stopped: %s", self.job_id, exc)
+                terminal = {"event": "done", "status": "cancelled", "job_id": self.job_id}
+            elif isinstance(exc, JobFailed):  # a clean, user-facing failure (ctx.fail / raise JobFailed)
+                logger.info("run_job for job %s failed: %s", self.job_id, exc)
+                terminal = {"event": "error", "message": str(exc), "job_id": self.job_id}
+            else:  # any other exception: surfaced with its type prefix
+                logger.exception("run_job failed for job %s", self.job_id)
+                terminal = {"event": "error", "message": f"{type(exc).__name__}: {exc}", "job_id": self.job_id}
         # Reclaim *before* announcing the terminal state, not after: the host may dispatch
         # the next GPU job the moment it sees this event, and it would then be racing this
         # job's still-cached allocation. Runs for the error path too — see
@@ -501,6 +517,30 @@ class _Job:
         self._ended.set()
         if self._on_end is not None:
             self._on_end(self.job_id)
+
+
+def _take_request(plugin: ComputePlugin, ctx: JobContext) -> None:
+    """Validate and check the run body with the plugin's request model, and report what the job runs with.
+
+    A body the model or the plugin's check refuses fails the job with the problems' sentences. The
+    ``title`` output names the job; the ``request`` output is what it runs with, the model's JSON
+    (never the raw body, which may carry signed URLs).
+    """
+    model = getattr(type(plugin), "request_model", None)
+    if model is None:
+        return
+    from tlc_plugin_sdk.request import validate_request
+
+    request = validate_request(model, ctx.params)
+    plugin.check(request)
+    ctx.request = request
+    title = request.title()
+    if title:
+        ctx.output("title", title[:200])
+    try:
+        ctx.output("request", request)
+    except ValueError:
+        logger.info("The request of job %s is too large to report", ctx.job_id)
 
 
 def _kill_job_process(process: BaseProcess) -> None:
@@ -530,12 +570,16 @@ def _run_job_process(entry: str, plugin_id: str, job_id: str, state_dir: str, ch
     sys.argv = ["plugin-job"]  # the worker's command line may contain its control token
     params = channel.recv()
     cancel = threading.Event()
+    job: _Job | None = None
 
     def control() -> None:
         try:
             while True:
-                if channel.recv() == "cancel":
+                message = channel.recv()
+                if message == "cancel":
                     cancel.set()
+                elif isinstance(message, dict) and job is not None:
+                    job.answer_host(message["request_id"], message["answer"])
         except (EOFError, OSError):
             # A dead worker must not leave untracked training consuming its GPU.
             if os.name == "posix":
@@ -547,9 +591,7 @@ def _run_job_process(entry: str, plugin_id: str, job_id: str, state_dir: str, ch
         plugin = _load_plugin(entry)
         plugin.id = plugin_id
         _initialise_runtime(plugin, plugin_id)
-        job = _Job(job_id, params, Path(state_dir), plugin, event_sink=channel.send)
-        job._cancel = cancel
-        job.ctx._cancel = cancel
+        job = _Job(job_id, params, Path(state_dir), plugin, event_sink=channel.send, cancel_event=cancel)
         job._run()
     except BaseException as exc:
         channel.send({"event": "error", "job_id": job_id, "message": f"{type(exc).__name__}: {exc}"})
@@ -576,9 +618,27 @@ class _ProcessJob(_Job):
         on_end: Callable[[str], None] | None = None,
     ) -> None:
         self._wire = dict(params)
+        self._ipc_lock = threading.Lock()
+        self._channel: Connection | None = None
         self._entry = entry
         self._plugin_id = plugin_id
         super().__init__(job_id, params, state_dir, plugin, on_end=on_end)
+
+    def answer_host(self, request_id: str, data: dict[str, Any]) -> bool:
+        from tlc_plugin_sdk.host_requests import MAX_BYTES
+
+        if super().answer_host(request_id, data):
+            return True
+        if len(request_id) != 32 or len(json.dumps(data).encode()) > MAX_BYTES:
+            return False
+        with self._ipc_lock:
+            if self._channel is None or self.ctx.cancelled:
+                return False
+            try:
+                self._channel.send({"request_id": request_id, "answer": data})
+            except (EOFError, OSError):
+                return False
+            return True
 
     def _run(self) -> None:
         parent: Connection | None = None
@@ -602,12 +662,14 @@ class _ProcessJob(_Job):
             self._wire = prepared
             process.start()
             child.close()
-            parent.send(self._wire)
+            with self._ipc_lock:
+                parent.send(self._wire)
+                self._channel = parent
             self._wire.clear()
             while True:
                 if self.ctx.cancelled and cancel_at is None:
                     cancel_at = time.monotonic()
-                    with contextlib.suppress(BrokenPipeError, EOFError, OSError):
+                    with contextlib.suppress(BrokenPipeError, EOFError, OSError), self._ipc_lock:
                         parent.send("cancel")
                 grace = _cancel_grace_seconds()
                 if cancel_at is not None and grace > 0 and time.monotonic() - cancel_at >= grace:
@@ -634,8 +696,10 @@ class _ProcessJob(_Job):
                 wait_connections([process.sentinel], timeout=2 if terminal is not None else 0)
                 _kill_job_process(process)
                 process.join()  # retain the resource lease until exit is confirmed
-            if parent is not None:
-                parent.close()
+            with self._ipc_lock:
+                self._channel = None
+                if parent is not None:
+                    parent.close()
             if child is not None:
                 child.close()
             if terminal is None:
@@ -754,6 +818,13 @@ def _control_handlers(worker: _Worker) -> list[BaseRouteHandler]:
             raise HTTPException(status_code=404, detail="This worker has no record of that job.")
         return status
 
+    @post("/_host/jobs/{job_id:str}/responses/{request_id:str}", status_code=200)
+    async def host_response(job_id: str, request_id: str, data: dict[str, Any]) -> dict[str, bool]:
+        with worker._lock:
+            job = worker._jobs.get(job_id)
+        accepted = job is not None and await anyio.to_thread.run_sync(job.answer_host, request_id, data)
+        return {"accepted": accepted}
+
     @post("/jobs/{job_id:str}/cancel")
     async def cancel_job(job_id: str) -> Response[dict[str, Any]]:
         ok = worker.cancel_job(job_id)
@@ -779,7 +850,7 @@ def _control_handlers(worker: _Worker) -> list[BaseRouteHandler]:
         released = await anyio.to_thread.run_sync(release_gpu_memory)
         return Response(content={"released": released, "plugin_id": worker.plugin_id}, status_code=200)
 
-    return [run_job, job_status, cancel_job, cancel_all, busy, reclaim]
+    return [run_job, job_status, host_response, cancel_job, cancel_all, busy, reclaim]
 
 
 def _initialise_runtime(plugin: object, plugin_id: str) -> None:

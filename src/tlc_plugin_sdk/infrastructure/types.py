@@ -1123,6 +1123,7 @@ class CreateNodeRequest:
         storage_id: Provider storage to attach (a network volume), or ``""``.
         options: The values chosen for the provider's ``capabilities.nodes.options``, by field
             key. The SDK has checked them against the declaration.
+        agent_runtime: Install the sandboxed agent runtime on the selected hardware.
     """
 
     node_id: str
@@ -1142,6 +1143,8 @@ class CreateNodeRequest:
     storage_id: str = ""
     options: dict[str, str] = field(default_factory=dict)
 
+    agent_runtime: bool = False
+
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeRequest:
         """Parse from the JSON body the host sends; keys it does not know are ignored.
@@ -1151,6 +1154,7 @@ class CreateNodeRequest:
         """
         d = _mapping(data)
         return cls(
+            agent_runtime=d.get("agent_runtime") is True,
             node_id=_stripped(d.get("node_id")),
             node_type=_str(d.get("node_type")),
             token=_str(d.get("token")),
@@ -1189,6 +1193,8 @@ class CreateNodeRequest:
             "storage_id": self.storage_id,
             "options": dict(self.options),
         }
+        if self.agent_runtime:
+            d["agent_runtime"] = True
         return d
 
 
@@ -1436,6 +1442,8 @@ class NodeStateResponse:
     size: NodeSize | None = None
     rows: list[DetailRow] | None = None
 
+    agent_tls_certificate: str = ""  # Base64 DER, attested by the infrastructure provider.
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NodeStateResponse:
         """Parse a provider's answer; an unknown state reads as ``unknown``."""
@@ -1447,6 +1455,7 @@ class NodeStateResponse:
             bootstrap_detail=_str(data.get("bootstrap_detail")),
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
             bootstrap_stage=_str(data.get("bootstrap_stage")),
+            agent_tls_certificate=_str(data.get("agent_tls_certificate")),
             diagnostics=_dict_list(data.get("diagnostics")),
             pricing=_answer_pricing(data.get("pricing")),
             hourly_rate=_opt_float(data.get("hourly_rate")),
@@ -1466,6 +1475,8 @@ class NodeStateResponse:
             d["bootstrap_history"] = list(self.bootstrap_history)
         if self.bootstrap_detail:
             d["bootstrap_detail"] = self.bootstrap_detail
+        if self.agent_tls_certificate:
+            d["agent_tls_certificate"] = self.agent_tls_certificate
         if self.bootstrap_stage:
             d["bootstrap_stage"] = self.bootstrap_stage
         if self.diagnostics:

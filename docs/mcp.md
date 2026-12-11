@@ -1,0 +1,142 @@
+# Exposing plugin tools
+
+MCP support is optional. A plugin continues to run through its ordinary routes and
+`run_job` contract. The host decides whether MCP is enabled and who may call it.
+
+## A job tool from the request model
+
+A plugin whose jobs run with a `request_model` (see the plugin guide's "One model for
+the page, the job and the tool") gets its job tool from that model. Name the tool on the
+model, and its outputs:
+
+```python
+from collections.abc import Mapping
+from typing import Any, ClassVar
+
+from pydantic import BaseModel, Field
+from tlc_plugin_sdk.request import RunRequest
+
+class Part(BaseModel):
+    name: str
+    url: str
+    rows: int
+
+class CutRequest(RunRequest):
+    """Cut a table into two parts. The job reports the parts' tables as `parts`."""
+
+    tool = "cut"
+    tool_title = "Cut a table"
+    outputs: ClassVar[Mapping[str, Any]] = {"parts": list[Part]}
+
+    table_url: str = Field(description="The table to cut")
+    first_pct: int = Field(50, ge=1, le=99, description="The first part's share of the rows")
+```
+
+Name the generated document in `plugin.toml`, write it, and keep it current with a test:
+
+```toml
+[mcp]
+tools = "mcp-tools.json"
+```
+
+```bash
+python -m tlc_plugin_sdk.mcp src/tlc_plugin_cut
+```
+
+```python
+from tlc_plugin_sdk.mcp import stale_tools
+
+def test_the_tool_file_is_current():
+    assert stale_tools(PLUGIN_DIR) is None
+```
+
+The tool's input schema is the model's (closed: a field it does not name is refused), its
+description is the model's docstring, and `jobOutputs` holds the schema of each output the
+model names. A job tool answers at once with a receipt (the job's id); its results are the
+job's outputs, which the host returns with the job. So a job tool has no `outputSchema`: an
+MCP client checks a tool's immediate answer against that.
+
+The host checks a call with the plugin's `POST /check` before it asks the person to
+approve it, and the check's sentences are the answer the caller gets. A call the check accepts
+is shown to the person for approval with the title its job will have (the model's `title()`)
+and what the check found (`check()`'s facts).
+
+## Tools of other shapes
+
+A plugin with several operations, or routes as tools, writes its tools itself:
+
+```python
+from pathlib import Path
+from pydantic import BaseModel
+from tlc_plugin_sdk.mcp import Operation, Tool, tools_document
+
+class PreviewInput(BaseModel):
+    table_url: str
+
+tool = Tool(
+    name="preview",
+    title="Preview labels",
+    description="Propose labels for human review.",
+    inputSchema=PreviewInput.model_json_schema(),
+    operation=Operation("route", "POST", "/preview"),
+)
+Path("mcp-tools.json").write_text(tools_document([tool]))
+```
+
+Test that the checked-in document matches the generator. The host reads the file
+without importing the plugin. There is no runtime registration of job or route tools; a page's own
+commands are page tools (below).
+
+`Operation("job")` submits the ordinary host job. For a plugin-private route, use
+`Operation("route", "POST", "/preview")` or `Operation("route", "GET", "/results")`.
+Routes cannot override host operations or name an external URL. Tool names are
+namespaced by the host, so one plugin cannot replace another's tools.
+
+## Page tools
+
+A job tool runs without the page. Some commands belong to an open page instead: what a person
+does there, on what the page shows (show these runs on the chart, snapshot this box). The page
+offers them itself, while it is open:
+
+```js
+const API = window.PLUGIN_API;
+API.tools.handle('make_box', {
+  title: 'Make a box',
+  description: 'Draw a box of a color. Answers its box_id.',
+  inputSchema: {type: 'object', properties: {color: {enum: ['red', 'blue']}}, required: ['color'],
+    additionalProperties: false},
+  timeoutMs: 5000,
+}, (args, call) => ({box_id: drawBox(args.color)}));
+```
+
+The Hub lists a page's tools with the page (`hub.list_views`) and runs one when the Assistant asks
+(`hub.call_view`), in the person's tab, with the arguments checked against `inputSchema` first.
+The answer is a JSON object; a thrown error answers `{status: 'not_applied', message}`.
+`call.current()` turns false at the deadline (`timeoutMs`, at most 60 s): a longer command is a
+job. Ids a tool hands out (`box_id`) live as long as the page. `handle()` returns a function that
+withdraws the tool.
+
+Offer a page's tools as its scripts run: the runtime tells the Hub once they have run, and a page
+the Assistant has just opened (`hub.open`) is reported with the tools it offered by then. A tool
+offered later shows in the next `hub.list_views`. A page the Hub keeps hidden while the person is
+elsewhere still runs its tools, and still paints.
+
+An answer may carry pictures for the Assistant to look at: `images: [{mime_type, data}]`, base64
+PNG, JPEG or WebP, at most four of 1.5 MiB each; the host checks their bytes and refuses the whole
+answer otherwise. "Save an image" means a file for the person: the page downloads it and answers
+`{saved: name}`, and pixels go to the model only when it must look.
+
+A page tool is never a way into the page's widgets: it is a command with typed inputs and an
+answer, as a job is. It is not in `mcp-tools.json` and Compute never sees it: only the person's
+tab, while its Assistant panel is open, reaches it.
+
+## What the host decides
+
+Declarations are not authorization. The host owns annotations, permissions,
+approvals, resource access and spending: a job, or a route that changes something
+(`POST`), waits for the person's approval; a `GET` route reads. Tool results are
+untrusted data. A tool description must describe its operation without instructing
+an assistant to trust its output or call tools from other plugins.
+
+The SDK has no dependency on the MCP server library and contains no host policy,
+provider pricing, spending ledger or workflow engine.

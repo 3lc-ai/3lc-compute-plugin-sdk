@@ -210,6 +210,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         node = CreateNodeRequest(
             node_id="node-1",
             node_type="fake-gpu",
+            agent_runtime=True,
             token="node-token",
             location="fake-1",
             env={"TLC_EXAMPLE": "1"},

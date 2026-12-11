@@ -156,7 +156,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   loading it again. The frame runtime makes that page visibility: `document.hidden` and
   `visibilityState` say hidden while the Hub hides the page or the tab is hidden, and
   `visibilitychange` fires exactly when that changes (`docs/browser-runtime.md`, "Kept pages").
-  Needs a Compute Service 1.3 or later, which passes the request on, and a Hub that keeps pages.
+  A hidden page lets go of heavy data and stops heavy work, and loads and draws them again when
+  shown; a light heartbeat may go on. Needs a Compute Service 1.3 or later, which passes the
+  request on, and a Hub that keeps pages.
 - **A kept page's form comes back.** When a kept page loads again all the same (a reload, the Hub
   ending it while hidden), the runtime fills its form in as the person left it, from what the Hub
   keeps for the browser tab: every field with a `name` or an `id`, except passwords, files, hidden
@@ -192,6 +194,81 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   invalid (`checkValidity()`, `validationMessage`) and fires `change`, so a gate reading it runs
   again. The frame's `TlcData` keeps its data readable while `invalidate()` and `load()` read it
   again, as the Hub's own does.
+- **One model for what a job runs with.** A plugin declares a `RunRequest` subclass
+  (`tlc_plugin_sdk.request`) as `ComputePlugin.request_model`: the job's fields, defaults, bounds and
+  descriptions, closed to anything else. The SDK validates every run body with it before `run_job`
+  and hands the result over as `ctx.request`; a body it refuses is the job's error, one line per
+  field. The host's keys (`HOST_KEYS`, and every key starting with `_`) are removed first and can't
+  be a request's fields. `POST /check` answers a body with `{"ok": true, "title": …, "facts": …}`,
+  the job's title-to-be and the plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}]}`, so a page
+  and the host can ask before a job runs. `/check` is the worker's own only for a plugin with a request model. When a job starts, its `title` output is
+  `request.title()` and its `request` output is the validated request. The plugin's page starts from
+  it too: a field named as one of the model's properties gets its default and range (`minimum`,
+  `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
+  `PLUGIN_API.state.check(onVerdict)` gives the page that check of its form as it is edited (the
+  problems as one sentence, each field named by its label, and a problem on one item of a list field
+  by the list's), and `PLUGIN_API.state.start()` starts
+  the job with the form. A request's text fields are taken without the spaces around them.
+- **A page's start button needs no script.** The button marked `data-start` starts the plugin's
+  job with the form, and stays disabled, with the reason as its title and in the element marked
+  `data-start-why`, while a required field is empty, a field is not valid (the browser's own sentence
+  led by the field's label: "Seed: Value must be greater than or equal to 0."), the plugin's check
+  refuses the form, or a start is under way; a refused start is a toast. An empty number field is
+  left out of the body, so the model's default applies. The Assistant reads what the button shows:
+  its text, whether it can be pressed, and the reason it cannot.
+- **One job per item of a list: `data-start-each`.** A start button marked
+  `data-start-each="<field>"` starts one job per item of that list field, in its order, each body
+  holding that one item in the field's own shape (a list of one, or one line of a field that holds
+  one item per line); one item or none is one job. A refusal stops the rest, and its toast says how
+  many had started. The check and the tool take the whole list. `request_page_problems` reports a
+  `data-start-each` that names no list field of the model, and `open_page(run_answer=[...])`
+  answers the starts in turn.
+- **A page opened for a table starts with it.** The tables a page is launched with, from the Hub
+  or by a link that names them, go into its `<tlc-table-field>`s, in order, and those left over into
+  its `<tlc-table-list>`, before its scripts run.
+- **A page that takes several tables lists them.** The runtime defines the Hub's `<tlc-table-list>`
+  (Hub 1.3, `TlcTableListElement`) in the frame: a row per table with its name, URL and row count,
+  and a table field under the rows that adds one. It is a field of the page's form:
+  `PLUGIN_API.state.values()` gives its URLs as a list, a kept page gets them back, a request
+  model's `minItems` (`Field(min_length=2)`) becomes its `min`, and the start button asks to "Add a
+  table" while a required list is empty and stays disabled while the list is shorter than `min` or
+  names a table that no longer exists. `rowDetail` fills each row's own cell. In
+  `open_page`, `page.set(selector, [url, ...])` sets a list.
+- **Browse Tables marks tables.** `PLUGIN_API.pickers.table({tagged: [{url, label}]})` marks them
+  in the picker, and a `<tlc-table-field>`'s Browse… sends the field's own `tagged`.
+- **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
+  it is no longer abstract.
+- **A plugin tests its page, its job and its model with the harness.**
+  `tlc_plugin_sdk.page_harness.open_page(harness)` opens the plugin's page in a browser
+  (Playwright) on the packaged runtime, with the plugin itself answering its check and routes, and
+  `page.hide()` / `page.show()` hide and show it as the Hub does a kept page;
+  `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
+  `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
+  disagree.
+- **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
+  raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title;
+  `table_name(url)` is a table's own name, the last part of its URL, and `PLUGIN_API.format.tableName(url)`
+  the same on a page; `TableName` is the type of a request field that names a new table (one name, never a path).
+- **`PLUGIN_API.markdown.render(text, {copyAll})`**: Markdown as page elements, rendered by the Hub's
+  own renderer, which comes with its libraries; what it supports is in `plugin-api.d.ts`. Optional:
+  absent with a Hub that sends none.
+- **A refusal can carry what the check found.** `RequestProblems.one(message, field, facts={...})`;
+  `/check` answers them as `facts` beside the problems, for the page to show.
+- **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
+  of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
+  with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it
+  (fields, the docstring as the description, and `jobOutputs`, the schemas of the outputs it names
+  in `outputs`), and `stale_tools(plugin_dir)` keeps a test watching it. Needs a Compute Service
+  with MCP.
+- **A page can offer its own commands to the Assistant.** `PLUGIN_API.tools.handle(name, spec, fn)`
+  offers one, with a description and the JSON Schema of its arguments; the Hub lists it with the
+  page and runs it in the person's tab when the Assistant asks, its arguments checked first. The
+  answer is a JSON object, `{status: 'not_applied', message}` when it throws, and `call.current()`
+  says whether the answer is still wanted (`timeoutMs`, at most 60 s). An answer may carry pictures
+  for the Assistant to look at (`images`, PNG, JPEG or WebP). A page the Assistant opens is reported
+  with the tools its scripts offered. Framed hosts.
+- `ctx.request_host(operation, payload)` asks the host for a service through the job's own channel,
+  for plugins the host grants `host_services`.
 
 ### Removed
 
@@ -206,11 +283,14 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 ### Fixed
 
+- A stopped job is reported stopped, not failed, when it ends by raising: its host requests are refused
+  once it is stopped, so a job waiting on the host when the stop came ended as a `RuntimeError`.
 - Explicit host wheel failures stop boot instead of selecting another build. Host secrets and
   undeclared inherited node controls are removed at launch boundaries.
-
 - The data-source picker says why a provider's storage is missing: under the list it shows "Storage
   of <Connection> could not be listed." with the provider's reason.
+- A plugin page that grows no longer jumps sideways: its frame showed a scrollbar of its own until the
+  Hub had sized it to the new height, which narrowed the whole page for a moment.
 
 ## [0.7.0] - Unreleased
 

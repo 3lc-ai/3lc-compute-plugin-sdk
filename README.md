@@ -28,9 +28,9 @@ staging index, so a plain `pip install` gets a 0.4 SDK without it — see
 
 - **The plugin hierarchy** — `HubPlugin` is the root base class (UI fragment, optional
   `compute`, custom routes, shutdown). You subclass one of its two children:
-  - **`ComputePlugin`** for importers, exporters, training and data tools: implement
-    `get_ui_fragment` (and `compute` if you expose a synchronous endpoint) and `run_job` for
-    long-running work; lifecycle hooks ship as safe defaults.
+  - **`ComputePlugin`** for importers, exporters, training and data tools: put the page in
+    `ui.html` beside the class, and implement `run_job` for long-running work (and `compute` if
+    you expose a synchronous endpoint); lifecycle hooks ship as safe defaults.
   - **`InfrastructurePlugin`** (`tlc_plugin_sdk.infrastructure`, manifest `kind =
     "infrastructure"`) for providers that let 3LC into a cloud account: typed capabilities plus
     opt-in groups for nodes, deployments, storage, catalogs and DNS, specified in

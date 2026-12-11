@@ -11,14 +11,16 @@ pip install 3lc-compute-plugin-sdk          # import name: tlc_plugin_sdk
 ## What it gives you
 
 - **{class}`~tlc_plugin_sdk.ComputePlugin`** — the base class you subclass for a plugin that
-  runs jobs. Implement `get_ui_fragment` (and `compute` for a synchronous endpoint); job and
-  lifecycle hooks ship as safe defaults. Its parent {class}`~tlc_plugin_sdk.HubPlugin` is
+  runs jobs. Its page is the `ui.html` beside it; job and lifecycle hooks (and `compute`, for a
+  synchronous endpoint) ship as safe defaults. Its parent {class}`~tlc_plugin_sdk.HubPlugin` is
   enough for a plugin with no jobs; {class}`~tlc_plugin_sdk.InfrastructurePlugin` is the
   typed contract for a provider that creates nodes.
 - **{class}`~tlc_plugin_sdk.JobContext`** — the surface a long-running job programs
   against: `progress` / `metric` / `log` / `result` / `fail`, `emit` for rich UI,
   cooperative `cancelled`, and what the host stamped (`project_root_url`, `identity`,
   `get_credential`).
+- **{class}`~tlc_plugin_sdk.request.RunRequest`** — what a job runs with, declared once for its
+  page, its job and its MCP tool ([Exposing plugin tools](mcp.md)).
 - **The worker** (`python -m tlc_plugin_sdk.worker`) — serves your plugin's Litestar
   route handlers as an ASGI app, out-of-process in the plugin's own venv.
 - **The harness and the lint** (`tlc_plugin_sdk.harness`, `tlc_plugin_sdk.lint`) — the
@@ -37,6 +39,7 @@ implement; the 0.7 line is the one 1.2 implements.
 plugin-guide
 provider-contract
 browser-runtime
+mcp
 agent-guide
 api
 ```

@@ -14,6 +14,7 @@ Import-light: stdlib only. Must not pull in the server stack.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import threading
@@ -24,7 +25,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from tlc_plugin_sdk.connections import SecretToken
 
@@ -121,6 +122,9 @@ class JobContext:
 
     ``project_root_url`` (a property) is the root the job writes to — see there.
 
+    ``request`` is the run body validated by the plugin's ``request_model`` (an instance of it),
+    set by the worker before ``run_job``; ``None`` for a plugin without one.
+
     """
 
     def __init__(
@@ -134,6 +138,8 @@ class JobContext:
         identity: JobIdentity | None = None,
         credential: SecretToken | None = None,
         credentials: Mapping[str, SecretToken] | None = None,
+        async_host_request: Callable[[str, dict[str, Any], float], Awaitable[Any]] | None = None,
+        host_request: Callable[[str, dict[str, Any], float], Any] | None = None,
     ) -> None:
         self.job_id = job_id
         self.params = params or {}
@@ -160,9 +166,13 @@ class JobContext:
         if single is None and len(tokens) == 1:
             single = next(iter(tokens.values()))
         self._credential = single
+        self._async_host_request = async_host_request
+        self._host_request = host_request
         self._sink = sink
         self._cancel = cancel_event
         self._project_root: str | None = None
+        # The plugin's own request model instance; its type is the plugin's.
+        self.request: Any = None
 
     @property
     def credential(self) -> SecretToken | None:
@@ -238,6 +248,19 @@ class JobContext:
         """Emit a log line for the job."""
         self._emit({"event": "log", "message": message})
 
+    def request_host(self, operation: str, payload: dict[str, Any], timeout: float = 120) -> Any:
+        """Request an experimental host service through this job's authenticated channel."""
+        if self._host_request is None:
+            msg = "This job has no host service channel"
+            raise RuntimeError(msg)
+        return self._host_request(operation, payload, timeout)
+
+    async def request_host_async(self, operation: str, payload: dict[str, Any], timeout: float = 120) -> Any:
+        """Await the same authorized channel without blocking a worker thread."""
+        if self._async_host_request is None:
+            return await asyncio.to_thread(self.request_host, operation, payload, timeout)
+        return await self._async_host_request(operation, payload, timeout)
+
     def output(self, name: str, value: Any) -> None:
         """Report a small, named JSON result to the job owner.
 
@@ -248,7 +271,8 @@ class JobContext:
 
         Args:
             name: A letter, then letters, digits or underscores; at most 64 characters.
-            value: Any JSON value, at most 64 KiB encoded.
+            value: Any JSON value, at most 64 KiB encoded; a pydantic model (or a list of them) is
+                reported as its JSON.
 
         Raises:
             ValueError: When the name is not such a name, or the value is larger.
@@ -257,6 +281,10 @@ class JobContext:
         if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,63}", name):
             msg = "Invalid job output name"
             raise ValueError(msg)
+        if hasattr(value, "model_dump"):
+            value = value.model_dump(mode="json")
+        elif isinstance(value, list) and value and all(hasattr(item, "model_dump") for item in value):
+            value = [item.model_dump(mode="json") for item in value]
         if len(json.dumps(value, allow_nan=False).encode()) > 65536:
             msg = "Job output exceeds 64 KiB"
             raise ValueError(msg)

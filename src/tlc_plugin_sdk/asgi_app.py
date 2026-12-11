@@ -22,10 +22,11 @@ the import-light :mod:`tlc_plugin_sdk` package surface — so
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from litestar import Litestar, Request, get
+from litestar import Litestar, Request, get, post
 
 from tlc_plugin_sdk.shared.catalog_table import CATALOG_MARKER, CATALOG_TABLE_JS
 from tlc_plugin_sdk.shared.job_tracker import JOB_TRACKER_JS
@@ -35,7 +36,8 @@ from tlc_plugin_sdk.shared.ui_inject import inject_scripts
 if TYPE_CHECKING:
     from litestar.handlers import BaseRouteHandler
 
-    from tlc_plugin_sdk.contract import HubPlugin
+    from tlc_plugin_sdk.contract import ComputePlugin, HubPlugin
+    from tlc_plugin_sdk.request import RunRequest
 
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,10 @@ logger = logging.getLogger(__name__)
 
 def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list[BaseRouteHandler]:
     """The host-reserved generic routes, bound to ``plugin`` (served by the worker)."""
+    request_model = _request_model(plugin)
+    checks = request_model is not None
+    # The run's model, for the page: the runtime gives its fields their defaults and ranges from it.
+    model = request_schema_block(request_model) if request_model is not None else ""
 
     @get("/health", sync_to_thread=False)
     def health() -> dict[str, Any]:
@@ -58,7 +64,9 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
             "plugin": getattr(plugin, "id", "?"),
             "sdk_version": SDK_CONTRACT_VERSION,
             "capabilities": ["job_credentials_by_service", "job_status_recovery"]
-            + (["isolated_job_processes"] if isolated_jobs else []),
+            + (["isolated_job_processes"] if isolated_jobs else [])
+            # The host asks POST /check before it queues a run.
+            + (["request_check"] if checks else []),
         }
 
     # def + sync_to_thread: get_ui_fragment()/compute() are synchronous and may do
@@ -81,16 +89,67 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
         if NODE_PICKERS_MARKER in raw:
             scripts.append(NODE_PICKERS_JS)
         try:
-            return inject_scripts(raw, *scripts)
+            return model + inject_scripts(raw, *scripts)
         except ValueError:
-            return raw
+            return model + raw
 
     @get("/compute", sync_to_thread=True)
     def compute(request: Request[Any, Any, Any]) -> dict[str, Any]:
         params: dict[str, Any] = dict(request.query_params)
         return plugin.compute(params)
 
-    return [health, ui, compute]
+    handlers: list[BaseRouteHandler] = [health, ui, compute]
+    if request_model is not None:
+        handlers.append(_check_handler(cast("ComputePlugin", plugin), request_model))
+    return handlers
+
+
+def _request_model(plugin: HubPlugin) -> type[RunRequest] | None:
+    """The plugin's request model; None for a plugin without one (and for one that runs no jobs)."""
+    from tlc_plugin_sdk.contract import ComputePlugin
+
+    return plugin.request_model if isinstance(plugin, ComputePlugin) else None
+
+
+def request_schema_block(model: type[RunRequest]) -> str:
+    """The request model's JSON Schema as a page carries it: a data block the browser runtime reads and removes.
+
+    The runtime gives each of the page's fields named as a property its ``default``, ``minimum``/``maximum`` and
+    ``minLength``/``maxLength``, where the markup sets none, before the page's scripts run.
+
+    Args:
+        model: The plugin's ``request_model``.
+
+    Returns:
+        A ``<script type="application/json">`` element.
+
+    """
+    # No "<" in the block, so no text of the model's (a description) can end it or open a comment in it.
+    text = json.dumps(model.model_json_schema(), ensure_ascii=False).replace("<", "\\u003c")
+    return f'<script type="application/json" data-tlc-request-schema>{text}</script>'
+
+
+def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteHandler:
+    """``POST /check``: the run body through the plugin's request model, then its ``check()``.
+
+    Answers 200 either way, ``{"ok": true, "title": "...", "facts": {...}}`` (the title the job will
+    have) or ``{"ok": false, "problems": [{"field", "message"}], "facts": {...}}`` (what the check
+    found on the way to refusing, often nothing): a refused request is an answer, not a failure of
+    the route. The page calls it as the person types, the host before an approval
+    (whose card shows the title and the facts) and before it queues a run.
+    """
+    from tlc_plugin_sdk.request import RequestProblems, validate_request
+
+    @post("/check", status_code=200, sync_to_thread=True)
+    def check(data: dict[str, Any]) -> dict[str, Any]:
+        try:
+            request = validate_request(model, data)
+            facts = plugin.check(request)
+        except RequestProblems as problems:
+            return {"ok": False, "problems": problems.problems, "facts": problems.facts}
+        return {"ok": True, "title": request.title()[:200], "facts": facts or {}}
+
+    return check
 
 
 def _bearer_guard(token: str) -> Any:
@@ -174,6 +233,7 @@ def build_plugin_app(
         *_generic_handlers(plugin, isolated_jobs=isolated_jobs),
         *(extra_handlers or []),
     ]
+    from tlc_plugin_sdk.caller import caller_middleware
     from tlc_plugin_sdk.connections import connection_middleware, credential_middleware
 
     # Outermost first: an unauthenticated request is refused before any Connection is resolved
@@ -182,6 +242,7 @@ def build_plugin_app(
         *([_bearer_guard(token)] if token else []),
         connection_middleware,
         credential_middleware,
+        caller_middleware,
     ]
     # No generated OpenAPI/Swagger routes: a worker is an internal endpoint, and on a node the
     # schema would describe the job channel to anyone who reached the port.
@@ -193,23 +254,24 @@ def build_plugin_app(
 # plugin says). Plugins mount first for trie priority, so collisions are removed here.
 RESERVED_WORKER_PATHS: frozenset[str] = frozenset({"/health", "/ui", "/compute", "/busy", "/reclaim"})
 RESERVED_WORKER_PREFIXES: tuple[str, ...] = ("/jobs",)
+# The worker's own for a plugin with a request model, which the host asks before a run; any other plugin's to have.
+CHECK_PATH = "/check"
 
 
 def _without_reserved(handlers: list[Any], plugin: HubPlugin) -> list[Any]:
+    reserved = RESERVED_WORKER_PATHS | ({CHECK_PATH} if _request_model(plugin) is not None else set())
     kept: list[Any] = []
     for handler in handlers:
         paths = {"/" + str(p).strip("/") for p in (getattr(handler, "paths", None) or ())}
         clash = [
-            p
-            for p in paths
-            if p in RESERVED_WORKER_PATHS or any(p == r or p.startswith(r + "/") for r in RESERVED_WORKER_PREFIXES)
+            p for p in paths if p in reserved or any(p == r or p.startswith(r + "/") for r in RESERVED_WORKER_PREFIXES)
         ]
         if clash:
             logger.error(
                 "Plugin %s declares reserved route(s) %s; the handler is not mounted (host-owned paths: %s, %s/*)",
                 getattr(plugin, "id", "?"),
                 ", ".join(sorted(clash)),
-                ", ".join(sorted(RESERVED_WORKER_PATHS)),
+                ", ".join(sorted(reserved)),
                 ", ".join(RESERVED_WORKER_PREFIXES),
             )
             continue

@@ -30,10 +30,13 @@ jobs:
         run: |
           uv venv --python 3.12
           uv pip install --no-deps .
-          uv pip install pytest playwright==1.64.1
+          # pydantic and litestar: the request model test builds a page's schema block (request.py, asgi_app.py).
+          uv pip install pytest playwright==1.64.1 pydantic litestar
           .venv/bin/python -m playwright install --with-deps chromium
-      - name: Frame layout and node picker tests
-        run: .venv/bin/python -m pytest tests/test_frame_layout_browser.py tests/test_node_pickers_browser.py -q
+      - name: Frame layout, node picker and request model tests
+        run: >-
+          .venv/bin/python -m pytest tests/test_frame_layout_browser.py tests/test_node_pickers_browser.py
+          tests/test_frame_request_model_browser.py -q
 
   lint-type-test:
     name: ruff · mypy · ty · pytest

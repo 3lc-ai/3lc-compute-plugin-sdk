@@ -65,7 +65,7 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `jobs.hidden()` | The ids of the plugin's jobs the person hid from the job lists, in this browser |
 | `jobs.hide(jobIds, hidden)` | Hides the plugin's jobs from the job lists (`hidden` false: shows them again); resolves the hidden ids after |
 | `pluginId` | This page's plugin id |
-| `pickers.table()` | Host table picker; URL or null on dismissal |
+| `pickers.table(options)` | Browse Tables; URL or null on dismissal. `{tagged: [{url, label}]}` marks tables in it |
 | `credentials.choose/remembered` | Select or recall a credential identifier, never a secret |
 | `storage.choose/remembered` | Select or recall the keyless Connection jobs reach project storage through (`[runtime] storage_connections`) |
 | `nodes.create/mount` | Host provisioning flow and frame-local node list |
@@ -79,11 +79,13 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `layout.mode` | `flow` (the frame grows with the page) or `fill` (`[ui] layout = "fill"`: the Hub sizes the frame, the page scrolls inside it) |
 | `identity.name` | Optional display name; requires `identity:name` capability |
 | `data` | Frame-local snapshot of the host's data catalog; load before synchronous getters |
-| `ui.toast`, `format.date`, `dashboardUrl` | Presentation helpers |
+| `ui.toast`, `format.date`, `format.tableName`, `dashboardUrl` | Presentation helpers; `format.tableName(url)` is a table's own name, the last part of its URL (Python: `shared.tables.table_name`) |
 | `ui.confirm` | The Hub's yes/no question, over the whole window; `busy` while another Hub dialog is open, `timeout` after 10 minutes (treat as Cancel) |
+| `markdown.render(text, {copyAll})` | Markdown as a `div.tlc-md` to put in the page, as the Hub shows the Assistant's replies: never read as HTML; runs and Hub pages open in the Hub, tables in the Dashboard, and each address has a copy button. Optional: feature-detect |
 | `libs` | Available shared libraries; check for null before using |
 | `getRunTarget/onRunTargetChange` | Selected execution target and changes |
 | `lifecycle.onDispose(fn)` | Register cleanup; returns unregister function |
+| `tools.handle(name, spec, fn)` | A command of this page for the Assistant, its arguments described by a JSON Schema; returns a function that withdraws it ([page tools](mcp.md#page-tools)) |
 
 The `.d.ts` shipped in `tlc_plugin_sdk/contract/plugin-api.d.ts` is the precise
 signature reference. `protocol` identifies the wire format; `frameVersion` identifies
@@ -235,22 +237,33 @@ is refused. Hidden is not a cancellation request: never cancel a job on `visibil
 The Hub may still end a hidden page (too many kept, the plugin updated, a sign-out); that is
 an ordinary unload, and the page recovers its jobs with `jobs.list` when it loads again.
 
+Because a hidden page keeps running, it should cost the person's machine next to nothing.
+When it is hidden, let go of heavy data and stop heavy work; when it is shown, load and draw
+them again, from the page's fields as after a reload. The same `visibilitychange` listener
+does both. This is about heavy data only: thousands of a table's rows, embeddings, a large
+point cloud, WebGL buffers and textures, a model loaded in the browser. A few images, a chart
+or what the form shows are not heavy; keep them. Heavy work is an animation or
+`requestAnimationFrame` loop, a worker computing, a timer that redraws. A light heartbeat may
+go on while hidden: a small request now and then that keeps a session alive. A poll that only
+refreshes what the page draws pauses while hidden, and the page refreshes when it is shown.
+
 ### The form comes back
 
 When a kept page loads again all the same (a reload, the Hub ending it while hidden), its form
 is filled in as the person left it. The Hub keeps the form for the browser tab, until sign-out.
 The runtime does this for every field in the page with a `name`, or else an `id`, inside a
 `<form>` element or not: inputs, selects, text areas and form-associated elements such as
-`<tlc-table-field>`. What the page draws from its fields (a percentage beside a slider, a bar) is
-not a field; it follows from them. It leaves out passwords, files,
+`<tlc-table-field>` and `<tlc-table-list>`. What the page draws from its fields (a percentage
+beside a slider, a bar) is not a field; it follows from them. It leaves out passwords, files,
 hidden inputs, buttons, and any field marked `autocomplete="off"`; mark a field that way when its
 value should not outlive the page.
 
 After the page's scripts have run, each value goes back into its field, if the field still takes
-it (an option that is gone, or a number out of range, leaves the field as the page set it). Then
-each field that changed fires `input` and `change`, in the form's order, so what the page works out
-from its fields (a total, a preview, a button's state) follows without code of its own. A page
-that opens with a query (`?table=…`) starts from the query, not from a form kept under another.
+it (an option that is gone, or a number out of range, leaves the field as the page set it; a table
+list gets its list of tables back). Then each field that changed fires `input` and `change`, in the
+form's order, so what the page works out from its fields (a total, a preview, a button's state)
+follows without code of its own. A page that opens with a query (`?table=…`) starts from the
+query, not from a form kept under another.
 
 Name the fields after the run body's keys, and send the form as it is:
 
@@ -263,9 +276,56 @@ await API.jobs.run('my-plugin', API.state.values(), {onUpdate: render});
 ```
 
 `API.state.values()` gives the named fields (not the ones with only an `id`): a number for a
-number or range input (`null` when empty), `true`/`false` for a single checkbox, the checked
+number or range input (an empty one is left out, so the request model's default applies), `true`/`false` for a single checkbox, the checked
 values for several checkboxes of one name, the chosen value of a radio group (`null` when none),
-the selected values of a multiple select, and the text of anything else.
+the selected values of a multiple select, the URLs of a `<tlc-table-list>`, and the text of
+anything else.
+
+A plugin with a request model (see the plugin guide) checks the form before its job runs, and the
+page's start button follows that check by itself:
+
+```html
+<button type="button" class="btn btn-primary" data-start disabled>Split Table</button>
+<div class="text-sm text-muted" data-start-why></div>
+```
+
+The button marked `data-start` starts the plugin's job with the form. It stays disabled, with the
+reason as its title and in the element marked `data-start-why`, while a required field is empty
+(one the model requires, or marked `required`), a field is not valid (`checkValidity()`, with the
+field's `validationMessage`: the browser's own sentence led by the field's label, one the page or a
+component set itself as it is), the check refuses the form, or a start is under way. A start the
+service refuses is a toast. An empty table field asks for "a table", an empty table list to "Add a
+table" ("Add two or more tables" when its `min` is 2), any other field for its label to be filled
+in; `data-needs` on the field words it otherwise. A table list shorter than its `min`, or naming a
+table that no longer exists, is not valid.
+
+Marked `data-start-each="<field>"`, the button starts one job per item of that list field, each
+with the rest of the form and that one item in the field's own shape: a list of one for a list (a
+`<select multiple>`, a list component), one line for a field that holds one item per line (a
+`<textarea>` a widget writes, which the model turns into a list). The jobs start in the field's
+order; one item or none is one job with the form as it is. A refusal stops the rest, and its toast
+says how many had started. The check and the tool still take the whole list, so a job imports
+every item its body names and only the page splits a start. `request_page_problems` reports a
+`data-start-each` that names no list field of the model.
+
+A page that shows what the check found listens to it, and one that starts its job another way
+calls `start` itself:
+
+```javascript
+API.state.check(verdict => showFacts(verdict && verdict.ok ? verdict.facts : {}));
+API.state.start().then(job => follow(job.job_id), error => showToast(error.message));
+```
+
+`check` posts the form to the plugin's `/check` when the page starts and again 300 ms after each
+edit. The callback hears `null` while no answer holds for the form as it is (a field the model
+requires is empty, an answer is on its way, the request failed), then the plugin's answer:
+`{ok: true, title, facts}`, or `{ok: false, problems, facts, text}` where `text` is the problems as
+one sentence, each field named by the `<label>` of its input, and `facts` is what the check found on
+the way to refusing (often nothing). The page has one check, whoever listens:
+a later listener hears the verdict that holds. `check` returns a function that stops its listener
+hearing; the page's disposal stops the check. `start` runs the plugin's job with `API.state.values()` as its
+body and resolves the service's answer (`{job_id, ...}`), or rejects with the reason the service
+gave as the error's message.
 
 ### Reset
 

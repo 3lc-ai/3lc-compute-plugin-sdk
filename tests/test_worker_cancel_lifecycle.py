@@ -20,7 +20,7 @@ import pytest
 
 from tlc_plugin_sdk import worker as worker_mod
 from tlc_plugin_sdk.contract import ComputePlugin
-from tlc_plugin_sdk.worker import _cancel_grace_seconds, _Worker
+from tlc_plugin_sdk.worker import _cancel_grace_seconds, _Job, _Worker
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -141,3 +141,52 @@ def test_honoured_cancel_does_not_exit(tmp_path: Path, monkeypatch: pytest.Monke
 def test_cancel_grace_setting(monkeypatch: pytest.MonkeyPatch, raw: str, expected: float) -> None:
     monkeypatch.setenv("TLC_WORKER_CANCEL_GRACE_S", raw)
     assert _cancel_grace_seconds() == expected
+
+
+def _terminal(job: _Job) -> dict[str, Any]:
+    events: list[dict[str, Any]] = []
+    while not job.events.empty():
+        events.append(job.events.get_nowait())
+    return events[-1]
+
+
+def _waits_on_the_host(ctx: JobContext) -> None:
+    ctx.request_host("state", {}, 30)  # the stop refuses it: RuntimeError
+
+
+def _fails_once_stopped(ctx: JobContext) -> None:
+    while not ctx.cancelled:
+        time.sleep(0.01)
+    ctx.fail("Stopped before the result was written.")
+
+
+@pytest.mark.parametrize("work", [_waits_on_the_host, _fails_once_stopped])
+def test_a_stopped_job_that_raises_was_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: Callable[[JobContext], None]
+) -> None:
+    """A job waiting on the host when the stop comes ends by raising; it is reported stopped, not failed."""
+    monkeypatch.setenv("TLC_WORKER_CANCEL_GRACE_S", "0")
+    worker = _Worker(_Plugin(work), "tiny", tmp_path / "state")
+    job = worker.start_job("j5", {})
+    assert _wait_until(lambda: worker.active_jobs() == 1)
+    time.sleep(0.05)
+    assert worker.cancel_job("j5") is True
+    assert job.wait(5)
+    assert _terminal(job) == {"event": "done", "status": "cancelled", "job_id": "j5"}
+
+
+def test_a_job_that_raises_unstopped_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TLC_WORKER_CANCEL_GRACE_S", "0")
+
+    def work(ctx: JobContext) -> None:
+        msg = "Job cancelled during host request"  # the message alone never makes a failure a stop
+        raise RuntimeError(msg)
+
+    worker = _Worker(_Plugin(work), "tiny", tmp_path / "state")
+    job = worker.start_job("j6", {})
+    assert job.wait(5)
+    assert _terminal(job) == {
+        "event": "error",
+        "message": "RuntimeError: Job cancelled during host request",
+        "job_id": "j6",
+    }

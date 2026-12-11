@@ -37,7 +37,7 @@ Browser                         Compute Service (port 5020)
                                │  │  plugin.toml (manifest)  ││ ← all metadata
                                │  │  + ComputePlugin subclass││
                                │  │  ComputePlugin (ABC)     ││
-                               │  │  ├── get_ui_fragment()   ││ ← abstract
+                               │  │  ├── get_ui_fragment()   ││ ← ui.html (default)
                                │  │  ├── compute()           ││ ← override (default)
                                │  │  ├── id                  ││ ← host-stamped
                                │  │  ├── run_job(ctx)        ││ ← override (default)
@@ -97,7 +97,10 @@ tlc_plugin_my_plugin/          # the default shape: a standalone venv-isolated p
 └── ...            # All plugin code lives here
 ```
 
-### 2. Write the manifest
+A plugin whose job takes typed settings declares them once, as a request model, for its page, its job and its
+MCP tool: see [One model for the page, the job and the tool](#one-model-for-the-page-the-job-and-the-tool).
+
+## 2. Write the manifest
 
 All metadata lives in a manifest — a standalone `plugin.toml` next to `__init__.py`. The host
 reads this **without importing** the plugin, builds a "card" from it, and uses it as the single
@@ -203,11 +206,12 @@ on the CPU queue. Both are host-owned; the plugin never picks a queue or names a
 ### 3. Implement the plugin object
 
 A plugin is a **subclass of `ComputePlugin`** (imported from `tlc_plugin_sdk`) —
-there is no `register()` call. You must implement the one abstract method,
-`get_ui_fragment()`; `id` is hydrated onto the instance from the manifest by the host.
-Everything else — `compute()`, custom routes, jobs, lifecycle hooks — ships as a safe
-default on the base, so you override only what you need and the host calls every hook
-directly. (`compute()`'s default returns an error dict; implement it only if you expose a
+there is no `register()` call. Its page is the `ui.html` beside the module that defines the
+class: `get_ui_fragment()` reads it by default, and a plugin overrides it only to make the
+fragment another way (shared scripts injected, say). `id` is hydrated onto the instance from
+the manifest by the host. Everything else — `compute()`, custom routes, jobs, lifecycle
+hooks — ships as a safe default on the base, so you override only what you need and the host
+calls every hook directly. (`compute()`'s default returns an error dict; implement it only if you expose a
 synchronous `GET /compute` endpoint.)
 
 ```python
@@ -215,7 +219,6 @@ synchronous `GET /compute` endpoint.)
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from tlc_plugin_sdk import ComputePlugin
@@ -226,17 +229,8 @@ class MyPlugin(ComputePlugin):
 
     Behavior only — all metadata lives in plugin.toml. The host instantiates this
     via the manifest's runtime.entrypoint and stamps id/name/icon/version onto the
-    instance; the class does not declare them.
+    instance; the class does not declare them. Its page is the ui.html beside this file.
     """
-
-    _ui_cache: str | None = None
-
-    def get_ui_fragment(self) -> str:
-        """Return the self-contained UI HTML."""
-        if self._ui_cache is None:
-            ui_path = Path(__file__).resolve().parent / "ui.html"
-            self._ui_cache = ui_path.read_text(encoding="utf-8")
-        return self._ui_cache
 
     def compute(self, params: dict[str, Any]) -> dict[str, Any]:
         """Handle GET /api/plugins/my-plugin/compute requests."""
@@ -1768,6 +1762,274 @@ plugins implement neither.
 
 ---
 
+## One model for the page, the job and the tool
+
+A job runs with one request. The page's form fills it in, `run_job` runs with it, the host checks it
+before the job starts, and the Assistant sends it as an MCP tool's arguments. Write it once, as a
+`RunRequest`, and each of them takes it from there: the page needs no defaults of its own, no check
+route and no start code, and the tool no schema written by hand. Split (`tlc_plugin_splitter` in
+[3lc-compute-plugins](https://github.com/3lc-ai/3lc-compute-plugins)) is built this way; the
+examples below are cut down from it.
+
+### The model
+
+```python
+from collections.abc import Mapping
+from typing import Any, ClassVar, Literal
+
+from pydantic import BaseModel, Field, model_validator
+from tlc_plugin_sdk.request import RunRequest
+
+
+class SplitTable(BaseModel):
+    """One table a split made."""
+
+    name: str = Field(description="train, val or test")
+    url: str = Field(description="The new table's URL")
+    rows: int
+
+
+class SplitRequest(RunRequest):
+    """Split a 3LC table into train, validation and test tables.
+
+    The new tables reference the source's rows without copying them. The job reports the tables it
+    made as `splits`.
+    """
+
+    tool: ClassVar[str] = "split"
+    tool_title: ClassVar[str] = "Split a table"
+    outputs: ClassVar[Mapping[str, Any]] = {"splits": list[SplitTable]}
+
+    table_url: str = Field(min_length=1, description="The table to split")
+    mode: Literal["random", "stratified"] = Field("random", description="How to split: random or stratified")
+    train_pct: int = Field(70, ge=1, le=98, description="The train part's percentage")
+    val_pct: int = Field(20, ge=1, le=98, description="The validation part's percentage")
+    test_pct: int = Field(10, ge=0, le=98, description="The test part's percentage")
+    seed: int = Field(42, ge=0, description="The same seed and table make the same split")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> "SplitRequest":
+        total = self.train_pct + self.val_pct + self.test_pct
+        if total != 100:
+            raise ValueError(f"Train, validation and test add up to {total}%, not 100%")
+        return self
+
+    def title(self) -> str:
+        return f"{table_label(self.table_url)} · {self.train_pct}/{self.val_pct}/{self.test_pct}"
+```
+
+- **The fields are the run body's keys**, and the model is closed: a key it doesn't name is refused.
+  The host's own keys (`HOST_KEYS`, and every key that starts with `_`) are removed before the
+  model sees a body, and a model that names one as a field is refused when its class is defined.
+- **Write the docstring and the descriptions for someone who has never seen the page.** They are
+  the tool's description and its arguments' as the Assistant reads them.
+- **A validator's message is the sentence a person reads**, on the page, as the job's error, and
+  as the tool's answer: say what to do. Raised in a field validator it is that field's problem;
+  in a model validator, the request's. A rule about one field that depends on another (Split's
+  `keep_count`, needed only in its mode) is that field's validator, with `validate_default=True` and
+  the other field read from `info.data`, so the page leads its sentence with the field's label.
+- **Turn the page's shapes in a `mode="before"` validator**, not in the page: Split's counts are
+  typed as text (`"100, 500 1000"`) and its validator splits them into numbers, so the page sends the
+  field as it is and a tool call sends a list.
+- **`title()` names the job** on its card, in the Queue and on the approval card: what tells two
+  jobs apart at a glance. Empty leaves the plugin's name.
+- **`outputs` names what the job reports** with `ctx.output(name, value)`, and its type: the
+  tool's `jobOutputs`, and the shape of the job's results.
+
+### The plugin
+
+```python
+from tlc_plugin_sdk import ComputePlugin, JobContext
+from tlc_plugin_sdk.shared.tables import open_table
+
+
+class SplitterPlugin(ComputePlugin):
+    request_model = SplitRequest
+
+    def check(self, request: SplitRequest) -> dict[str, Any]:
+        """What the split would make: the rows each part gets."""
+        return plan_split(open_table(request.table_url), request).facts()
+
+    def run_job(self, ctx: JobContext) -> None:
+        request: SplitRequest = ctx.request
+        table = open_table(request.table_url)
+        plan = plan_split(table, request)
+        made = plan.make(ctx, table)            # the tables, each reported as it is made
+        if made:
+            ctx.output("summary", summary(plan, made, stopped=ctx.cancelled))
+```
+
+- **That is the whole plugin class**: no `get_ui_fragment` (the page is the `ui.html` beside it), no
+  routes, no job store. `open_table` (`tlc_plugin_sdk.shared.tables`) opens the table a request
+  names or raises `RequestProblems` about its field; `table_label` there names a table for a
+  `title()`, `table_name` is a table's own name (the last part of its URL; `PLUGIN_API.format.tableName`
+  on the page), and `TableName` is the type of a field that names a new table (one name, never a
+  path).
+- **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
+  plan's facts and the job makes its tables, so the job refuses what the check refuses, in the same
+  words, and neither repeats the other's logic.
+- **A job that makes several tables says what it made, however it ends.** Split's `make` writes them
+  one by one: it reports `splits` after each, the first as the result as soon as it exists (so a split
+  stopped or failed after it still has Open), and wraps each write, so a failure is a sentence
+  (`ctx.fail`) after the summary of what was made before it. A stop ends it between two tables, and
+  the summary says which were made ("Made 1 of 3 tables: train (74 rows). The split was stopped.");
+  one stopped before its first table reports nothing.
+
+- **The worker checks every run body against `request_model` before `run_job`.** A body it refuses
+  fails the job with its sentences, one per field, and `run_job` is not called. `ctx.request` is
+  the validated model, and the job's `request` output, so its card shows what it ran with.
+- **`check(request)` is what the job would find before it changes anything**: open the table,
+  plan the parts. It answers facts, plain values the page shows and the approval card lists, or
+  raises `RequestProblems` for what the model alone can't see (a table that doesn't exist, no label
+  column to stratify by): `RequestProblems.one(message, field)`, or a list of problems. A refusal
+  the page should show more of than its sentence carries facts too:
+  `RequestProblems.one(message, field, facts={...})` (Merge: the columns its tables don't share).
+  On the page a refusal reads as the field's label, a colon and the sentence ("Split: The table has
+  no categorical label column to stratify by: choose random"), so write the sentence to follow a
+  label. A problem on one item of a list field (`counts.1`) reads with the list's label.
+- **Keep `check()` quick.** It runs when the page opens, after each edit, and before every tool
+  call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts"}`,
+  or `{"ok": false, "problems": [{"field", "message"}], "facts"}`.
+
+### The page
+
+Name each field after the model's field it fills, give it an `id` and a `<label for>`, and leave
+the defaults, ranges and `selected` out of the markup:
+
+```html
+<label class="form-label required" for="split-table-url">Source Table</label>
+<tlc-table-field id="split-table-url" name="table_url" required></tlc-table-field>
+
+<label class="form-label" for="split-mode">Split</label>
+<select id="split-mode" name="mode" class="form-control">
+  <option value="random">Random: shuffle all rows</option>
+  <option value="stratified">Stratified: keep each class's share</option>
+</select>
+
+<label for="split-train">Train</label>
+<input type="range" id="split-train" name="train_pct">
+<!-- val_pct, test_pct, seed alike -->
+
+<button type="button" class="btn btn-primary" data-start disabled>Split Table</button>
+<div class="text-sm text-muted" data-start-why></div>
+<tlc-job-list heading="Split table jobs"></tlc-job-list>
+```
+
+```javascript
+window.PLUGIN_API.state.check(function (verdict) {
+  showFacts(verdict && verdict.ok ? verdict.facts : {});
+});
+```
+
+That script is all of the page's life cycle; the rest of a page's script is its own widgets.
+
+- **The button marked `data-start` starts the job with the form.** The runtime keeps it disabled,
+  with the reason as its title and in the element marked `data-start-why`, while a required field
+  is empty ("Choose a table to enable Split Table."), a field is not valid (the field's own
+  message; the browser's own, for a field's `min` say, led by the field's label), the check refuses
+  the form (its `text`), or a start is under way; a start the service
+  refuses is a toast. A field is required when the model requires it or its markup says
+  `required`. An empty field asks for a table when it is a `<tlc-table-field>`, for "Add a table"
+  when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label
+  to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
+  no gate and no click handler.
+- **One job per item, when a person should see one job each.** `data-start-each="splits"` on the
+  start button starts one job per item of the list field `splits`, each body holding that one item
+  (a list of one, or one line of a field that holds one item per line); one item or none is one
+  job. The model still takes the whole list, as the check and the tool do.
+- **A page opened for a table starts with it.** Launched from a table in the Hub, or by a link
+  that names one (`?table=`), the page's first `<tlc-table-field>` holds that table before the
+  page's scripts run (two tables, the first two fields, and the tables no field takes, the page's
+  `<tlc-table-list>`). Nothing else comes from the address.
+
+- **The runtime starts the form from the model.** Each field named after one of its properties gets
+  the property's default, and its `minimum`, `maximum` or `maxLength` where the markup sets none,
+  before the page's scripts run; a `<tlc-table-list>` gets its `minItems` (`Field(min_length=2)`)
+  as `min`. A kept page then gets its form back over those, so a person who
+  left the page finds it as they left it.
+- **`API.state.check(onVerdict)`** asks the plugin's check when the page starts and 300 ms after
+  each edit. `onVerdict` hears `null` while no answer holds for the form as it is, then the
+  answer; a refusal's `text` is its problems as one sentence, each field named by its label.
+  Nothing is asked while a field the model requires is empty.
+- **The job's body is the form** (`API.state.values()`, typed: a number field sends a number,
+  and an empty one is left out, so the model's default applies). The job names itself
+  (`title()`), and `<tlc-job-list>` shows it from the first second. A page that starts its job
+  some other way calls `API.state.start()`, which rejects with the service's reason.
+- **A field that only some modes use** stays in the form and is shown or hidden by the page; the
+  model ignores what its mode doesn't read, or says why it needs it.
+
+See the [browser runtime](browser-runtime.md) for `state.values`, `state.check` and `state.start`.
+
+### The tool
+
+Name the tool's document in the manifest and write it from the model:
+
+```toml
+[mcp]
+tools = "mcp-tools.json"
+```
+
+```bash
+python -m tlc_plugin_sdk.mcp src/tlc_plugin_splitter
+```
+
+A test keeps it current (`request_page_problems`, below; see [Exposing plugin tools](mcp.md)). A call goes through
+the plugin's check first: a refusal is the answer the Assistant gets, in the check's words, and an
+accepted call is shown to the person for approval with the job's title and the check's facts.
+The job it starts runs exactly as one started from the page.
+
+What the page itself can do while it is open (show a part, look at a chart) is a page tool,
+offered by the page with `PLUGIN_API.tools.handle` ([Page tools](mcp.md#page-tools)); a job is
+always the model's tool.
+
+### Testing it
+
+The harness runs each of the three without a Compute Service or a Hub:
+
+```python
+from tlc_plugin_sdk.harness import PluginHarness, request_page_problems
+from tlc_plugin_sdk.page_harness import open_page
+
+
+def test_the_page_and_the_tool_are_the_request_model():
+    assert request_page_problems(PLUGIN_DIR) == []
+
+
+def test_a_split_job_reports_its_tables():
+    with PluginHarness.from_manifest(PLUGIN_DIR) as harness:
+        events = harness.run_job({"table_url": TABLE})
+    outputs = {e["name"]: e["value"] for e in events if e["event"] == "output"}
+    assert [part["rows"] for part in outputs["splits"]] == [74, 21, 10]
+
+
+def test_the_page_shows_what_a_split_would_make_and_starts_it():
+    with PluginHarness.from_manifest(PLUGIN_DIR) as harness, open_page(harness) as page:
+        page.set("#splitter-table-url", TABLE)
+        page.frame.wait_for_function("() => document.getElementById('splitter-facts').textContent")
+        page.frame.click("[data-start]")
+        assert page.started() == [{"table_url": TABLE, "mode": "random", ...}]
+```
+
+- **`request_page_problems(plugin_dir)`** says where the page, the model and the tool file
+  disagree: a field of one the other lacks, a field that sets its own default or range, a select
+  whose options are not its `Literal`, a stale tool file. One test, and the three stay one.
+- **`harness.run_job(body)`** runs a job as a worker does, the model and `check()` first, and
+  returns its events: a body the model refuses ends in an `error` event with its sentence, before
+  anything is written.
+- **`harness.post("/check", json_body=body).json()`** answers the facts for a good body and the
+  problems, by field, for a bad one; a plan's rules are quicker to test on the plan itself.
+- **`open_page(harness)`** opens the page in a real browser (Playwright; the test is skipped where
+  it is missing) on the packaged runtime, the plugin itself answering its check and its routes:
+  test what the page draws from a verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
+  `state=` as a kept page, `run_answer={"error": …}` refuses the start, and a list of answers answers
+  the starts in turn. A table list is set with a
+  list (`page.set("#join-tables", [A, B])`), and each of its rows gets its `rowDetail`. `page.hide()` and
+  `page.show()` hide and show it as the Hub does a kept page, for a page that lets go of heavy data while
+  hidden. The gate, the kept form and the launched table are the runtime's and tested there; a page's test
+  is about its own widgets.
+
+---
+
 ## Data inputs and run targets
 
 A run reads data and writes data, and the run target decides what it can reach: a folder on the
@@ -2130,9 +2392,26 @@ It is a text field with a Browse… button. Browse…, or a double-click in the 
 
 A Hub 1.3 field checks that its table still exists when your script or the runtime sets its value (a kept page's form coming back, a table from the address) and when a kept page is shown again. When the table is gone, deleted meanwhile, the field says so under it, `field.checkValidity()` is false, and it fires `change`; so a gate that runs on `change` adds one line: `if (!field.checkValidity()) return 'Choose a table that exists to enable …';`. Typing or a pick clears it.
 
-For a list of tables, put one field below the list to add to it: take its value on `change`, add it to the list, and empty the field. Set the field's `tagged` to the list's tables (`field.tagged = urls.map(url => ({url, label: 'Added'}))`) and Browse Tables marks them as this field's selection, so it shows what is already in the list.
-
 A Hub before 1.2 doesn't define the element, so a plugin that uses it sets `min_frontend_version = "1.2.0"` in `plugin.toml`. The bare `openTablePicker(inputId)` still works for a field you build yourself, without the double-click or the tags. See `TlcTableFieldElement` in `plugin-api.d.ts`.
+
+**Table lists.** For a job that takes several tables, write the Hub's `<tlc-table-list>`, named after the request model's `list[str]` field:
+
+```html
+<label class="form-label required" for="join-tables">Tables</label>
+<tlc-table-list id="join-tables" name="table_urls" required></tlc-table-list>
+```
+
+It draws one row per table, with its name, URL and row count and a × that removes it, and a table field under the rows that adds one, typed or from Browse Tables, which marks the tables already listed "Added". With `ordered` the rows are numbered and dragged by a handle to reorder them, or moved with the arrow keys on it. `value` is the list of URLs, and each add, remove and move fires `input` and `change`. It is a field of the page's form like the others: the run body gets the list, a kept page gets it back, and the model's `min_length` becomes its `min`. The start button asks to "Add a table" while a required list is empty, and stays disabled with the list's own reason while it holds fewer tables than `min` or names a table that no longer exists. A page opened for several tables finds those its table fields don't take in the list.
+
+To show something of each table in its row (its image columns, a count the check found), set `rowDetail`. It is called with each row's URL and an empty cell of the row's, the page's to fill:
+
+```javascript
+const cells = new Map();
+list.rowDetail = (url, cell) => { cells.set(url, cell); fill(url); };
+window.PLUGIN_API.state.check(verdict => { facts = verdict ? verdict.facts : {}; cells.forEach((cell, url) => fill(url)); });
+```
+
+A control in the cell needs `autocomplete="off"`, or the runtime keeps it as a field of the form. A Hub before 1.3 doesn't define the element, so a plugin that uses it sets `min_frontend_version = "1.3.0"`. See `TlcTableListElement` in `plugin-api.d.ts`.
 
 **Path fields.** For a file or folder on the machine the run reads from, or in a bucket, render the SDK's data-source field: `_tlcDataSourceHtml(id, {placeholder, accept})` for the markup and `_tlcBindDataSource(id, computeUrl, pluginId, {mode, purpose, accept, suggestedName})` once it is in the DOM (`shared.data_source_ui`; its docstring has the full usage). Browse…, or a double-click in the empty field, opens a file chooser under the field: a Location line naming the place being browsed (a folder of the run target's machine, or a bucket; a dropdown when there are several), a path bar that follows the browsing, and the rows. A click opens a folder or picks a file (an output picker puts the file's name in its box instead); the arrow keys highlight a row, Enter opens a highlighted folder or picks a highlighted file, Backspace goes up and Escape closes. A file picker has no buttons: the click is the pick. A folder picker (`mode: 'folder'`) dims files and has a footer with Cancel and "Select this folder", which picks the folder shown. For an input that takes a file or a folder, such as COCO annotations (one JSON file, or a folder of them), pass `mode: 'any'`: a click on a file picks it, as in a file picker, and the footer's "Select this folder" picks the folder shown. An SDK before `'any'` reads it as `'file'`. The picked path lands in the field and fires `input` and `change`.
 
@@ -2186,7 +2465,7 @@ var presets = _tlcPluginPresets({
 presets.init();
 ```
 
-- **Routes.** The config CRUD a `PluginConfigStore` plugin already serves: `GET /configs`, `POST /configs` (an empty `id` creates, an `id` replaces), `GET /configs/{id}`, `POST /configs/{id}/delete`. Saved configs appear as presets as they are.
+- **Routes.** The bar calls the config CRUD a `PluginConfigStore` plugin already serves: `GET /configs`, `POST /configs` (an empty `id` creates, an `id` replaces) and `POST /configs/{id}/delete`. Saved configs appear as presets as they are.
 - **`collect` and `apply`** move the whole form, without `id` and `name`. Return a promise from `apply` when filling the form takes a round trip (a model's parameters fetched after the model is set): the bar compares the form only once it resolves.
 - **Context.** `inputs` names tables and folders (dotted paths supported). A nonempty launch input means a new setup. `contextInputs()` supplies its initial tables and project; later explicit preset picks restore the saved form in full. All collected values participate in saving and modification checks.
 - **Primary table changes.** Set `tableContext: {input: 'train_table_url', project: 'project_name', preserve: ['mode']}` for table-driven forms. After successfully opening the table, return `table_project_context(table)` from `tlc_plugin_sdk.shared.table_context` alongside task metadata. It uses the core's resolved URL and project layout, including the storage root, without reading rows. Before updating task/model controls, await `presets.tableResolved(url, metadata)`. If it returns `true`, the controller already applied the new setup; stop that outer reader. During an explicit preset/draft/Undo application it records identity only, preserving saved output overrides. Reject stale metadata replies in the plugin using both a request generation and the current URL.
@@ -2501,7 +2780,7 @@ All version fields live at the top level of the manifest (`plugin.toml`, or
 version = "1.0.0"               # Plugin's own version
 min_service_version = "1.2.0"   # Minimum compute service version: the one implementing your SDK line
 max_service_version = ""        # Maximum service version (empty = no upper bound)
-min_frontend_version = ""       # Minimum Hub version for this plugin's UI (empty = none; "1.2.0" for <tlc-table-field>, TlcPicker, showResult)
+min_frontend_version = ""       # Minimum Hub version for this plugin's UI (empty = none; "1.2.0" for <tlc-table-field>, TlcPicker, showResult; "1.3.0" for <tlc-table-list>)
 ```
 
 ### When to Bump Versions

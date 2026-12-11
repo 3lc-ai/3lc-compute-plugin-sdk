@@ -10,7 +10,7 @@ The module defines one factory::
 
     var presets = _tlcPluginPresets({
       pluginId: "yolo",
-      apiPath: "/api/plugins/yolo/projects",   // the plugin's config routes: list, save, get, delete
+      apiPath: "/api/plugins/yolo/projects",   // the plugin's config routes: list, save, delete
       mount: "tr-presets",                      // the element the bar renders into
       formRoot: "tr-form",                      // input/change events under it mark the form as changed
       collect: function () { ... },             // form -> values (no id, no name)
@@ -23,9 +23,9 @@ The module defines one factory::
     });
     presets.init();
 
-The doc block inside ``PRESET_UI_JS`` has the full API. The routes it needs are the config CRUD a
-plugin already serves: ``GET <apiPath>``, ``POST <apiPath>`` (``id`` empty for a new preset),
-``GET <apiPath>/{id}`` and ``POST <apiPath>/{id}/delete``.
+The doc block inside ``PRESET_UI_JS`` has the full API. The routes it calls are the config CRUD a
+plugin already serves: ``GET <apiPath>``, ``POST <apiPath>`` (``id`` empty for a new preset) and
+``POST <apiPath>/{id}/delete``.
 """
 
 from __future__ import annotations

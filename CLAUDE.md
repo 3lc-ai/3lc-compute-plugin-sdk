@@ -87,8 +87,9 @@ section is the condensed working order.
    - **Config + GPU job + SocketIO**: sam3, yolo, or timm
    - **Inline data display (no standalone page)**: `tlc_plugin_table_statistics`
    - **Action on selected resources**: `tlc_plugin_merger`
-4. Read `src/tlc_plugin_sdk/contract.py` — `ComputePlugin` is an `abc.ABC` with one abstract
-   method (`get_ui_fragment()`) and an `id` attribute the host stamps from the manifest.
+4. Read `src/tlc_plugin_sdk/contract.py` — `ComputePlugin` has no abstract
+   method: `get_ui_fragment()` serves the `ui.html` beside the plugin's module by default, and
+   `id` is an attribute the host stamps from the manifest.
    `compute()` and the other hooks (`run_job`, `initialise_runtime`, `shutdown_runtime`,
    `get_route_handlers`) ship as defaults (`compute()` reports that the plugin doesn't
    implement it), so you override only what you need. There is
@@ -106,7 +107,8 @@ section is the condensed working order.
    from `tlc_plugin_exporter`.
 3. **Create `__init__.py`** with a `ComputePlugin` subclass:
    - Subclass `ComputePlugin` (from `tlc_plugin_sdk`); no metadata attributes, no `register()`
-   - `get_ui_fragment()` reading from `ui.html`
+   - its page in `ui.html` beside it (override `get_ui_fragment()` only to make the fragment
+     another way)
    - `get_route_handlers()` returning your route handlers (optional)
    - Any optional hooks you need (`run_job` for long-running tasks, `initialise_runtime`,
      `shutdown_runtime`)

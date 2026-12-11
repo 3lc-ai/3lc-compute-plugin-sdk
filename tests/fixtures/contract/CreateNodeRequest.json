@@ -30,6 +30,7 @@
     "options": {
       "image": "fake-os-2",
       "disk_gb": "100"
-    }
+    },
+    "agent_runtime": true
   }
 }
