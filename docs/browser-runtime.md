@@ -237,6 +237,16 @@ is refused. Hidden is not a cancellation request: never cancel a job on `visibil
 The Hub may still end a hidden page (too many kept, the plugin updated, a sign-out); that is
 an ordinary unload, and the page recovers its jobs with `jobs.list` when it loads again.
 
+Because a hidden page keeps running, it should cost the person's machine next to nothing.
+When it is hidden, let go of heavy data and stop heavy work; when it is shown, load and draw
+them again, from the page's fields as after a reload. The same `visibilitychange` listener
+does both. This is about heavy data only: thousands of a table's rows, embeddings, a large
+point cloud, WebGL buffers and textures, a model loaded in the browser. A few images, a chart
+or what the form shows are not heavy; keep them. Heavy work is an animation or
+`requestAnimationFrame` loop, a worker computing, a timer that redraws. A light heartbeat may
+go on while hidden: a small request now and then that keeps a session alive. A poll that only
+refreshes what the page draws pauses while hidden, and the page refreshes when it is shown.
+
 ### The form comes back
 
 When a kept page loads again all the same (a reload, the Hub ending it while hidden), its form

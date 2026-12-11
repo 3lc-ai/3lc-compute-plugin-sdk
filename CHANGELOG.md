@@ -156,7 +156,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   loading it again. The frame runtime makes that page visibility: `document.hidden` and
   `visibilityState` say hidden while the Hub hides the page or the tab is hidden, and
   `visibilitychange` fires exactly when that changes (`docs/browser-runtime.md`, "Kept pages").
-  Needs a Compute Service 1.3 or later, which passes the request on, and a Hub that keeps pages.
+  A hidden page lets go of heavy data and stops heavy work, and loads and draws them again when
+  shown; a light heartbeat may go on. Needs a Compute Service 1.3 or later, which passes the
+  request on, and a Hub that keeps pages.
 - **A kept page's form comes back.** When a kept page loads again all the same (a reload, the Hub
   ending it while hidden), the runtime fills its form in as the person left it, from what the Hub
   keeps for the browser tab: every field with a `name` or an `id`, except passwords, files, hidden
