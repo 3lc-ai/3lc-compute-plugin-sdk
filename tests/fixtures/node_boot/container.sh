@@ -22,14 +22,16 @@ boot_exit() {
   report "failed: $stage (exit $code)"
 }
 trap boot_exit EXIT
+{ _tlc_xtrace=$-; set +x; } 2>/dev/null
 declare +x _tlc_node_tls_cert="$TLC_NODE_TLS_CERT"
 declare +x _tlc_node_tls_key="$TLC_NODE_TLS_KEY"
 declare +x _tlc_node_tls_mode="$TLC_NODE_TLS_MODE"
 unset TLC_NODE_TLS_CERT TLC_NODE_TLS_KEY TLC_NODE_TLS_MODE
+case $_tlc_xtrace in *x*) set -x ;; esac
 report "$stage"
 (umask 077 && mkdir -p "/opt/3lc-node")
 for _tlc_inherited_name in ${!TLC_NODE_@}; do
-case $_tlc_inherited_name in TLC_NODE_PIP_INDEX_URLS|TLC_NODE_PIP_INDEX_STAGING_URL|TLC_NODE_PIP_INDEX_STAGING_USERNAME|TLC_NODE_PIP_INDEX_STAGING_PASSWORD|TLC_NODE_TOKEN|TLC_NODE_IDLE_TTL_S|TLC_NODE_TLS_MODE|TLC_NODE_TLS_CERT|TLC_NODE_TLS_KEY|TLC_NODE_WORKER_ENV_NAMES|TLC_NODE_COPY_ENV_NAMES) continue ;; esac
+case $_tlc_inherited_name in TLC_NODE_PIP_INDEX_URLS|TLC_NODE_PIP_INDEX_STAGING_URL|TLC_NODE_PIP_INDEX_STAGING_USERNAME|TLC_NODE_PIP_INDEX_STAGING_PASSWORD|TLC_NODE_TOKEN|TLC_NODE_IDLE_TTL_S|TLC_NODE_WORKER_ENV_NAMES|TLC_NODE_COPY_ENV_NAMES) continue ;; esac
 unset "$_tlc_inherited_name"
 done
 unset _tlc_inherited_name
@@ -71,4 +73,5 @@ fi
 stage="starting node agent"
 report "$stage"
 "/opt/3lc-agent/bin/python" -c 'import tlc_compute.node_agent'
+{ _tlc_xtrace=$-; set +x; } 2>/dev/null
 TLC_NODE_TLS_CERT="$_tlc_node_tls_cert" TLC_NODE_TLS_KEY="$_tlc_node_tls_key" TLC_NODE_TLS_MODE="$_tlc_node_tls_mode" exec "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 3>&-

@@ -373,11 +373,14 @@ esac
 
 # The agent: ``-c`` is the script's import check; with STUB_AGENT_LISTEN it listens on its port for a while.
 _FAKE_PYTHON = """#!/bin/bash
+{ set +x; } 2>/dev/null
 if [ "$1" = -c ]; then
   if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "the import check saw the agent key" >> "$STUB_CALLS"; fi
   exit "${STUB_IMPORT_EXIT:-0}"
 fi
-if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "agent key=$TLC_NODE_TLS_KEY mode=$TLC_NODE_TLS_MODE" >> "$STUB_CALLS"; fi
+if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then
+  echo "agent key=$TLC_NODE_TLS_KEY cert=$TLC_NODE_TLS_CERT mode=$TLC_NODE_TLS_MODE" >> "$STUB_CALLS"
+fi
 echo "agent $* uv=$TLC_COMPUTE_UV"
 if [ -n "$STUB_AGENT_LISTEN" ]; then
   listen="import socket, time; s = socket.socket(); s.bind(('127.0.0.1', ${@: -1})); s.listen(); time.sleep(5)"
@@ -827,32 +830,58 @@ def test_the_agent_alone_gets_the_tls_from_its_start_line(tmp_path: Path) -> Non
     assert "TLC_NODE_TLS_" not in before.read_text()
 
 
-def test_a_container_keeps_the_tls_it_was_given_and_unsets_one_it_was_not() -> None:
+def test_a_container_holds_the_tls_it_was_given_and_unsets_one_it_was_not() -> None:
     def kept(script: str) -> str:
         return script.split("case $_tlc_inherited_name in ")[1].split(")")[0]
 
-    assert TLS_KEY_ENV in kept(_render(layout=CONTAINER)), "the names its platform supplies are kept"
+    given = _render(layout=CONTAINER)
+    assert f'declare +x _tlc_node_tls_key="${TLS_KEY_ENV}"\n' in given, "the names its platform supplies are held"
     bare = _render(_request(agent_tls=None), layout=CONTAINER)
-    assert TLS_KEY_ENV not in kept(bare), "an inherited TLS variable the request did not send is unset"
+    assert "declare +x" not in bare
+    for script in (given, bare):
+        assert TLS_KEY_ENV not in kept(script), "an inherited TLS variable the request did not send is unset"
+
+
+def _saw(what: str) -> str:
+    """Shell for a child process that records whether it inherited the agent key."""
+    return f'bash -c \'if [ -n "${{TLC_NODE_TLS_KEY+x}}" ]; then echo "{what} saw the agent key" >> "$STUB_CALLS"; fi\''
+
+
+_INHERITED = {TLS_MODE_ENV: "agent", TLS_CERT_ENV: _TLS.certificate, TLS_KEY_ENV: _TLS.key}
 
 
 def test_a_container_holds_the_inherited_tls_back_from_everything_but_the_agent(tmp_path: Path) -> None:
     """Run as bash with the TLS names in the container's environment: only the agent's exec gets them."""
-    layout = _local(tmp_path, inherit_env=True, log_file="", agent_log="")
-    child = 'bash -c \'if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "%s saw the agent key" >> "$STUB_CALLS"; fi\'\n'
+    layout = dataclasses.replace(
+        _ending(tmp_path), start="exec", power_off=False, inherit_env=True, log_file="", agent_log=""
+    )
     script = _render(
         _request(kind="cpu"),
         layout=layout,
-        before_install=child % "before_install",
-        before_agent=child % "before_agent",
+        before_install=_saw("before_install") + "\n",
+        before_agent=_saw("before_agent") + "\n",
+        terminate_command=_saw("the deadline watcher") + '; echo terminate ran >> "$STUB_CALLS"',
     )
     assert _TLS.key not in script
-    inherited = {TLS_MODE_ENV: "agent", TLS_CERT_ENV: _TLS.certificate, TLS_KEY_ENV: _TLS.key}
-    code, out, calls = _run(tmp_path, script, **inherited)
+    code, out, _ = _run(tmp_path, script, **_INHERITED)
     assert code == 0, out
-    assert "curl " in calls and "pip install" in calls, calls
+    calls = _calls_when(tmp_path, "terminate ran")
+    assert "curl " in calls and "pip install" in calls and "terminate ran" in calls, calls
     assert "saw the agent key" not in calls, calls
-    assert f"agent key={_TLS.key} mode=agent" in calls.splitlines(), calls
+    agent = next(line for line in calls.splitlines() if line.startswith("agent "))
+    assert agent == f"agent key={_TLS.key} cert={_TLS.certificate} mode=agent", agent
+
+
+@pytest.mark.parametrize("how", ["before_agent", "SHELLOPTS"])
+def test_a_traced_container_script_never_prints_the_agent_key(tmp_path: Path, how: str) -> None:
+    layout = _local(tmp_path, inherit_env=True, log_file="", agent_log="")
+    script = _render(_request(kind="cpu"), layout=layout, before_agent="set -x" if how == "before_agent" else "")
+    stub_env = {**_INHERITED, **({"SHELLOPTS": "xtrace"} if how == "SHELLOPTS" else {})}
+    code, out, calls = _run(tmp_path, "exec 2>&1\n" + script, **stub_env)
+    assert code == 0, out
+    assert "+ stage=" in out, "the script is traced"
+    assert _TLS.key not in out
+    assert f"agent key={_TLS.key}" in calls
 
 
 def test_a_container_given_no_agent_key_holds_back_only_the_names_it_gets() -> None:

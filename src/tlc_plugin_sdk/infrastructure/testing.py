@@ -735,7 +735,7 @@ class _Run:
                     tls.key not in boot.script or not tls.key,
                 )
                 if boot.layout.inherit_env and TLS_KEY_ENV in boot.environment:
-                    problem = _inherited_key_problem(boot.script)
+                    problem = _inherited_key_problem(boot.script, boot.environment)
                     self.check(
                         "lifecycle: an inherited agent key is unset first and set on the agent's start alone",
                         not problem,
@@ -1557,23 +1557,39 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
         raise AssertionError(report.text())
 
 
-def _inherited_key_problem(script: str) -> str:
+def _inherited_key_problem(script: str, environment: Mapping[str, str]) -> str:
     """What is wrong with how a script whose environment is inherited holds the agent key back; ``""`` if nothing.
 
-    Inherited, the key is exported: the script's first step after its preamble must take it out, and the
-    agent's start command alone set it again.
+    Inherited, the TLS names are exported: the script's first step after its preamble must move each one the
+    agent gets into an unexported shell variable and unset it, and no line after it but the agent's start may
+    name them or those variables.
     """
-    from tlc_plugin_sdk.infrastructure.node_boot import TLS_KEY_ENV
+    from tlc_plugin_sdk.infrastructure.node_boot import TLS_CERT_ENV, TLS_KEY_ENV, TLS_MODE_ENV
 
+    every = (TLS_CERT_ENV, TLS_KEY_ENV, TLS_MODE_ENV)
+    names = [name for name in every if name in environment]
     lines = script.splitlines()
     first = lines.index("trap boot_exit EXIT") + 1 if "trap boot_exit EXIT" in lines else 0
+    if first < len(lines) and lines[first].startswith("{ _tlc_xtrace="):
+        first += 1
     held = list(itertools.takewhile(lambda line: line.startswith("declare +x "), lines[first:]))
+    unheld = [name for name in names if f'declare +x _{name.lower()}="${name}"' not in held]
+    if unheld:
+        return f"{', '.join(unheld)} not held as the script's first step"
     step = lines[first + len(held)] if first + len(held) < len(lines) else ""
-    if not step.startswith("unset ") or TLS_KEY_ENV not in step.split():
-        return f"{TLS_KEY_ENV} is not unset as the script's first step"
-    started = [line for line in lines if "tlc_compute.node_agent" in line and f'{TLS_KEY_ENV}="$' in line]
-    if len(started) != 1:
-        return f"{len(started)} agent start line(s) set {TLS_KEY_ENV}"
+    if not step.startswith("unset ") or not set(names) <= set(step.split()[1:]):
+        return f"{', '.join(names)} not unset as the script's first step"
+    words = (*every, *(f"_{name.lower()}" for name in every))
+    mentions = [line for line in lines[first + len(held) + 1 :] if any(word in line for word in words)]
+    starts = [
+        line
+        for line in mentions
+        if "tlc_compute.node_agent" in line
+        and " exec " in f" {line}"
+        and all(f'{name}="$_{name.lower()}" ' in line for name in names)
+    ]
+    if len(mentions) != 1 or len(starts) != 1:
+        return f"{len(mentions)} line(s) after the hold name the TLS values; only the agent's start may"
     return ""
 
 

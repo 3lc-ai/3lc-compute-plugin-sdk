@@ -552,23 +552,35 @@ def _failure_block(layout: NodeLayout) -> str:
 def _tls_assignments(agent_env: Mapping[str, str]) -> str:
     """The agent's TLS names as assignments in front of its start command: set for the agent alone.
 
-    Not exported, so the install, the ``before_agent`` lines and the deadline watcher never see the key.
+    Not exported, so the install, the ``before_agent`` lines and the deadline watcher do not inherit the key.
     Assignments, not ``env`` arguments, so the key is not on any process's command line.
     """
     return "".join(f"{key}={shlex.quote(agent_env[key])} " for key in sorted(_TLS_ENV) if key in agent_env)
+
+
+def _untraced(lines: str, *, restore: bool = True) -> str:
+    """``lines`` run with ``xtrace`` off, so a trace never prints the values they hold.
+
+    A provider's ``set -x``, or an inherited ``SHELLOPTS=xtrace``, would otherwise print the agent key. With
+    ``restore``, tracing is back on after them when it was on before.
+    """
+    after = "case $_tlc_xtrace in *x*) set -x ;; esac\n" if restore else ""
+    return "{ _tlc_xtrace=$-; set +x; } 2>/dev/null\n" + lines + after
 
 
 def _held_tls(agent_env: Mapping[str, str]) -> tuple[str, str]:
     """For an inherited environment: the lines that take the agent's TLS names out of it, and their start prefix.
 
     The script's first lines move each TLS name the agent gets into an unexported shell variable and unset
-    it, so nothing the script runs sees the key, and the agent's start command sets them again for itself.
+    it, so nothing the script runs inherits the key, and the agent's start command sets them again for itself.
+    The script's own starting environment is unchanged: until the agent replaces it, a process of the same user
+    can still read the key there, and a login shell's profile runs before the first line with it exported.
     """
     names = sorted(name for name in _TLS_ENV if name in agent_env)
     if not names:
         return "", ""
     hold = "".join(f'declare +x _{name.lower()}="${name}"\n' for name in names) + f"unset {' '.join(names)}\n"
-    return hold, "".join(f'{name}="$_{name.lower()}" ' for name in names)
+    return _untraced(hold), "".join(f'{name}="$_{name.lower()}" ' for name in names)
 
 
 def _start_block(layout: NodeLayout, host: str, port: int, *, tls: str = "") -> str:
@@ -578,17 +590,20 @@ def _start_block(layout: NodeLayout, host: str, port: int, *, tls: str = "") -> 
         return ""
     if layout.start == "exec":
         # exec replaces the script, so a failure after it is reported by nobody: import the agent first.
+        start = f"{tls}exec {command} 3>&-\n"
         return (
             'stage="starting node agent"\nreport "$stage"\n'
             f"{shell_path(layout.python)} -c 'import tlc_compute.node_agent'\n"
-            f"{tls}exec {command} 3>&-\n"
+            + (_untraced(start, restore=False) if tls else start)
         )
     log = shell_path(layout.agent_log)
     out = "> /dev/console" if layout.progress == "console" else ">&3"
+    start = f"{tls}nohup {command} >> {log} 2>&1 < /dev/null 3>&- &\n"
+    if tls:
+        start = _untraced(start)
     return f"""stage="starting node agent"
 report "$stage"
-{tls}nohup {command} >> {log} 2>&1 < /dev/null 3>&- &
-agent_pid=$!
+{start}agent_pid=$!
 # An agent that exits at once (a wrong build, a missing module) is otherwise invisible until the host's boot timeout.
 for _ in $(seq 1 30); do
   sleep 2
@@ -712,9 +727,7 @@ def render_node_script(
         exports = "".join(
             f"export {key}={shlex.quote(agent_env[key])}\n" for key in (WORKER_ENV_NAMES_ENV, COPY_ENV_NAMES_ENV)
         )
-    tls, held = "", ""
-    if layout.inherit_env:
-        held, tls = _held_tls(agent_env)
+    held, tls = _held_tls(agent_env) if layout.inherit_env else ("", "")
     if layout.start != "none" and not layout.inherit_env:
         exports = "".join(
             f"export {key}={shlex.quote(value)}\n" for key, value in sorted(agent_env.items()) if key not in _TLS_ENV
@@ -780,7 +793,7 @@ def render_node_script(
         + f"(umask 077 && mkdir -p {shell_path(layout.root)})\n"
         + _unset_environment(
             (*drop_env, TERMINATE_ENV) if ends else drop_env,
-            inherited_names=tuple(agent_env) if layout.inherit_env else (),
+            inherited_names=tuple(name for name in agent_env if name not in _TLS_ENV) if layout.inherit_env else (),
         )
         + exports
         + terminate

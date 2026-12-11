@@ -115,7 +115,9 @@ else
 fi
 stage="starting node agent"
 report "$stage"
+{ _tlc_xtrace=$-; set +x; } 2>/dev/null
 TLC_NODE_TLS_CERT=MIIBcertCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC TLC_NODE_TLS_KEY=MIGHkeyKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK TLC_NODE_TLS_MODE=agent nohup "/opt/3lc-agent/bin/python" -m tlc_compute.node_agent --host 0.0.0.0 --port 8800 >> "/var/log/3lc-node-agent.log" 2>&1 < /dev/null 3>&- &
+case $_tlc_xtrace in *x*) set -x ;; esac
 agent_pid=$!
 # An agent that exits at once (a wrong build, a missing module) is otherwise invisible until the host's boot timeout.
 for _ in $(seq 1 30); do
