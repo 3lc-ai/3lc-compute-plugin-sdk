@@ -233,7 +233,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   it is no longer abstract.
 - **A plugin tests its page, its job and its model with the harness.**
   `tlc_plugin_sdk.page_harness.open_page(harness)` opens the plugin's page in a browser
-  (Playwright) on the packaged runtime, with the plugin itself answering its check and routes;
+  (Playwright) on the packaged runtime, with the plugin itself answering its check and routes, and
+  `page.hide()` / `page.show()` hide and show it as the Hub does a kept page;
   `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
   `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
   disagree.

@@ -86,13 +86,15 @@ customElements.define('tlc-table-list', class extends HTMLElement {{
 }})();"""
 
 # The Hub's side of the frame: it starts the page, hands what the page asks of Compute to the test (POST /compute),
-# and keeps the toasts and the kept form the page sends.
+# keeps the toasts and the kept form the page sends, and holds its end of the port to hide and show the page.
 _HOST = """<!doctype html><iframe src="COMPUTE/frame?hub=HUB"></iframe><script>
 window.toasts = [];
 window.kept = null;
+window.hubPort = null;
 addEventListener('message', event => {
   if (event.origin !== 'COMPUTE' || event.data.type !== 'ready') return;
   const channel = new MessageChannel();
+  hubPort = channel.port1;
   channel.port1.onmessage = async message => {
     const data = message.data;
     if (data.type === 'state') { kept = data.fields; return; }
@@ -170,6 +172,24 @@ class PluginPage:
         """The form a kept page last told the Hub to keep; ``None`` when it told none."""
         fields: dict[str, Any] | None = self.hub.evaluate("kept")
         return fields
+
+    def hide(self) -> None:
+        """Hide the page as the Hub hides a kept page while the person is elsewhere.
+
+        Returns once ``document.hidden`` is true in the page and its ``visibilitychange`` listeners ran.
+        """
+        self._visibility(hidden=True)
+
+    def show(self) -> None:
+        """Show the page again after :meth:`hide`, as the Hub does when the person comes back."""
+        self._visibility(hidden=False)
+
+    def _visibility(self, *, hidden: bool) -> None:
+        self.hub.evaluate(
+            "value => hubPort.postMessage({v: 1, type: 'event', name: 'visibility', value})",
+            "hidden" if hidden else "visible",
+        )
+        self.frame.wait_for_function("hidden => document.hidden === hidden", arg=hidden)
 
 
 @contextmanager

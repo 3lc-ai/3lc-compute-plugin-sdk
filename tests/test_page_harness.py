@@ -225,6 +225,19 @@ def test_the_page_opens_as_a_hub_would_open_it(plugin_dir: Path) -> None:
         assert page.errors == []
 
 
+def test_a_test_hides_and_shows_the_page_as_the_hub_does(plugin_dir: Path) -> None:
+    with PluginHarness.from_manifest(plugin_dir) as harness, open_page(harness, capabilities=["keep"]) as page:
+        page.frame.evaluate(
+            "window.heard = []; "
+            "document.addEventListener('visibilitychange', () => heard.push(document.visibilityState))"
+        )
+        page.hide()
+        assert page.frame.evaluate("heard") == ["hidden"]
+        page.show()
+        assert page.frame.evaluate("heard") == ["hidden", "visible"]
+        assert page.errors == []
+
+
 def test_a_table_list_is_a_field_of_the_page_and_sets_no_start_of_its_own(join_dir: Path) -> None:
     assert request_page_problems(join_dir) == []
     page = (join_dir / "ui.html").read_text(encoding="utf-8")

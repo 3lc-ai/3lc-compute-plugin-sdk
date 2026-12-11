@@ -2018,8 +2018,10 @@ def test_the_page_shows_what_a_split_would_make_and_starts_it():
   it is missing) on the packaged runtime, the plugin itself answering its check and its routes:
   test what the page draws from a verdict and what it starts. `context=` opens it for a table, `capabilities=["keep"]` and
   `state=` as a kept page, `run_answer={"error": …}` refuses the start. A table list is set with a
-  list (`page.set("#join-tables", [A, B])`), and each of its rows gets its `rowDetail`. The gate, the kept form
-  and the launched table are the runtime's and tested there; a page's test is about its own widgets.
+  list (`page.set("#join-tables", [A, B])`), and each of its rows gets its `rowDetail`. `page.hide()` and
+  `page.show()` hide and show it as the Hub does a kept page, for a page that lets go of heavy data while
+  hidden. The gate, the kept form and the launched table are the runtime's and tested there; a page's test
+  is about its own widgets.
 
 ---
 
