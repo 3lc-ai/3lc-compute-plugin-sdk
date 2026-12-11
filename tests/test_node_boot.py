@@ -22,17 +22,22 @@ from tlc_plugin_sdk.infrastructure.node_boot import (
     CONTAINER,
     MACHINE,
     NODE_STAGES,
+    TLS_CERT_ENV,
+    TLS_KEY_ENV,
+    TLS_MODE_ENV,
     USER,
     InvalidBootInput,
     NodeLayout,
     node_environment,
     read_boot_console,
+    render_node_agent_start,
     render_node_script,
 )
 from tlc_plugin_sdk.infrastructure.testing import assert_node_script
-from tlc_plugin_sdk.infrastructure.types import CreateNodeRequest
+from tlc_plugin_sdk.infrastructure.types import AgentTls, CreateNodeRequest
 
 _TOKEN = "tlc_node_" + "t" * 32
+_TLS = AgentTls(mode="agent", certificate="MIIBcert" + "C" * 40, key="MIGHkey" + "K" * 40)
 _PASSWORD = "it's $ecret"
 _GOLDEN = Path(__file__).parent / "fixtures" / "node_boot"
 _LAYOUTS = {"machine": MACHINE, "container": CONTAINER, "user": USER}
@@ -54,6 +59,7 @@ def _request(**overrides: Any) -> CreateNodeRequest:
         "token": _TOKEN,
         "env": {"TLC_RUNTIME_CONFIG": "prod", **_STAGING_ENV},
         "compute_spec": "3lc-compute==1.3.0.dev5",
+        "agent_tls": _TLS,
     }
     fields.update(overrides)
     return CreateNodeRequest(**fields)
@@ -321,6 +327,9 @@ def test_the_agent_environment_drops_directives_and_named_variables() -> None:
         "A": "2",
         "TLC_NODE_TOKEN": _TOKEN,
         "TLC_NODE_IDLE_TTL_S": "1800",
+        TLS_MODE_ENV: "agent",
+        TLS_CERT_ENV: _TLS.certificate,
+        TLS_KEY_ENV: _TLS.key,
         "TLC_NODE_WORKER_ENV_NAMES": "[]",
         "TLC_NODE_COPY_ENV_NAMES": "[]",
     }
@@ -356,6 +365,7 @@ case "$1" in
     cp "$STUB_DIR/fake-python" "$dir/bin/python" ;;
   pip)
     echo "pip $*" >> "$STUB_CALLS"
+    if [ -n "${{TLC_NODE_TLS_KEY+x}}" ]; then echo "pip saw the agent key" >> "$STUB_CALLS"; fi
     if [ -n "$STUB_PIP_SAYS" ]; then echo "$STUB_PIP_SAYS"; fi
     exit "${{STUB_PIP_EXIT:-0}}" ;;
 esac
@@ -363,7 +373,14 @@ esac
 
 # The agent: ``-c`` is the script's import check; with STUB_AGENT_LISTEN it listens on its port for a while.
 _FAKE_PYTHON = """#!/bin/bash
-if [ "$1" = -c ]; then exit "${STUB_IMPORT_EXIT:-0}"; fi
+{ set +x; } 2>/dev/null
+if [ "$1" = -c ]; then
+  if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "the import check saw the agent key" >> "$STUB_CALLS"; fi
+  exit "${STUB_IMPORT_EXIT:-0}"
+fi
+if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then
+  echo "agent key=$TLC_NODE_TLS_KEY cert=$TLC_NODE_TLS_CERT mode=$TLC_NODE_TLS_MODE" >> "$STUB_CALLS"
+fi
 echo "agent $* uv=$TLC_COMPUTE_UV"
 if [ -n "$STUB_AGENT_LISTEN" ]; then
   listen="import socket, time; s = socket.socket(); s.bind(('127.0.0.1', ${@: -1})); s.listen(); time.sleep(5)"
@@ -374,6 +391,7 @@ exit "${STUB_AGENT_EXIT:-0}"
 
 _FAKE_CURL = """#!/bin/bash
 echo "curl $*" >> "$STUB_CALLS"
+if [ -n "${TLC_NODE_TLS_KEY+x}" ]; then echo "curl saw the agent key" >> "$STUB_CALLS"; fi
 if [ -n "$STUB_CURL_EXIT" ]; then exit "$STUB_CURL_EXIT"; fi
 if [ -n "$STUB_INSTALLER_EMPTY" ]; then exit 0; fi
 printf 'mkdir -p "$UV_UNMANAGED_INSTALL" && cp %s "$UV_UNMANAGED_INSTALL/uv"\\n' "$STUB_DIR/fake-uv"
@@ -740,3 +758,140 @@ def test_the_console_reads_back_stages_gpus_and_the_exit_code() -> None:
     assert restarted.history == ("initializing", "installing uv") and restarted.gpus == ()
     unknown = read_boot_console("3LC_BOOT failed: somewhere else (exit 2)")
     assert unknown.failed and unknown.failed_stage == "" and unknown.detail == "The boot script failed (exit 2)."
+
+
+# ── the agent's TLS ──────────────────────────────────────────────────────────
+
+
+def test_the_agent_tls_of_the_request_is_in_the_agent_environment_and_nothing_else_sets_it() -> None:
+    planted = {TLS_MODE_ENV: "provider", TLS_CERT_ENV: "planted", TLS_KEY_ENV: "planted"}
+    env = node_environment(
+        _request(env={**_STAGING_ENV, **planted}), env=planted, settings_env=planted, drop_env=[TLS_KEY_ENV]
+    )
+    assert (env[TLS_MODE_ENV], env[TLS_CERT_ENV], env[TLS_KEY_ENV]) == ("agent", _TLS.certificate, _TLS.key)
+
+    provider = node_environment(_request(agent_tls=AgentTls(mode="provider"), env=planted))
+    assert provider[TLS_MODE_ENV] == "provider" and TLS_CERT_ENV not in provider and TLS_KEY_ENV not in provider
+
+    none = node_environment(_request(agent_tls=None, env=planted))
+    assert not {TLS_MODE_ENV, TLS_CERT_ENV, TLS_KEY_ENV} & set(none), "without agent_tls the agent refuses to start"
+
+
+def test_the_agent_key_travels_only_where_the_token_does() -> None:
+    for layout in (CONTAINER, USER):
+        script = _render(layout=layout)
+        assert _TLS.key not in script and _TOKEN not in script, layout
+
+
+def _tls_prefix() -> str:
+    return f"{TLS_CERT_ENV}={_TLS.certificate} {TLS_KEY_ENV}={_TLS.key} {TLS_MODE_ENV}=agent "
+
+
+def test_a_machine_script_sets_the_agent_tls_on_the_agent_start_command_alone() -> None:
+    """Not exported: the install, the before_agent lines and the deadline watcher never see the key."""
+    machine = _render(layout=MACHINE, before_agent="echo before", terminate_command="echo end")
+    holding = [line for line in machine.splitlines() if _TLS.key in line]
+    assert len(holding) == 1 and holding[0].startswith(_tls_prefix() + "nohup "), holding
+    assert "tlc_compute.node_agent" in holding[0]
+    for name in (TLS_MODE_ENV, TLS_CERT_ENV, TLS_KEY_ENV):
+        assert f"export {name}=" not in machine, name
+    assert machine.index("echo before") < machine.index(holding[0]), "before_agent runs before, without it"
+    assert f"export TLC_NODE_TOKEN={_TOKEN}\n" in machine, "the rest of the agent environment is still exported"
+
+
+def test_an_exec_layout_without_an_inherited_environment_sets_the_tls_on_its_exec() -> None:
+    layout = dataclasses.replace(CONTAINER, inherit_env=False)
+    script = _render(layout=layout)
+    holding = [line for line in script.splitlines() if _TLS.key in line]
+    assert len(holding) == 1 and holding[0].startswith(_tls_prefix() + "exec "), holding
+
+
+def test_the_agent_start_fragment_sets_the_tls_on_its_exec_alone() -> None:
+    start = render_node_agent_start(_request(), host="0.0.0.0")
+    holding = [line for line in start.splitlines() if _TLS.key in line]
+    assert len(holding) == 1 and holding[0].startswith(_tls_prefix() + "exec "), holding
+    assert f"export {TLS_KEY_ENV}=" not in start and f"export {TLS_MODE_ENV}=" not in start
+
+
+def test_the_agent_alone_gets_the_tls_from_its_start_line(tmp_path: Path) -> None:
+    """Run as bash: the agent's command sees the three names, a line before it does not."""
+    seen = tmp_path / "seen"
+    start = render_node_agent_start(_request(), host="0.0.0.0", python=str(tmp_path / "python"))
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/bash\nenv > {seen}\n")
+    fake.chmod(0o755)
+    before = tmp_path / "before"
+    assert _tls_prefix() in start
+    script = start.replace(_tls_prefix(), f"env > {before}\n{_tls_prefix()}", 1)
+    subprocess.run(["/bin/bash", "-c", script], check=True, env={"PATH": os.environ.get("PATH", "")})
+    agent = seen.read_text()
+    assert f"{TLS_KEY_ENV}={_TLS.key}" in agent and f"{TLS_MODE_ENV}=agent" in agent
+    assert f"TLC_NODE_TOKEN={_TOKEN}" in before.read_text(), "the exported environment is there before"
+    assert "TLC_NODE_TLS_" not in before.read_text()
+
+
+def test_a_container_holds_the_tls_it_was_given_and_unsets_one_it_was_not() -> None:
+    def kept(script: str) -> str:
+        return script.split("case $_tlc_inherited_name in ")[1].split(")")[0]
+
+    given = _render(layout=CONTAINER)
+    assert f'declare +x _tlc_node_tls_key="${TLS_KEY_ENV}"\n' in given, "the names its platform supplies are held"
+    bare = _render(_request(agent_tls=None), layout=CONTAINER)
+    assert "declare +x" not in bare
+    for script in (given, bare):
+        assert TLS_KEY_ENV not in kept(script), "an inherited TLS variable the request did not send is unset"
+
+
+def _saw(what: str) -> str:
+    """Shell for a child process that records whether it inherited the agent key."""
+    return f'bash -c \'if [ -n "${{TLC_NODE_TLS_KEY+x}}" ]; then echo "{what} saw the agent key" >> "$STUB_CALLS"; fi\''
+
+
+_INHERITED = {TLS_MODE_ENV: "agent", TLS_CERT_ENV: _TLS.certificate, TLS_KEY_ENV: _TLS.key}
+
+
+def test_a_container_holds_the_inherited_tls_back_from_everything_but_the_agent(tmp_path: Path) -> None:
+    """Run as bash with the TLS names in the container's environment: only the agent's exec gets them."""
+    layout = dataclasses.replace(
+        _ending(tmp_path), start="exec", power_off=False, inherit_env=True, log_file="", agent_log=""
+    )
+    script = _render(
+        _request(kind="cpu"),
+        layout=layout,
+        before_install=_saw("before_install") + "\n",
+        before_agent=_saw("before_agent") + "\n",
+        terminate_command=_saw("the deadline watcher") + '; echo terminate ran >> "$STUB_CALLS"',
+    )
+    assert _TLS.key not in script
+    code, out, _ = _run(tmp_path, script, **_INHERITED)
+    assert code == 0, out
+    calls = _calls_when(tmp_path, "terminate ran")
+    assert "curl " in calls and "pip install" in calls and "terminate ran" in calls, calls
+    assert "saw the agent key" not in calls, calls
+    agent = next(line for line in calls.splitlines() if line.startswith("agent "))
+    assert agent == f"agent key={_TLS.key} cert={_TLS.certificate} mode=agent", agent
+
+
+@pytest.mark.parametrize("how", ["before_agent", "SHELLOPTS"])
+def test_a_traced_container_script_never_prints_the_agent_key(tmp_path: Path, how: str) -> None:
+    layout = _local(tmp_path, inherit_env=True, log_file="", agent_log="")
+    script = _render(_request(kind="cpu"), layout=layout, before_agent="set -x" if how == "before_agent" else "")
+    stub_env = {**_INHERITED, **({"SHELLOPTS": "xtrace"} if how == "SHELLOPTS" else {})}
+    code, out, calls = _run(tmp_path, "exec 2>&1\n" + script, **stub_env)
+    assert code == 0, out
+    assert "+ stage=" in out, "the script is traced"
+    assert _TLS.key not in out
+    assert f"agent key={_TLS.key}" in calls
+
+
+def test_a_container_given_no_agent_key_holds_back_only_the_names_it_gets() -> None:
+    script = _render(_request(agent_tls=AgentTls(mode="provider")), layout=CONTAINER)
+    assert f"unset {TLS_MODE_ENV}\n" in script
+    assert f'{TLS_MODE_ENV}="$_tlc_node_tls_mode" exec ' in script and TLS_KEY_ENV not in script
+
+
+def test_the_agent_key_is_never_a_name_workers_or_copy_tools_may_inherit() -> None:
+    with pytest.raises(InvalidBootInput):
+        node_environment(_request(), worker_env=[TLS_KEY_ENV])
+    with pytest.raises(InvalidBootInput):
+        node_environment(_request(), copy_env=[TLS_CERT_ENV])

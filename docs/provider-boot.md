@@ -9,6 +9,17 @@ UTF-8 channel limit; oversize scripts fail before cloud submission. Environment 
 and the provider's `env`, in that order. Boot directives and host credential names are removed. A provider
 supplies `drop_env` for its own credentials that must never be copied. Do not add cloud names to the SDK.
 The node's own `TLC_NODE_CREDENTIAL` remains available for the agent's deliberate worker identity handoff.
+The request's `agent_tls` becomes `TLS_MODE_ENV` (`TLC_NODE_TLS_MODE`) and, in the `agent` mode, `TLS_CERT_ENV`
+and `TLS_KEY_ENV`, from `agent_tls` alone; a provider cannot set, drop or forward them. The key travels where the
+token does, and no further. A `MACHINE` script sets the three names on the agent's start command alone, not
+exported, so the install, the `before_agent` lines and the deadline watcher do not inherit the key. `CONTAINER` and
+`USER` scripts never hold its value. A container's platform environment carries it, so a `CONTAINER` script's first step
+moves the names it inherits into unexported shell variables and unsets them, and its `exec` line sets them for the
+agent: nothing the script runs inherits the key. The script's own starting environment still holds it until the
+agent replaces the script, where a process of the same user can read it, and a `bash -lc` profile runs before the
+script's first line with it exported. `render_node_agent_start` sets the three names on its `exec` line in the
+provider's ssh session. In a boot script the lines that hold or set the names run with `xtrace` off, so a
+provider's `set -x` never prints the key. See `provider-contract.md`, section 8.6.
 `TERMINATE_ENV` names the terminate command; the renderer owns it when it writes a terminate script.
 
 Pass `worker_env` and `copy_env` as separate lists of exact environment names. The SDK emits JSON arrays

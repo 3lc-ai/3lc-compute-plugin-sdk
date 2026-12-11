@@ -4,7 +4,7 @@
   "example": {
     "provider_id": "fake-node-1",
     "storage_access": "identity",
-    "agent_url": "http://fake:8800",
+    "agent_url": "https://fake:8800",
     "pricing": "spot",
     "hourly_rate": 0.5,
     "currency": "USD",

@@ -965,14 +965,78 @@ def test_what_a_method_raises_answers_its_status_code_and_sentence(exc: BaseExce
 
 def test_detail_and_remedy_are_scrubbed_of_the_plugins_secrets_and_the_requests() -> None:
     plugin = _Nodes()
-    plugin.exc = PermissionDenied("key hunter2 may not start tok-123", remedy="Grant it to hunter2 in the console.")
+    plugin.exc = PermissionDenied(
+        "key hunter2 may not start tok-123 with a2V5LTE=", remedy="Grant it to hunter2 in the console."
+    )
+    tls = {"mode": "agent", "certificate": "Y2VydA==", "key": "a2V5LTE="}
     with PluginHarness(plugin, plugin_id="nodes") as h:
-        r = h.post("/infra/nodes", json_body={"node_id": "n", "node_type": "t", "token": "tok-123"})
+        r = h.post("/infra/nodes", json_body={"node_id": "n", "node_type": "t", "token": "tok-123", "agent_tls": tls})
     assert r.status_code == 403
-    assert r.json()["detail"] == "key *** may not start ***"
+    assert r.json()["detail"] == "key *** may not start *** with ***"
     assert r.json()["remedy"] == "Grant it to *** in the console."
     assert scrub("a bbbb", ["", "bbbb"]) == "a ***"
     assert scrub("ghost t", ["t"]) == "ghost t", "a value too short to be a secret is left alone"
+
+
+class _ProxiedNodes(_Nodes):
+    """A provider whose platform ends TLS in front of the node agent."""
+
+    def capabilities(self) -> CapabilitiesResponse:
+        return CapabilitiesResponse(
+            provider="nodes",
+            display_name="Nodes",
+            ready=True,
+            nodes=NodeCapabilities(types=["t"], agent_tls="provider"),
+        )
+
+
+_AGENT_TLS = {"mode": "agent", "certificate": "Y2VydA==", "key": "a2V5LTE="}
+
+
+@pytest.mark.parametrize(
+    ("plugin", "tls", "says"),
+    [
+        (_Nodes(), None, "needs agent_tls"),
+        (_Nodes(), {"mode": "provider"}, "mode 'agent', not 'provider'"),
+        (_ProxiedNodes(), _AGENT_TLS, "mode 'provider', not 'agent'"),
+        (_Nodes(), {"mode": "plain"}, "is not one the contract defines"),
+        (_Nodes(), {"mode": "agent", "certificate": "Y2VydA==", "key": ""}, "key is not base64"),
+        (_Nodes(), {"mode": "agent", "certificate": "a\nb", "key": "a2V5"}, "certificate is not base64"),
+    ],
+)
+def test_a_node_is_created_only_with_the_agent_tls_the_provider_declares(
+    plugin: _Nodes, tls: dict[str, str] | None, says: str
+) -> None:
+    body: dict[str, Any] = {"node_id": "n", "node_type": "t", "token": "tok-123"}
+    if tls is not None:
+        body["agent_tls"] = tls
+    with PluginHarness(plugin, plugin_id="nodes") as h:
+        r = h.post("/infra/nodes", json_body=body)
+    assert r.status_code == 400 and r.json()["code"] == "invalid_request" and says in r.json()["detail"], r.text
+    assert "a2V5" not in r.text
+
+
+def test_a_node_is_created_with_the_declared_agent_tls() -> None:
+    seen: list[CreateNodeRequest] = []
+
+    class Seeing(_ProxiedNodes):
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            seen.append(request)
+            return super().create_node(request)
+
+    with PluginHarness(Seeing(), plugin_id="nodes") as h:
+        body = {"node_id": "n", "node_type": "t", "token": "tok-123", "agent_tls": {"mode": "provider", "key": "x"}}
+        assert h.post("/infra/nodes", json_body=body).status_code == 201
+    assert seen[0].agent_tls is not None and seen[0].agent_tls.to_dict() == {"mode": "provider"}
+    with PluginHarness(_Nodes(), plugin_id="nodes") as h:
+        r = h.post("/infra/nodes", json_body={**body, "agent_tls": _AGENT_TLS})
+        assert r.status_code == 201
+
+
+def test_the_agent_key_is_in_no_repr() -> None:
+    request = CreateNodeRequest.from_dict({"node_id": "n", "node_type": "t", "token": "tok", "agent_tls": _AGENT_TLS})
+    assert "a2V5LTE=" not in repr(request) and "a2V5LTE=" not in repr(request.agent_tls)
+    assert request.to_dict()["agent_tls"] == _AGENT_TLS
 
 
 def test_the_requests_own_credential_is_scrubbed_from_an_error(tmp_path: Path) -> None:

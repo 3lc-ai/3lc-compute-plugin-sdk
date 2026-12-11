@@ -774,6 +774,11 @@ One JSON example per type, as `FakeProvider` emits it, is in the SDK repository 
     never a boundary to restrict by. Answer `storage_access`: `identity`, `ambient` or `none`.
   - *`compute_spec`* is the pip requirement for the node agent, to install as one requirement.
   - *`idle_ttl_s`* of `0` or less means never.
+  - *TLS.* The `agent_url` is `https://`. By default the host sends the node a certificate and key
+    of its own in `request.agent_tls`, the shared boot puts them in the agent's environment beside
+    its token, and the agent serves TLS with them; the host pins that certificate. A platform that
+    ends TLS in front of the agent (an HTTPS proxy on a DNS name with a public certificate) declares
+    `NodeCapabilities(agent_tls="provider")` instead. See the provider contract, section 8.6.
 - **`node_state(provider_id)`** answers `pending`, `running`, `exited`, `terminated`, `gone` or
   `unknown`. An id you do not know is `gone`, not an error.
 - **`delete_node(provider_id)`** is idempotent: a repeat answers `terminated` or `gone`.

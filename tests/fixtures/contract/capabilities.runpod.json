@@ -98,7 +98,8 @@
       ],
       "storage_access": [],
       "type_connections": {},
-      "options": []
+      "options": [],
+      "agent_tls": "provider"
     },
     "storage": {
       "kind": "volume",

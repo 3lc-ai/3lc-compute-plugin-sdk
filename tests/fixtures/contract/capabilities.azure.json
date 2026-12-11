@@ -330,7 +330,8 @@
         "identity"
       ],
       "type_connections": {},
-      "options": []
+      "options": [],
+      "agent_tls": "agent"
     },
     "deployments": {
       "certificate": "machine",

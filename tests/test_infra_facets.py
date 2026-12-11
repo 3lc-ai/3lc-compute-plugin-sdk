@@ -22,6 +22,7 @@ from tlc_plugin_sdk.connections import (
 )
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
+    AgentTls,
     CapabilitiesResponse,
     Catalog,
     ConnectionNodeAccess,
@@ -244,6 +245,7 @@ def test_storage_candidates_are_names_under_the_connection(fake: Any) -> None:
 
 
 def _node(node_id: str = "n1", **more: Any) -> dict[str, Any]:
+    more.setdefault("agent_tls", AgentTls(mode="agent", certificate="Y2VydA==", key="a2V5LTE="))
     return CreateNodeRequest(
         node_id=node_id, node_type="fake-gpu", token="node-token-1", owner="ada", host_id="svc-1", **more
     ).to_dict()
@@ -272,7 +274,7 @@ def test_a_node_is_created_described_and_deleted_with_each_kind_of_connection(
     r = h.post("/infra/nodes", json_body=_node(storage_roots=[StorageRoot("fake://fake-data/p")]), headers=headers)
     assert r.status_code == 201, r.text
     created = CreateNodeResponse.from_dict(r.json())
-    assert created.provider_id == "fake-n1" and created.agent_url == "http://fake:8800"
+    assert created.provider_id == "fake-n1" and created.agent_url == "https://fake:8800"
     assert (created.storage_access, created.identity) == (storage_access, identity)
     record = plugin.nodes["fake-n1"]
     assert record["credential"] == credential and record["connection"] == ("conn-1" if headers else "")
