@@ -219,6 +219,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   or a start is under way; a refused start is a toast. An empty number field is
   left out of the body, so the model's default applies. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.
+- **A field the job needs but the check doesn't.** `Field("", json_schema_extra={"start_only": True})`
+  (or the sentence an empty one is refused with) is required by the schema and the tool, and the
+  page's start waits for it; the check runs without it, so a page can show what it found before the
+  field is filled, and `POST /check` refuses the form with the field's sentence beside the facts. A
+  start refuses it empty (`validate_request(..., to_start=True)`).
 - **A page's drawing from the check holds still.** An element marked `data-check-room` keeps its
   height while the check is asked, until the check accepts the form or nothing is asked
   (`data-check-room="answer"`: until any answer), and keeps one line's room while empty, as the

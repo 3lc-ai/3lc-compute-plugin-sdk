@@ -742,7 +742,8 @@
         return !release;
       });
     }
-    function canAsk() { return !!requestSchema && !emptyRequired(formValues(root)); }
+    // The check is asked while only fields it doesn't need (the model's start-only fields) are empty.
+    function canAsk() { return !!requestSchema && !emptyRequired(formValues(root), true); }
     function ask() {
       var mine = ++check.asked, values = formValues(root);
       if (!canAsk()) { say(mine, null); return; }
@@ -778,10 +779,13 @@
       }
       return function () { check.hearers = check.hearers.filter(function (hear) { return hear !== onVerdict; }); };
     }
-    // The first field a start waits for that is empty: one the model requires or the markup marks `required`.
-    function emptyRequired(values) {
+    // The first field a start waits for that is empty: one the model requires or the markup marks `required`; for the
+    // check (`forCheck`), not one the model marks start-only.
+    function emptyRequired(values, forCheck) {
       var required = (requestSchema && requestSchema.required) || [];
+      var props = (requestSchema && requestSchema.properties) || {};
       var waiting = formGroups(root, true).filter(function (group) {
+        if (forCheck && props[group.key] && props[group.key].start_only) return false;
         var marked = group.els.some(function (el) { return el.hasAttribute('required'); });
         return (marked || required.indexOf(group.key) >= 0) && empty(values[group.key]);
       })[0];

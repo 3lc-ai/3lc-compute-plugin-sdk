@@ -318,7 +318,7 @@ API.state.start().then(job => follow(job.job_id), error => showToast(error.messa
 
 `check` posts the form to the plugin's `/check` when the page starts and again 300 ms after each
 edit. The callback hears `null` while no answer holds for the form as it is (a field the model
-requires is empty, an answer is on its way, the request failed), with a second argument, `asking`,
+requires is empty, other than one it marks start-only, an answer is on its way, the request failed), with a second argument, `asking`,
 true while an answer is on its way, then the plugin's answer:
 `{ok: true, title, facts, page}`, or `{ok: false, problems, facts, page, text}` where `text` is the
 problems as one sentence, each field named by the `<label>` of its input, and `facts` is what the

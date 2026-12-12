@@ -145,11 +145,20 @@ def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteH
     def check(data: dict[str, Any]) -> dict[str, Any]:
         try:
             request = validate_request(model, data)
-            found = plugin.check(request)
         except RequestProblems as problems:
             return {"ok": False, "problems": problems.problems, "facts": problems.facts, "page": problems.page}
+        # The check runs without a start-only field; an empty one refuses the form beside what the check found.
+        missing = request.start_problems()
+        try:
+            found = plugin.check(request)
+        except RequestProblems as problems:
+            named = {problem["field"] for problem in problems.problems}
+            more = [problem for problem in missing if problem["field"] not in named]
+            return {"ok": False, "problems": problems.problems + more, "facts": problems.facts, "page": problems.page}
         if not isinstance(found, Checked):
             found = Checked(facts=found or {})
+        if missing:
+            return {"ok": False, "problems": missing, "facts": dict(found.facts), "page": dict(found.page)}
         title = request.title()[:200]
         return {"ok": True, "title": title, "facts": dict(found.facts), "page": dict(found.page)}
 

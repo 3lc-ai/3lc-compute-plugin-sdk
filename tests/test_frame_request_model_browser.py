@@ -359,6 +359,38 @@ def test_the_start_waits_while_the_check_is_asked_and_the_page_holds_still(brows
     page.close()
 
 
+class SaveRequest(RunRequest):
+    """Save a table."""
+
+    tool: ClassVar[str] = "save"
+    table_url: str = Field(min_length=1)
+    output_path: str = Field("", json_schema_extra={"start_only": True})
+
+
+SAVE_PAGE = """<label for="cut-table">Source</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<label for="save-output">Output</label><input id="save-output" name="output_path" required>
+<button type="button" id="cut-go" data-start>Save</button><div id="cut-why" data-start-why></div>
+<script>window.loaded = true;</script>"""
+
+
+def test_the_check_is_asked_while_only_a_field_it_doesnt_need_is_empty(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, SAVE_PAGE, model=SaveRequest)
+    frame.wait_for_function("() => window.loaded")
+    assert page.evaluate("requests") == [], "the table the check needs is empty: nothing asked"
+
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    page.wait_for_function("() => requests.length === 1")
+    assert page.evaluate("requests") == [["/api/plugins/cut/check", {"table_url": "s3://b/t", "output_path": ""}]]
+    frame.wait_for_function("() => !PLUGIN_API.state.checking()")
+    needs = "Fill in Output to enable Save."
+    assert frame.evaluate(BUTTON) == [True, needs, needs], "the start still waits for it, in the runtime's words"
+    assert errors == []
+    page.close()
+
+
 def test_a_page_opened_for_a_table_starts_with_it(browser: Any) -> None:
     page = browser.new_page()
     errors: list[str] = []

@@ -54,12 +54,35 @@ def plugin_fields(body: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in body.items() if not is_host_key(key)}
 
 
+#: The ``json_schema_extra`` key of a field a job needs but its check doesn't (:class:`RunRequest`).
+START_ONLY = "start_only"
+#: What a start says of an empty field it needs, when the field names no sentence of its own.
+FILL_IN = "Fill this in"
+
+
+def _start_only_required(schema: dict[str, Any]) -> None:
+    """List each start-only field under the schema's ``required``: a job needs it, whatever its default."""
+    required = schema.setdefault("required", [])
+    for name, prop in schema.get("properties", {}).items():
+        if isinstance(prop, dict) and prop.get(START_ONLY) and name not in required:
+            required.append(name)
+    if not required:
+        del schema["required"]
+
+
 class RunRequest(BaseModel):
     """Base of a plugin's request model: closed, and named the way its page names its fields.
 
     Subclass it with the job's fields, their defaults, bounds and descriptions; the class
     docstring says what a job does (it becomes the MCP tool's description). Fields with the
     names of host keys are refused when the class is defined.
+
+    A field the job needs but the check doesn't (where an export writes, while the check lists
+    the table's columns) is *start-only*: ``Field("", json_schema_extra={"start_only": True})``,
+    or the sentence an empty one is refused with instead of ``True``. The schema, and so the tool,
+    lists it as required; ``check()`` runs without it (empty), and ``POST /check`` then refuses
+    the form with that sentence, beside what the check found; a start refuses it empty. The page
+    asks the check while only such fields are empty.
 
     Attributes:
         tool: The MCP tool's name (letters, digits, underscores); empty for no tool.
@@ -71,7 +94,9 @@ class RunRequest(BaseModel):
     """
 
     # Closed, and text without the spaces around it: a page's field and a pasted URL often carry some.
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, json_schema_extra=lambda schema, _: _start_only_required(schema)
+    )
 
     tool: ClassVar[str] = ""
     tool_title: ClassVar[str] = ""
@@ -91,6 +116,17 @@ class RunRequest(BaseModel):
         Override it to tell two jobs apart at a glance (Split: the table and the ratio).
         """
         return ""
+
+    def start_problems(self) -> list[dict[str, str]]:
+        """The start-only fields that are empty, as problems: what a job needs before it can start."""
+        problems = []
+        for name, info in type(self).model_fields.items():
+            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+            need = extra.get(START_ONLY)
+            value = getattr(self, name)
+            if need and (value is None or value == "" or value == []):
+                problems.append({"field": name, "message": need if isinstance(need, str) else FILL_IN})
+        return problems
 
 
 @dataclass(frozen=True)
@@ -165,14 +201,23 @@ def problems_of(error: ValidationError) -> list[dict[str, str]]:
     return problems
 
 
-def validate_request(model: type[RunRequest], body: Mapping[str, Any]) -> RunRequest:
+def validate_request(model: type[RunRequest], body: Mapping[str, Any], *, to_start: bool = False) -> RunRequest:
     """Validate a run body against ``model``, host keys removed.
+
+    Args:
+        model: The plugin's request model.
+        body: The run body.
+        to_start: Refuse an empty start-only field too (:meth:`RunRequest.start_problems`), as a start does.
 
     Raises:
         RequestProblems: When the body does not satisfy the model.
 
     """
     try:
-        return model.model_validate(plugin_fields(body))
+        request = model.model_validate(plugin_fields(body))
     except ValidationError as error:
         raise RequestProblems(problems_of(error)) from None
+    missing = request.start_problems() if to_start else []
+    if missing:
+        raise RequestProblems(missing)
+    return request

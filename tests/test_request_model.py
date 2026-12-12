@@ -350,3 +350,61 @@ def test_stale_tools_reads_the_manifest_and_compares(tmp_path: Path, monkeypatch
     assert main([str(package), "--check"]) == 0
     tools = json.loads((package / "mcp-tools.json").read_text(encoding="utf-8"))["tools"]
     assert [tool["name"] for tool in tools] == ["probe"]
+
+
+class SaveRequest(RunRequest):
+    """Save a table somewhere."""
+
+    tool: ClassVar[str] = "save"
+    table_url: str = Field(min_length=1)
+    output_path: str = Field("", json_schema_extra={"start_only": "Choose where to save it"})
+    note: str = Field("", json_schema_extra={"start_only": True})
+
+
+class SavePlugin(ComputePlugin):
+    request_model = SaveRequest
+
+    def get_ui_fragment(self) -> str:
+        return "<div></div>"
+
+    def check(self, request: SaveRequest) -> Checked:
+        if request.table_url.endswith("/gone"):
+            msg = "The table can't be opened"
+            raise RequestProblems.one(msg, "table_url", page={"name": "t"})
+        return Checked(facts={"rows": 3}, page={"name": "t.csv"})
+
+    def run_job(self, ctx: JobContext) -> None:
+        ctx.output("saved", ctx.request.output_path)
+
+
+def test_a_start_only_field_is_required_by_the_schema_and_the_tool() -> None:
+    assert SaveRequest.model_json_schema()["required"] == ["table_url", "output_path", "note"]
+    assert request_tool(SaveRequest).inputSchema["required"] == ["table_url", "output_path", "note"]
+    assert CutRequest.model_json_schema().get("required") == ["table_url"], "other models as they were"
+
+
+def test_the_check_runs_without_a_start_only_field_and_refuses_it_beside_what_it_found(tmp_path: Path) -> None:
+    with PluginHarness(SavePlugin(), plugin_id="save", config_root=tmp_path) as harness:
+        empty = harness.post("/check", json_body={"table_url": "s3://p/t", "note": "n"}).json()
+        whole = harness.post("/check", json_body={"table_url": "s3://p/t", "output_path": "/x", "note": "n"}).json()
+        gone = harness.post("/check", json_body={"table_url": "s3://p/gone"}).json()
+    assert empty == {
+        "ok": False,
+        "problems": [{"field": "output_path", "message": "Choose where to save it"}],
+        "facts": {"rows": 3},
+        "page": {"name": "t.csv"},
+    }
+    assert whole["ok"] is True
+    assert gone["problems"] == [
+        {"field": "table_url", "message": "The table can't be opened"},
+        {"field": "output_path", "message": "Choose where to save it"},
+        {"field": "note", "message": "Fill this in"},
+    ]
+    assert gone["page"] == {"name": "t"}
+
+
+def test_a_start_refuses_an_empty_start_only_field(tmp_path: Path) -> None:
+    terminal = _run(tmp_path, SavePlugin(), {"table_url": "s3://p/t", "note": "n"})[-1]
+    assert terminal == {"event": "error", "message": "output_path: Choose where to save it", "job_id": "j1"}
+    events = _run(tmp_path, SavePlugin(), {"table_url": "s3://p/t", "output_path": "/x", "note": "n"})
+    assert {e["name"]: e["value"] for e in events if e["event"] == "output"}["saved"] == "/x"

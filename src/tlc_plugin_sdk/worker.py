@@ -531,7 +531,7 @@ def _take_request(plugin: ComputePlugin, ctx: JobContext) -> None:
         return
     from tlc_plugin_sdk.request import validate_request
 
-    request = validate_request(model, ctx.params)
+    request = validate_request(model, ctx.params, to_start=True)
     plugin.check(request)
     ctx.request = request
     title = request.title()

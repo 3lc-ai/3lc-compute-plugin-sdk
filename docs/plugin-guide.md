@@ -1957,6 +1957,13 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   each edit. `onVerdict(verdict, asking)` hears `null` while no answer holds for the form as it is
   (`asking` true while one is on its way), then the answer; a refusal's `text` is its problems as
   one sentence, each field named by its label. Nothing is asked while a field the model requires is
+  empty, unless only start-only fields are.
+- **A field the job needs but the check doesn't is start-only.** Export lists a table's columns and
+  suggests a file name before anyone chose where to write:
+  `output_path: str = Field("", json_schema_extra={"start_only": "Choose a folder or a file to write the export to"})`
+  (`True` for the standard "Fill this in"). The schema, and so the tool, lists it as required, and the
+  page's start waits for it as for any required field; `check()` runs with it empty, and
+  `POST /check` refuses the form with its sentence beside what the check found. A start refuses it
   empty.
 - **A line the check draws holds still.** Mark it `data-check-room`: empty, it keeps one line's
   room, and while the check is asked it keeps the height it had, until the check accepts the form

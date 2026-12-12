@@ -404,7 +404,8 @@ export interface PluginApi {
    * again 300 ms after each edit; `onVerdict` hears null while no answer holds for the form as it is (`asking` true
    * while one is on its way), then the answer, `{ok: true, title, facts, page}` or `{ok: false, problems, facts, page,
    * text}`, `text` being the problems as one sentence, each field named by its `<label>`; `facts` are what a person
-   * reads, `page` what only the page draws. Nothing is asked while a field the request model requires is empty.
+   * reads, `page` what only the page draws. Nothing is asked while a field the request model requires is empty,
+   * unless only fields it marks start-only are.
    * While it is asked, an element marked `data-check-room` keeps its height until the check accepts the form or
    * nothing is asked (`data-check-room="answer"`: until any answer). Returns a function that stops it.
    * `checking()`: whether an answer is on its way. `start()`: the plugin's job with the form as its body; resolves the
