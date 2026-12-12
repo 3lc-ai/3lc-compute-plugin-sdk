@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from tlc_plugin_sdk.contract import ComputePlugin
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.mcp import Tool, request_tool, stale_tools
-from tlc_plugin_sdk.request import HOST_KEYS, RequestProblems, RunRequest, plugin_fields, validate_request
+from tlc_plugin_sdk.request import HOST_KEYS, Checked, RequestProblems, RunRequest, plugin_fields, validate_request
 from tlc_plugin_sdk.worker import _Worker
 
 if TYPE_CHECKING:
@@ -132,13 +132,14 @@ def test_check_answers_with_the_title_and_facts_or_problems(tmp_path: Path) -> N
     with PluginHarness(CutPlugin(), plugin_id="cut", config_root=tmp_path) as harness:
         good = harness.post("/check", json_body={"table_url": "s3://p/t", "mode": "first", "first_pct": 30})
         assert good.status_code == 200
-        assert good.json() == {"ok": True, "title": "t · 30", "facts": {"rows": 10, "first": 3}}
+        assert good.json() == {"ok": True, "title": "t · 30", "facts": {"rows": 10, "first": 3}, "page": {}}
         assert "request_check" in harness.get("/health").json()["capabilities"]
         bad = harness.post("/check", json_body={"table_url": "s3://p/empty", "project_name": "p"}).json()
         assert bad == {
             "ok": False,
             "problems": [{"field": "table_url", "message": "The table has no rows"}],
             "facts": {},
+            "page": {},
         }
 
 
@@ -154,7 +155,29 @@ def test_a_refusal_carries_what_the_check_found(tmp_path: Path) -> None:
         "ok": False,
         "problems": [{"field": "table_url", "message": "The tables differ"}],
         "facts": {"differing": ["label"]},
+        "page": {},
     }
+
+
+def test_a_check_says_apart_what_people_read_and_what_only_the_page_draws(tmp_path: Path) -> None:
+    class Drawn(CutPlugin):
+        def check(self, request: CutRequest) -> Checked:
+            if request.table_url.endswith("/empty"):
+                msg = "The table has no rows"
+                raise RequestProblems.one(msg, "table_url", facts={"rows": 0}, page={"columns": ["a"]})
+            return Checked(facts={"rows": 10}, page={"columns": [["a", "int"], ["b", "str"]]})
+
+    with PluginHarness(Drawn(), plugin_id="cut", config_root=tmp_path) as harness:
+        good = harness.post("/check", json_body={"table_url": "s3://p/t"}).json()
+        bad = harness.post("/check", json_body={"table_url": "s3://p/empty"}).json()
+    assert good == {
+        "ok": True,
+        "title": "t · 50",
+        "facts": {"rows": 10},
+        "page": {"columns": [["a", "int"], ["b", "str"]]},
+    }
+    assert bad["facts"] == {"rows": 0}
+    assert bad["page"] == {"columns": ["a"]}
 
 
 def test_a_plugin_without_a_request_model_has_no_check_route(tmp_path: Path) -> None:

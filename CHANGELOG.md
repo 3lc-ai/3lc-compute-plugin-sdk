@@ -199,9 +199,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   descriptions, closed to anything else. The SDK validates every run body with it before `run_job`
   and hands the result over as `ctx.request`; a body it refuses is the job's error, one line per
   field. The host's keys (`HOST_KEYS`, and every key starting with `_`) are removed first and can't
-  be a request's fields. `POST /check` answers a body with `{"ok": true, "title": …, "facts": …}`,
-  the job's title-to-be and the plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}]}`, so a page
-  and the host can ask before a job runs. `/check` is the worker's own only for a plugin with a request model. When a job starts, its `title` output is
+  be a request's fields. `POST /check` answers a body with `{"ok": true, "title": …, "facts": …, "page": …}`,
+  the job's title-to-be and the plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}], "facts": …, "page": …}`, so a page
+  and the host can ask before a job runs. `facts` are what a person reads, on the page and on an
+  approval's card; `page` is what only the page draws (`Checked(facts=…, page=…)`, a list to choose
+  from, a name to suggest). `/check` is the worker's own only for a plugin with a request model. When a job starts, its `title` output is
   `request.title()` and its `request` output is the validated request. The plugin's page starts from
   it too: a field named as one of the model's properties gets its default and range (`minimum`,
   `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.

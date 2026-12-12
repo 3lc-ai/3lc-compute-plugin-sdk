@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from tlc_plugin_sdk.job_context import JobContext
-    from tlc_plugin_sdk.request import RunRequest
+    from tlc_plugin_sdk.request import Checked, RunRequest
 
 
 class HubPlugin(ABC):
@@ -130,7 +130,7 @@ class ComputePlugin(HubPlugin):
 
     request_model: ClassVar[type[RunRequest] | None] = None
 
-    def check(self, request: Any) -> dict[str, Any]:
+    def check(self, request: Any) -> dict[str, Any] | Checked:
         """Check a valid request against the data before anything runs; return what the page shows.
 
         Called with an instance of :attr:`request_model` by ``POST /check`` (the page, as the person
@@ -140,7 +140,9 @@ class ComputePlugin(HubPlugin):
         default finds nothing to say.
 
         Returns:
-            JSON facts for the page (Split: the rows each part gets).
+            JSON facts a person reads, on the page and on an approval's card (Split: the rows each
+            part gets); or a :class:`~tlc_plugin_sdk.request.Checked` that adds what only the page
+            draws (Export: every column with its type).
 
         """
         return {}

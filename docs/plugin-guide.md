@@ -1884,12 +1884,17 @@ class SplitterPlugin(ComputePlugin):
   column to stratify by): `RequestProblems.one(message, field)`, or a list of problems. A refusal
   the page should show more of than its sentence carries facts too:
   `RequestProblems.one(message, field, facts={...})` (Merge: the columns its tables don't share).
+- **What only the page draws is not a fact.** A list to choose from or a name to suggest means
+  nothing on an approval's card, and a wide table's columns would crowd it. Return
+  `Checked(facts={...}, page={...})` (`tlc_plugin_sdk.request`) and the card shows only the facts;
+  a refusal takes `page={...}` the same way. Export: `page` holds every column with its type and the
+  name it suggests, `facts` the rows and what it writes.
   On the page a refusal reads as the field's label, a colon and the sentence ("Split: The table has
   no categorical label column to stratify by: choose random"), so write the sentence to follow a
   label. A problem on one item of a list field (`counts.1`) reads with the list's label.
 - **Keep `check()` quick.** It runs when the page opens, after each edit, and before every tool
-  call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts"}`,
-  or `{"ok": false, "problems": [{"field", "message"}], "facts"}`.
+  call is shown for approval. `POST /api/plugins/<id>/check` answers `{"ok": true, "title", "facts", "page"}`,
+  or `{"ok": false, "problems": [{"field", "message"}], "facts", "page"}`.
 
 ### The page
 

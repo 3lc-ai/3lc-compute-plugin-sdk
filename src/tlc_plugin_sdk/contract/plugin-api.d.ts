@@ -350,8 +350,14 @@ export interface PluginResult {
 
 /** The plugin's check of its page's form (`PluginApi.state.check`). */
 export type PluginCheckVerdict =
-  | { ok: true; title?: string; facts?: Record<string, unknown> }
-  | { ok: false; problems: { field?: string; message: string }[]; text: string };
+  | { ok: true; title?: string; facts?: Record<string, unknown>; page?: Record<string, unknown> }
+  | {
+      ok: false;
+      problems: { field?: string; message: string }[];
+      text: string;
+      facts?: Record<string, unknown>;
+      page?: Record<string, unknown>;
+    };
 
 /** One field's value in `PluginApi.state.values()`. */
 export type PluginFieldValue = string | number | boolean | null | Array<string | number | null>;
@@ -396,8 +402,9 @@ export interface PluginApi {
    * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
    * `check(onVerdict)`: the plugin's `POST /check` (its request model, then its `check()`) of the form as it is, and
    * again 300 ms after each edit; `onVerdict` hears null while no answer holds for the form as it is, then the
-   * answer, `{ok: true, title, facts}` or `{ok: false, problems, text}`, `text` being the problems as one sentence,
-   * each field named by its `<label>`. Nothing is asked while a field the request model requires is empty. Returns
+   * answer, `{ok: true, title, facts, page}` or `{ok: false, problems, facts, page, text}`, `text` being the problems
+   * as one sentence, each field named by its `<label>`; `facts` are what a person reads, `page` what only the page
+   * draws. Nothing is asked while a field the request model requires is empty. Returns
    * a function that stops it. `start()`: the plugin's job with the form as its body; resolves the service's answer
    * (`{job_id, ...}`) or rejects with its reason as the error's message (`''` when it gave none).
    */

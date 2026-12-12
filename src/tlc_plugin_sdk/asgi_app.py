@@ -132,22 +132,26 @@ def request_schema_block(model: type[RunRequest]) -> str:
 def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteHandler:
     """``POST /check``: the run body through the plugin's request model, then its ``check()``.
 
-    Answers 200 either way, ``{"ok": true, "title": "...", "facts": {...}}`` (the title the job will
-    have) or ``{"ok": false, "problems": [{"field", "message"}], "facts": {...}}`` (what the check
-    found on the way to refusing, often nothing): a refused request is an answer, not a failure of
-    the route. The page calls it as the person types, the host before an approval
-    (whose card shows the title and the facts) and before it queues a run.
+    Answers 200 either way, ``{"ok": true, "title": "...", "facts": {...}, "page": {...}}`` (the
+    title the job will have) or ``{"ok": false, "problems": [{"field", "message"}], "facts": {...},
+    "page": {...}}`` (what the check found on the way to refusing, often nothing): a refused request
+    is an answer, not a failure of the route. ``facts`` are for people, ``page`` for the page only
+    (:class:`~tlc_plugin_sdk.request.Checked`). The page calls it as the person types, the host before
+    an approval (whose card shows the title and the facts) and before it queues a run.
     """
-    from tlc_plugin_sdk.request import RequestProblems, validate_request
+    from tlc_plugin_sdk.request import Checked, RequestProblems, validate_request
 
     @post("/check", status_code=200, sync_to_thread=True)
     def check(data: dict[str, Any]) -> dict[str, Any]:
         try:
             request = validate_request(model, data)
-            facts = plugin.check(request)
+            found = plugin.check(request)
         except RequestProblems as problems:
-            return {"ok": False, "problems": problems.problems, "facts": problems.facts}
-        return {"ok": True, "title": request.title()[:200], "facts": facts or {}}
+            return {"ok": False, "problems": problems.problems, "facts": problems.facts, "page": problems.page}
+        if not isinstance(found, Checked):
+            found = Checked(facts=found or {})
+        title = request.title()[:200]
+        return {"ok": True, "title": title, "facts": dict(found.facts), "page": dict(found.page)}
 
     return check
 

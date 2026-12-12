@@ -18,6 +18,7 @@ are never a request's fields, and :func:`plugin_fields` removes them before a mo
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -92,6 +93,23 @@ class RunRequest(BaseModel):
         return ""
 
 
+@dataclass(frozen=True)
+class Checked:
+    """What ``check()`` found, said apart by who reads it.
+
+    A ``check()`` that returns a plain dict answers facts only.
+
+    Attributes:
+        facts: Plain values a person reads: the page shows them, and the approval card of an
+            Assistant's call lists them (Split: the rows each part gets).
+        page: What only the page draws, never shown on the card: lists to choose from, a name to
+            suggest (Export: every column with its type).
+    """
+
+    facts: Mapping[str, Any] = field(default_factory=dict)
+    page: Mapping[str, Any] = field(default_factory=dict)
+
+
 class RequestProblems(JobFailed, ValueError):
     """A run body the plugin cannot run, with one problem per field (or for the whole request).
 
@@ -103,17 +121,30 @@ class RequestProblems(JobFailed, ValueError):
         problems: One ``{"field", "message"}`` per problem.
         facts: What the check found on the way to refusing, for the page to show beside the sentence
             (Merge: the columns its tables don't share); empty when there is nothing to show.
+        page: What only the page draws, as :attr:`Checked.page`.
     """
 
-    def __init__(self, problems: list[dict[str, str]], facts: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        problems: list[dict[str, str]],
+        facts: Mapping[str, Any] | None = None,
+        page: Mapping[str, Any] | None = None,
+    ) -> None:
         self.problems = problems
         self.facts: dict[str, Any] = dict(facts or {})
+        self.page: dict[str, Any] = dict(page or {})
         super().__init__("\n".join(_sentence(problem) for problem in problems))
 
     @classmethod
-    def one(cls, message: str, field: str = "", facts: Mapping[str, Any] | None = None) -> RequestProblems:
+    def one(
+        cls,
+        message: str,
+        field: str = "",
+        facts: Mapping[str, Any] | None = None,
+        page: Mapping[str, Any] | None = None,
+    ) -> RequestProblems:
         """A single problem: ``message`` about ``field``, or about the whole request when empty."""
-        return cls([{"field": field, "message": message}], facts)
+        return cls([{"field": field, "message": message}], facts, page)
 
 
 def _sentence(problem: Mapping[str, str]) -> str:
