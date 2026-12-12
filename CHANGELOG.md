@@ -224,6 +224,10 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   page's start waits for it; the check runs without it, so a page can show what it found before the
   field is filled, and `POST /check` refuses the form with the field's sentence beside the facts. A
   start refuses it empty (`validate_request(..., to_start=True)`).
+- **A group of radios is a choice.** The start asks for an empty one by its fieldset's `data-needs`
+  or "Choose <legend>", and a refusal names it by its legend, not by its first choice's label.
+  `request_page_problems` checks a group's values against its field's `Literal`, as a select's
+  options, takes a radio's or a checkbox's `value` as its choice, and reports a bare `checked`.
 - **A path field from its markup.** An input marked `data-source="file"` (or `folder`, `any`; with
   `data-accept`, `data-upload`, and `data-source-output` for a Save dialog) gets the SDK's chooser
   around it once the page's scripts have run, with no script of the page's own: `/ui` adds the

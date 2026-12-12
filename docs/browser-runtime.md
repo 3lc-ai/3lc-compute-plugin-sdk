@@ -302,8 +302,10 @@ reason as its title and in the element marked `data-start-why`, while a required
 field's `validationMessage`: the browser's own sentence led by the field's label, one the page or a
 component set itself as it is), the check refuses the form, or a start is under way. A start the
 service refuses is a toast. An empty table field asks for "a table", an empty table list to "Add a
-table" ("Add two or more tables" when its `min` is 2), any other field for its label to be filled
-in; `data-needs` on the field words it otherwise. A table list shorter than its `min`, or naming a
+table" ("Add two or more tables" when its `min` is 2), a group of radios in a `<fieldset>` for a
+choice of its `<legend>` ("Choose Format", or the fieldset's `data-needs`), any other field for its
+label to be filled in; `data-needs` on the field words it otherwise. A refusal names a radio group
+by its legend too. A table list shorter than its `min`, or naming a
 table that no longer exists, is not valid.
 
 Marked `data-start-each="<field>"`, the button starts one job per item of that list field, each

@@ -826,9 +826,15 @@
       if (!message) return (label || field.getAttribute('name')) + ' is not valid.';
       return label && field.validity && !field.validity.customError ? label + ': ' + message : message;
     }
+    // A field's label; a radio's, its group's: the legend of the fieldset around it.
     function labelOf(field) {
+      var set = choiceSet(field), legend = set && set.querySelector('legend');
+      if (legend) return legend.textContent.trim();
       var label = field && field.id ? root.querySelector('label[for="' + CSS.escape(field.id) + '"]') : null;
       return label ? label.textContent.trim() : '';
+    }
+    function choiceSet(field) {
+      return field && fieldKind(field) === 'radio' && field.closest ? field.closest('fieldset') : null;
     }
     // The plugin's job, with the form as its body: resolves the service's answer ({job_id, ...}), or rejects with
     // its reason as the error's message ('' when it gave none).
@@ -874,9 +880,11 @@
       var action = button.textContent.replace(/^[^\w\s]\s*/, '').trim();
       var starting = false, verdict = null, asking = false, slow = false, slowTimer = null;
       // What an empty field asks for: its own `data-needs`, a table for a table field, tables for a table list (as
-      // many as its `min`), else its label filled in.
+      // many as its `min`), for a group of choices its fieldset's `data-needs` or a choice of its legend, else its label
+      // filled in.
       function needOf(field) {
-        var min = Number(field.getAttribute('min'));
+        var min = Number(field.getAttribute('min')), set = choiceSet(field);
+        if (set) return set.getAttribute('data-needs') || 'Choose ' + labelOf(field);
         return field.getAttribute('data-needs')
           || (field.tagName === 'TLC-TABLE-FIELD' ? 'Choose a table'
             : field.tagName === 'TLC-TABLE-LIST' ? (min > 1 ? 'Add ' + countWord(min) + ' or more tables' : 'Add a table')

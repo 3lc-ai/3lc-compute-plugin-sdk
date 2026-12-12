@@ -525,3 +525,23 @@ def test_a_page_that_builds_its_own_chooser_gets_no_second_one(save_dir: Path) -
         page.frame.wait_for_function("() => document.querySelector('[data-start]').disabled")
         assert page.frame.evaluate(CHOOSERS) == [1, True, True]
         assert page.errors == []
+
+
+def test_a_group_of_radios_is_a_choice_of_the_model(ship_dir: Path) -> None:
+    page = (ship_dir / "ui.html").read_text(encoding="utf-8")
+    select = page[page.index('<select id="ship-format"') : page.index("</select>") + len("</select>")]
+    radios = (
+        '<fieldset><legend>Format</legend><input type="radio" id="ship-csv" name="format" value="csv">'
+        '<input type="radio" id="ship-xlsx" name="format" value="xlsx">'
+        '<input type="radio" id="ship-coco" name="format" value="coco"></fieldset>'
+    )
+    (ship_dir / "ui.html").write_text(page.replace(select, radios), encoding="utf-8")
+    assert request_page_problems(ship_dir) == [], "a radio's value is its choice, not a start of its own"
+    strayed = radios.replace('<input type="radio" id="ship-xlsx" name="format" value="xlsx">', "").replace(
+        'value="csv">', 'value="csv" checked>'
+    )
+    (ship_dir / "ui.html").write_text(page.replace(select, strayed), encoding="utf-8")
+    assert request_page_problems(ship_dir) == [
+        "The field format sets its own start; the model's default and range are the page's",
+        "The choices of format are ['csv', 'coco']; the model's are ['csv', 'xlsx', 'coco']",
+    ]

@@ -110,7 +110,7 @@ CUT_PAGE = """<input id="cut-table" name="table_url"><label for="cut-share">Shar
 PLUGIN_API.state.check((verdict, asking) => { verdicts.push(verdict); askings.push(asking); });</script>"""
 
 # A Hub that answers the frame's requests as Compute: the plugin's check (a share over 90 is too much; 93 is refused on
-# an item of a list, as pydantic names one) and its run.
+# an item of a list, as pydantic names one; the table no-coco refuses the format coco) and its run.
 CUT_HOST = """<!doctype html><iframe src="https://compute.test/frame?hub=https://hub.test"></iframe><script>
 window.requests = [];
 window.toasts = [];
@@ -130,6 +130,8 @@ addEventListener('message', event => {
     requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
     const checking = url.endsWith('/check');
     const answer = !checking ? runAnswer
+      : body.table_url === 's3://b/no-coco' && body.format === 'coco'
+        ? {ok: false, problems: [{field: 'format', message: 'Not this one'}]}
       : body.share === 93 ? {ok: false, problems: [{field: 'share.1', message: 'Not a number'}]}
       : body.share > 90 ? {ok: false, problems: [{field: 'share', message: 'Too much'}], facts: {why: 'over 90'}}
       : {ok: true, title: 'Cut', facts: {share: body.share}};
@@ -449,6 +451,45 @@ def test_a_field_of_another_mode_is_hidden_and_neither_sent_nor_waited_for(brows
     frame.select_option("#ship-format", "csv")
     assert frame.evaluate(SHOWN) == ["ship-csv"]
     assert frame.evaluate("document.getElementById('ship-columns').value") == "a", "what was typed is still there"
+    assert errors == []
+    page.close()
+
+
+class FormatRequest(RunRequest):
+    """Ship a table in a format."""
+
+    tool: ClassVar[str] = "ship"
+    table_url: str = Field(min_length=1)
+    format: Literal["csv", "coco"]
+
+
+RADIO_PAGE = """<label for="cut-table">Source</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<fieldset id="ship-formats"><legend>Format</legend>
+<label><input type="radio" name="format" value="csv"> CSV</label>
+<label><input type="radio" name="format" value="coco"> COCO</label></fieldset>
+<button type="button" id="cut-go" data-start>Ship</button><div id="cut-why" data-start-why></div>
+<script>window.loaded = true;</script>"""
+
+
+def test_a_group_of_choices_is_asked_for_and_named_by_its_legend(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, RADIO_PAGE, model=FormatRequest)
+    frame.wait_for_function("() => window.loaded")
+    frame.evaluate(SET, ["cut-table", "s3://b/no-coco"])
+    why = "why => document.getElementById('cut-why').textContent === why"
+    frame.wait_for_function(why, arg="Choose Format to enable Ship.")
+    frame.evaluate(
+        "() => { document.getElementById('ship-formats').setAttribute('data-needs', 'Choose a format');"
+        " document.getElementById('cut-table').dispatchEvent(new Event('input', {bubbles: true})); }"
+    )
+    frame.wait_for_function(why, arg="Choose a format to enable Ship.")
+    frame.check('input[value="coco"]')
+    frame.wait_for_function(why, arg="Format: Not this one")
+    frame.check('input[value="csv"]')
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert page.evaluate("requests.at(-1)[1]") == {"table_url": "s3://b/no-coco", "format": "csv"}
     assert errors == []
     page.close()
 

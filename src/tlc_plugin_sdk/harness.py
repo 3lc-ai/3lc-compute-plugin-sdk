@@ -638,7 +638,7 @@ def _mode_problems(html: str, model: type[RunRequest]) -> list[str]:
 
 
 _FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field|tlc-table-list)\b[^>]*>", re.IGNORECASE | re.DOTALL)
-_STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)\s*=", re.IGNORECASE)
+_STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)(?=\s*=|\s|/?>)", re.IGNORECASE)
 
 
 def request_page_problems(plugin_dir: str | Path) -> list[str]:
@@ -652,8 +652,9 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
 
     - a named field the model doesn't have, and a model field the page has no field for;
     - a field that sets its own start (``value``, ``min``, ``max``, ``maxlength``, ``checked``, a
-      ``selected`` option): the runtime gives it the model's;
-    - a ``<select>`` whose options are not the values of its field's ``Literal``, in order;
+      ``selected`` option; a radio's or a checkbox's ``value`` is its choice): the runtime gives it the model's;
+    - a ``<select>`` whose options, or a group of radios whose values, are not the values of its
+      field's ``Literal``, in order;
     - a start button whose ``data-start-each`` names no list field of the model;
     - a field the page shows in other modes (``data-modes`` under a ``data-mode-field``) than its
       model's ``when`` uses it in, and a ``data-mode-field`` the model doesn't have;
@@ -678,12 +679,20 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
     html = (manifest.source_dir / "ui.html").read_text(encoding="utf-8")
     problems: list[str] = []
     named: set[str] = set()
+    radios: dict[str, list[str]] = {}
     for tag in _FIELD_TAG.finditer(html):
         name = re.search(r'\sname\s*=\s*"([^"]*)"', tag.group())
         if name is None:
             continue
         named.add(name.group(1))
-        if _STARTS_ITSELF.search(tag.group()):
+        kind = re.search(r'\stype\s*=\s*"(radio|checkbox)"', tag.group(), re.IGNORECASE)
+        starts = _STARTS_ITSELF.findall(tag.group())
+        if kind:
+            starts = [attribute for attribute in starts if attribute.lower() != "value"]
+            choice = re.search(r'\svalue\s*=\s*"([^"]*)"', tag.group())
+            if kind.group(1).lower() == "radio" and choice:
+                radios.setdefault(name.group(1), []).append(choice.group(1))
+        if starts:
             problems.append(
                 f"The field {name.group(1)} sets its own start; the model's default and range are the page's"
             )
@@ -699,6 +708,11 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
             values = re.findall(r'<option\b[^>]*\svalue\s*=\s*"([^"]*)"', options, re.IGNORECASE)
             if choices and values != [str(choice) for choice in choices]:
                 problems.append(f"The options of {name.group(1)} are {values}; the model's are {list(choices)}")
+    for group, values in radios.items():
+        annotation = model.model_fields[group].annotation if group in model.model_fields else None
+        choices = typing.get_args(annotation) if typing.get_origin(annotation) is typing.Literal else ()
+        if choices and values != [str(choice) for choice in choices]:
+            problems.append(f"The choices of {group} are {values}; the model's are {list(choices)}")
     each = re.search(r'\sdata-start-each\s*=\s*"([^"]*)"', html)
     if each:
         field = each.group(1)
