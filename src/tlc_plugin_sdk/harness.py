@@ -34,6 +34,7 @@ import sys
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from litestar.testing import TestClient
 
     from tlc_plugin_sdk.contract import HubPlugin
+    from tlc_plugin_sdk.request import RunRequest
 
 __all__ = [
     "CredentialRequirement",
@@ -528,6 +530,113 @@ class PluginHarness:
         return self.call("POST", path, **kwargs)
 
 
+_VOID_TAGS = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "source",
+    "track",
+    "wbr",
+})
+
+
+class _PageModes(HTMLParser):
+    """Each named field of a page and the modes it is shown in, read from the ``data-modes`` around it.
+
+    Attributes:
+        modes: Per field, per mode field, the values the page shows it for: ``{name: [{"format": {"csv"}}]}``,
+            one entry per element of that name.
+        mode_fields: The fields named by ``data-mode-field``.
+
+    A ``data-modes`` with no ``data-mode-field`` around it is the page's own, as it is the runtime's.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, dict[str, str]]] = []
+        self.modes: dict[str, list[dict[str, set[str]]]] = {}
+        self.mode_fields: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._element(tag, {key: value or "" for key, value in attrs}, closed=tag in _VOID_TAGS)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._element(tag, {key: value or "" for key, value in attrs}, closed=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+    def _element(self, tag: str, attrs: dict[str, str], *, closed: bool) -> None:
+        chain = [*self.stack, (tag, attrs)]
+        if "data-mode-field" in attrs:
+            self.mode_fields.add(attrs["data-mode-field"])
+        if tag in {"input", "select", "textarea", "tlc-table-field", "tlc-table-list"} and attrs.get("name"):
+            shown: dict[str, set[str]] = {}
+            for index, (_, at) in enumerate(chain):
+                holder = next((h for _, h in reversed(chain[: index + 1]) if "data-mode-field" in h), None)
+                if "data-modes" not in at or holder is None:
+                    continue
+                key, values = holder["data-mode-field"], set(at["data-modes"].split())
+                shown[key] = shown[key] & values if key in shown else values
+            self.modes.setdefault(attrs["name"], []).append(shown)
+        if not closed:
+            self.stack.append((tag, attrs))
+
+
+def _mode_problems(html: str, model: type[RunRequest]) -> list[str]:
+    """Where the page shows a field in other modes than its model's ``when`` uses it in."""
+    import typing
+
+    from tlc_plugin_sdk.request import _or, _when
+
+    page = _PageModes()
+    page.feed(html)
+    problems = [
+        f"data-mode-field names {key}, which the request model doesn't have"
+        for key in sorted(page.mode_fields - set(model.model_fields))
+    ]
+
+    def choices(key: str) -> set[str] | None:
+        info = model.model_fields.get(key)
+        annotation = info.annotation if info else None
+        return (
+            {str(choice) for choice in typing.get_args(annotation)}
+            if typing.get_origin(annotation) is typing.Literal
+            else None
+        )
+
+    for name, info in model.model_fields.items():
+        used = {key: {str(value) for value in values} for key, values in _when(info).items()}
+        for shown in page.modes.get(name, []):
+            for key in sorted(set(shown) | set(used)):
+                every = choices(key)
+                on_page, in_model = shown.get(key, every), used.get(key, every)
+                if on_page == in_model:
+                    continue
+
+                def where(values: set[str] | None, key: str = key, every: set[str] | None = every) -> str:
+                    return (
+                        f"for every {key}"
+                        if values is None or values == every
+                        else f"when {key} is {_or(sorted(values))}"
+                    )
+
+                problem = f"The page shows {name} {where(on_page)}; the request model uses it {where(in_model)}"
+                if problem not in problems:
+                    problems.append(problem)
+    return problems
+
+
 _FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field|tlc-table-list)\b[^>]*>", re.IGNORECASE | re.DOTALL)
 _STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)\s*=", re.IGNORECASE)
 
@@ -546,6 +655,8 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
       ``selected`` option): the runtime gives it the model's;
     - a ``<select>`` whose options are not the values of its field's ``Literal``, in order;
     - a start button whose ``data-start-each`` names no list field of the model;
+    - a field the page shows in other modes (``data-modes`` under a ``data-mode-field``) than its
+      model's ``when`` uses it in, and a ``data-mode-field`` the model doesn't have;
     - a tool file (``[mcp] tools``) that is not what the model writes.
 
     Args:
@@ -597,6 +708,7 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
             problems.append(f"{named_by}, which the request model doesn't have")
         elif "array" not in {schema.get("type"), *(part.get("type") for part in schema.get("anyOf", []))}:
             problems.append(f"{named_by}, which is not a list in the request model")
+    problems += _mode_problems(html, model)
     problems += [
         f"The page has a field {name} the request model doesn't" for name in sorted(named - set(model.model_fields))
     ]

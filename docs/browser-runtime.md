@@ -308,6 +308,25 @@ says how many had started. The check and the tool still take the whole list, so 
 every item its body names and only the page splits a start. `request_page_problems` reports a
 `data-start-each` that names no list field of the model.
 
+Fields that only some modes use sit in an element marked with those modes, under an element that
+names the mode field:
+
+```html
+<form data-mode-field="format">
+  <select name="format">…</select>
+  <div class="form-group" data-modes="csv xlsx">…the columns…</div>
+  <p class="form-help" data-modes="yolo">A folder: the dataset's YAML, images and labels go in it.</p>
+</form>
+```
+
+An element marked `data-modes` shows only while the mode field has one of its values, whatever
+display the page gives it, and the fields in it are left out of `API.state.values()`, of the fields
+the start waits for, and of the validity it checks. What a person typed in them stays, and is kept,
+for when the mode comes back. Marks inside marks narrow: a field shows when every mark around it
+holds. A `data-modes` with no `data-mode-field` around it is left to the page. The request model
+names the same modes (`when`, in the plugin guide), and `request_page_problems` reports where the
+page and the model disagree.
+
 A page that shows what the check found listens to it, and one that starts its job another way
 calls `start` itself:
 

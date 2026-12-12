@@ -408,3 +408,63 @@ def test_a_start_refuses_an_empty_start_only_field(tmp_path: Path) -> None:
     assert terminal == {"event": "error", "message": "output_path: Choose where to save it", "job_id": "j1"}
     events = _run(tmp_path, SavePlugin(), {"table_url": "s3://p/t", "output_path": "/x", "note": "n"})
     assert {e["name"]: e["value"] for e in events if e["event"] == "output"}["saved"] == "/x"
+
+
+class ShipRequest(RunRequest):
+    """Ship a table in a format."""
+
+    tool: ClassVar[str] = "ship"
+    format: Literal["csv", "xlsx", "coco"]
+    columns: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"when": {"format": ["csv", "xlsx"]}, "required_in_mode": "Tick at least one column"},
+        description="The columns to write",
+    )
+    separator: Literal[",", ";"] = Field(",", json_schema_extra={"when": {"format": "csv"}})
+    name: str = Field("", json_schema_extra={"when": {"format": ["coco"]}, "required_in_mode": True})
+    output_path: str = Field("", json_schema_extra={"when": {"format": ["coco"]}, "start_only": True})
+
+
+def test_a_field_outside_its_modes_is_dropped_before_it_is_validated() -> None:
+    request = ShipRequest.model_validate({"format": "coco", "columns": ["a"], "separator": "|", "name": "n"})
+    assert (request.columns, request.separator) == ([], ","), "another mode's value neither refuses nor arrives"
+    request = ShipRequest.model_validate({"format": "csv", "columns": ["a"], "separator": ";", "name": "n"})
+    assert (request.columns, request.separator, request.name) == (["a"], ";", "")
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(ShipRequest, {"format": "csv", "columns": ["a"], "separator": "|"})
+    assert [problem["field"] for problem in caught.value.problems] == ["separator"], "in its mode, it is validated"
+
+
+def test_a_field_its_modes_require_is_refused_empty_only_there() -> None:
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(ShipRequest, {"format": "xlsx"})
+    assert caught.value.problems == [{"field": "columns", "message": "Tick at least one column"}]
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(ShipRequest, {"format": "coco"})
+    assert caught.value.problems == [{"field": "name", "message": "Fill this in"}]
+    assert validate_request(ShipRequest, {"format": "coco", "name": "n"}).columns == []
+
+
+def test_a_start_only_field_outside_its_modes_is_not_asked_for() -> None:
+    request = validate_request(ShipRequest, {"format": "csv", "columns": ["a"]}, to_start=True)
+    assert request.output_path == ""
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(ShipRequest, {"format": "coco", "name": "n"}, to_start=True)
+    assert caught.value.problems == [{"field": "output_path", "message": "Fill this in"}]
+
+
+def test_the_tool_says_each_fields_modes() -> None:
+    properties = request_tool(ShipRequest).inputSchema["properties"]
+    assert properties["columns"]["description"] == (
+        "The columns to write. Only when format is csv or xlsx, and required then."
+    )
+    assert properties["separator"]["description"] == "Only when format is csv."
+    assert properties["name"]["description"] == "Only when format is coco, and required then."
+    assert "description" not in properties["format"]
+
+
+def test_a_mode_naming_no_field_of_the_model_is_refused_when_the_class_is_defined() -> None:
+    with pytest.raises(TypeError, match="names no field"):
+
+        class Wrong(RunRequest):
+            columns: list[str] = Field(default_factory=list, json_schema_extra={"when": {"fromat": ["csv"]}})

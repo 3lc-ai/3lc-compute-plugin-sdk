@@ -779,15 +779,17 @@
       }
       return function () { check.hearers = check.hearers.filter(function (hear) { return hear !== onVerdict; }); };
     }
-    // The first field a start waits for that is empty: one the model requires or the markup marks `required`; for the
-    // check (`forCheck`), not one the model marks start-only.
+    // The first field a start waits for that is empty: one the model requires (in its modes, for a field of some
+    // modes) or the markup marks `required`; for the check (`forCheck`), not one the model marks start-only. A field
+    // outside the form's modes waits for nothing.
     function emptyRequired(values, forCheck) {
       var required = (requestSchema && requestSchema.required) || [];
       var props = (requestSchema && requestSchema.properties) || {};
       var waiting = formGroups(root, true).filter(function (group) {
-        if (forCheck && props[group.key] && props[group.key].start_only) return false;
+        var prop = props[group.key] || {};
+        if (forCheck && prop.start_only) return false;
         var marked = group.els.some(function (el) { return el.hasAttribute('required'); });
-        return (marked || required.indexOf(group.key) >= 0) && empty(values[group.key]);
+        return (marked || prop.required_in_mode || required.indexOf(group.key) >= 0) && empty(values[group.key]);
       })[0];
       return waiting ? waiting.els[0] : null;
     }
@@ -877,8 +879,9 @@
       function blocker() {
         var waiting = emptyRequired(formValues(root));
         if (waiting) return needOf(waiting) + ' to enable ' + action + '.';
+        var inMode = inModes(root);
         var invalid = fieldsIn(root).filter(function (el) {
-          return typeof el.checkValidity === 'function' && !el.checkValidity();
+          return inMode(el) && typeof el.checkValidity === 'function' && !el.checkValidity();
         })[0];
         if (invalid) return invalidity(invalid);
         return verdict && verdict.ok === false ? verdict.text : '';
@@ -1381,16 +1384,69 @@
     });
   }
 
-  // The page's fields by key, in document order: [{key, els}]. `named`: only those with a `name`, the run body's keys.
+  // The page's fields by key, in document order: [{key, els}]. `named`: only those with a `name` and in the form's
+  // modes (`inModes`), the run body's keys. Otherwise every field, so the kept form keeps what a person typed in a
+  // field of another mode.
   function formGroups(root, named) {
-    var groups = [], byKey = {};
+    var groups = [], byKey = {}, inMode = named ? inModes(root) : null;
     fieldsIn(root).forEach(function (el) {
       var key = el.getAttribute('name') || (named ? '' : el.id);
-      if (!key) return;
+      if (!key || (inMode && !inMode(el))) return;
       if (!byKey[key]) { byKey[key] = { key: key, els: [] }; groups.push(byKey[key]); }
       byKey[key].els.push(el);
     });
     return groups;
+  }
+
+  // Fields per mode: an element marked `data-modes="csv xlsx"` is used only while the field named by the
+  // `data-mode-field` of the element around it ("format") has one of those values. Outside its modes it is hidden,
+  // and the fields in it are left out of the run body, the fields a start waits for, and the validity it checks; what
+  // a person typed in them stays, for when the mode comes back. The request model drops such fields the same way. A
+  // `data-modes` with no `data-mode-field` around it is the page's own.
+  var MODED = '[data-mode-field] [data-modes], [data-mode-field][data-modes]';
+  function inModes(root) {
+    if (!root.querySelector(MODED)) return function () { return true; };
+    var values = {};
+    function valueOf(name) {
+      if (!Object.prototype.hasOwnProperty.call(values, name)) {
+        var els = Array.prototype.filter.call(root.querySelectorAll('[name="' + CSS.escape(name) + '"]'), isField);
+        var value = els.length ? readGroup(els) : null;
+        values[name] = value === null || Array.isArray(value) ? '' : String(value);
+      }
+      return values[name];
+    }
+    return function (el) {
+      for (var at = el.closest('[data-modes]'); at && root.contains(at); at = at.parentElement && at.parentElement.closest('[data-modes]')) {
+        var holder = at.closest('[data-mode-field]');
+        var modes = String(at.getAttribute('data-modes')).split(/\s+/);
+        if (holder && modes.indexOf(valueOf(holder.getAttribute('data-mode-field'))) < 0) return false;
+      }
+      return true;
+    };
+  }
+
+  function showModes(root) {
+    var inMode = inModes(root);
+    Array.prototype.forEach.call(root.querySelectorAll(MODED), function (el) {
+      var shown = inMode(el);
+      if (el.hidden === shown) el.hidden = !shown;
+    });
+  }
+
+  function wireModes(root) {
+    if (!root.querySelector(MODED)) return;
+    // Hidden whatever display the page gives the element.
+    var style = document.createElement('style');
+    style.textContent = MODED.split(', ').map(function (rule) { return rule + '[hidden]'; }).join(', ') + '{display:none!important}';
+    document.head.appendChild(style);
+    function onEdit() { showModes(root); }
+    root.addEventListener('input', onEdit, true);
+    root.addEventListener('change', onEdit, true);
+    onDispose(function () {
+      root.removeEventListener('input', onEdit, true);
+      root.removeEventListener('change', onEdit, true);
+    });
+    showModes(root);
   }
 
   function selectedValues(el) {
@@ -1632,9 +1688,11 @@
       applyRequestModel(root);
       placeLaunched(root, init.context);
       placeIcon(root, init.icon);
+      wireModes(root);
       if (init.layout !== 'fill') reportHeight(root);
       return runScripts(root).then(function () {
         if (disposed) return;
+        showModes(root);
         wireStart();
         keepForm(root, init);
         if (!toolsSaid) sayTools();

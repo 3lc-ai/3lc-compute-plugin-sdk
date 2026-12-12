@@ -224,6 +224,12 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   page's start waits for it; the check runs without it, so a page can show what it found before the
   field is filled, and `POST /check` refuses the form with the field's sentence beside the facts. A
   start refuses it empty (`validate_request(..., to_start=True)`).
+- **Fields per mode.** `json_schema_extra={"when": {"format": ["csv", "xlsx"]}}` on a request field
+  names the modes that use it: a request drops it in other modes before it is validated, and the
+  tool's description says when it applies. `"required_in_mode"` beside it requires it there. On the
+  page, an element marked `data-modes="csv xlsx"` under one marked `data-mode-field="format"` shows
+  only in those modes, and its fields are then neither sent nor waited for; what was typed in them
+  stays. `request_page_problems` reports where the page's modes and the model's disagree.
 - **A page's drawing from the check holds still.** An element marked `data-check-room` keeps its
   height while the check is asked, until the check accepts the form or nothing is asked
   (`data-check-room="answer"`: until any answer), and keeps one line's room while empty, as the

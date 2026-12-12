@@ -391,6 +391,68 @@ def test_the_check_is_asked_while_only_a_field_it_doesnt_need_is_empty(browser: 
     page.close()
 
 
+class ShipRequest(RunRequest):
+    """Ship a table in a format."""
+
+    tool: ClassVar[str] = "ship"
+    table_url: str = Field(min_length=1)
+    format: Literal["csv", "coco"] = "csv"
+    columns: str = Field("", json_schema_extra={"when": {"format": ["csv"]}, "required_in_mode": True})
+    limit: int | None = Field(None, ge=5, json_schema_extra={"when": {"format": ["csv"]}})
+
+
+SHIP_PAGE = """<form data-mode-field="format">
+<label for="cut-table">Source</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<label for="ship-format">Format</label>
+<select id="ship-format" name="format"><option value="csv">CSV</option><option value="coco">COCO</option></select>
+<div id="ship-csv" class="form-group" style="display: flex" data-modes="csv">
+  <label for="ship-columns">Columns</label><input id="ship-columns" name="columns">
+  <label for="ship-limit">Limit</label><input type="number" id="ship-limit" name="limit">
+</div>
+<p id="ship-coco" data-modes="coco">COCO writes one file.</p>
+<button type="button" id="cut-go" data-start>Ship</button><div id="cut-why" data-start-why></div>
+</form><script>window.loaded = true;</script>"""
+
+SHOWN = "() => ['ship-csv', 'ship-coco'].filter(id => document.getElementById(id).offsetParent !== null)"
+
+
+def test_a_field_of_another_mode_is_hidden_and_neither_sent_nor_waited_for(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, SHIP_PAGE, model=ShipRequest)
+    frame.wait_for_function("() => window.loaded")
+    assert frame.evaluate(SHOWN) == ["ship-csv"], "the model's default mode, whatever display the page gives it"
+
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    needs = "Fill in Columns to enable Ship."
+    frame.wait_for_function("needs => document.getElementById('cut-why').textContent === needs", arg=needs)
+    assert page.evaluate("requests") == [], "required in its mode: the check waits for it as for any required field"
+
+    frame.evaluate(SET, ["ship-limit", "2"])
+    frame.evaluate(SET, ["ship-columns", "a"])
+    page.wait_for_function("() => requests.length === 1")
+    assert page.evaluate("requests[0][1]") == {"table_url": "s3://b/t", "format": "csv", "columns": "a", "limit": 2}
+    frame.wait_for_function("() => !PLUGIN_API.state.checking()")
+    assert frame.evaluate(BUTTON)[0] is True, "a field of the mode in use is not valid"
+
+    frame.select_option("#ship-format", "coco")
+    assert frame.evaluate(SHOWN) == ["ship-coco"]
+    page.wait_for_function("() => requests.length === 2")
+    assert page.evaluate("requests[1][1]") == {"table_url": "s3://b/t", "format": "coco"}
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert frame.evaluate(BUTTON) == [False, "", ""], "a hidden field neither waits nor blocks"
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("requests.at(-1)[1]") == {"table_url": "s3://b/t", "format": "coco"}
+
+    frame.select_option("#ship-format", "csv")
+    assert frame.evaluate(SHOWN) == ["ship-csv"]
+    assert frame.evaluate("document.getElementById('ship-columns').value") == "a", "what was typed is still there"
+    assert errors == []
+    page.close()
+
+
 def test_a_page_opened_for_a_table_starts_with_it(browser: Any) -> None:
     page = browser.new_page()
     errors: list[str] = []

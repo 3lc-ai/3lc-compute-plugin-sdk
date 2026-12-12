@@ -140,6 +140,42 @@ _EACH_PAGE = """<label for="imp-dataset">Dataset</label><input type="text" id="i
 <button type="button" data-start data-start-each="splits">Import</button><p data-start-why></p>"""
 
 
+# A plugin that ships a table in a format, with fields only some formats use.
+_SHIP_PLUGIN = '''
+from typing import Any, Literal
+
+from pydantic import Field
+from tlc_plugin_sdk.contract import ComputePlugin
+from tlc_plugin_sdk.request import RunRequest
+
+
+class ShipRequest(RunRequest):
+    """Ship a table in a format."""
+
+    tool = "ship"
+    table_url: str = Field(min_length=1, description="The table")
+    format: Literal["csv", "xlsx", "coco"] = "csv"
+    columns: str = Field("", json_schema_extra={"when": {"format": ["csv", "xlsx"]}, "required_in_mode": True})
+    separator: str = Field(",", json_schema_extra={"when": {"format": ["csv"]}})
+
+
+class ShipPlugin(ComputePlugin):
+    request_model = ShipRequest
+
+    def check(self, request: ShipRequest) -> dict[str, Any]:
+        return {}
+'''
+
+_SHIP_PAGE = """<form data-mode-field="format">
+<label for="ship-table">Table</label><tlc-table-field id="ship-table" name="table_url"></tlc-table-field>
+<select id="ship-format" name="format"><option value="csv">CSV</option><option value="xlsx">Excel</option>
+<option value="coco">COCO</option></select>
+<div data-modes="csv xlsx coco"><div data-modes="csv xlsx"><input id="ship-columns" name="columns"></div>
+<p data-modes="csv"><input id="ship-separator" name="separator"/></p></div>
+<button type="button" data-start>Ship</button><p data-start-why></p>
+</form>"""
+
+
 def _write_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, plugin: tuple[str, str], page: str
 ) -> Path:
@@ -174,6 +210,12 @@ def each_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
 def join_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
     name = f"tlc_plugin_join_{abs(hash(request.node.name))}"
     return _write_plugin(tmp_path, monkeypatch, name, ("JoinPlugin", _JOIN_PLUGIN), _JOIN_PAGE)
+
+
+@pytest.fixture
+def ship_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
+    name = f"tlc_plugin_ship_{abs(hash(request.node.name))}"
+    return _write_plugin(tmp_path, monkeypatch, name, ("ShipPlugin", _SHIP_PLUGIN), _SHIP_PAGE)
 
 
 def test_a_job_runs_as_a_worker_runs_it(plugin_dir: Path) -> None:
@@ -387,3 +429,22 @@ def test_a_start_marked_each_refused_part_way_says_how_many_started(each_dir: Pa
         _start(page)
         assert [body["splits"] for body in page.started()] == ["train", "val"], "the refusal stopped the rest"
         assert page.toasts() == [("Started 1 of 3 jobs. No room", "error")]
+
+
+def test_the_modes_a_page_shows_a_field_in_are_the_modes_its_model_uses_it_in(ship_dir: Path) -> None:
+    assert request_page_problems(ship_dir) == []
+    page = (ship_dir / "ui.html").read_text(encoding="utf-8")
+    strayed = (
+        page
+        .replace('<div data-modes="csv xlsx">', '<div data-modes="csv">')
+        .replace('<p data-modes="csv">', '<p data-modes="csv xlsx">')
+        .replace("</form>", '</form><p data-modes="coco">A file.</p>')
+    )
+    # The <p> outside the form is the page's own: no data-mode-field is around it.
+    (ship_dir / "ui.html").write_text(strayed, encoding="utf-8")
+    assert request_page_problems(ship_dir) == [
+        "The page shows columns when format is csv; the request model uses it when format is csv or xlsx",
+        "The page shows separator when format is csv or xlsx; the request model uses it when format is csv",
+    ]
+    (ship_dir / "ui.html").write_text(page.replace('data-mode-field="format"', 'data-mode-field="kind"'), "utf-8")
+    assert request_page_problems(ship_dir)[0] == "data-mode-field names kind, which the request model doesn't have"

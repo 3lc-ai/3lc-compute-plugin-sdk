@@ -17,11 +17,13 @@ are never a request's fields, and :func:`plugin_fields` removes them before a mo
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ModelWrapValidatorHandler, ValidationError, model_validator
+from pydantic.fields import FieldInfo
+from pydantic_core import InitErrorDetails, PydanticCustomError, PydanticUndefined
 
 from tlc_plugin_sdk.job_context import JobFailed
 
@@ -56,16 +58,53 @@ def plugin_fields(body: Mapping[str, Any]) -> dict[str, Any]:
 
 #: The ``json_schema_extra`` key of a field a job needs but its check doesn't (:class:`RunRequest`).
 START_ONLY = "start_only"
+#: The ``json_schema_extra`` key of a field only some modes use: the mode field's name and the values it is used
+#: for, ``{"when": {"format": ["csv", "xlsx"]}}`` (:class:`RunRequest`).
+WHEN = "when"
+#: Beside :data:`WHEN`, a field its modes require: ``True``, or the sentence an empty one is refused with.
+REQUIRED_IN_MODE = "required_in_mode"
 #: What a start says of an empty field it needs, when the field names no sentence of its own.
 FILL_IN = "Fill this in"
 
 
-def _start_only_required(schema: dict[str, Any]) -> None:
-    """List each start-only field under the schema's ``required``: a job needs it, whatever its default."""
+def _extra(info: FieldInfo) -> Mapping[str, Any]:
+    return info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+
+
+def _modes(when: Mapping[str, Any]) -> dict[str, list[Any]]:
+    """A ``when``: each mode field's name and the values the field is used for, one value as a list of one."""
+    return {key: list(values) if isinstance(values, list | tuple) else [values] for key, values in when.items()}
+
+
+def _when(info: FieldInfo) -> dict[str, list[Any]]:
+    """A field's modes; empty for a field every mode uses."""
+    return _modes(_extra(info).get(WHEN) or {})
+
+
+def _empty(value: object) -> bool:
+    return value is None or value == "" or value == []
+
+
+def _or(values: list[Any]) -> str:
+    words = [str(value) for value in values]
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} or {words[-1]}"
+
+
+def _finish_schema(schema: dict[str, Any]) -> None:
+    """List each start-only field under the schema's ``required``, and say a mode's field's modes in its description."""
     required = schema.setdefault("required", [])
     for name, prop in schema.get("properties", {}).items():
-        if isinstance(prop, dict) and prop.get(START_ONLY) and name not in required:
+        if not isinstance(prop, dict):
+            continue
+        if prop.get(START_ONLY) and name not in required:
             required.append(name)
+        when = prop.get(WHEN)
+        if isinstance(when, dict) and when:
+            modes = " and ".join(f"{key} is {_or(values)}" for key, values in _modes(when).items())
+            then = ", and required then" if prop.get(REQUIRED_IN_MODE) else ""
+            said = str(prop.get("description", "")).rstrip()
+            stop = "" if not said or said.endswith((".", "!", "?")) else "."
+            prop["description"] = f"{said}{stop} Only when {modes}{then}.".lstrip()
     if not required:
         del schema["required"]
 
@@ -84,6 +123,13 @@ class RunRequest(BaseModel):
     the form with that sentence, beside what the check found; a start refuses it empty. The page
     asks the check while only such fields are empty.
 
+    A field only some modes use names them: ``Field("", json_schema_extra={"when": {"format":
+    ["csv", "xlsx"]}})``, the mode field and its values. A request drops such a field outside its
+    modes before it is validated, so a value left in it neither refuses nor reaches the job; the
+    tool's description says the modes. ``"required_in_mode": True`` beside it (or the sentence an
+    empty one is refused with) requires it in its modes. The page shows the field's container only
+    in those modes (``data-modes``) and sends it only then.
+
     Attributes:
         tool: The MCP tool's name (letters, digits, underscores); empty for no tool.
         tool_title: The tool's title, as a person reads it in an approval.
@@ -95,7 +141,7 @@ class RunRequest(BaseModel):
 
     # Closed, and text without the spaces around it: a page's field and a pasted URL often carry some.
     model_config = ConfigDict(
-        extra="forbid", str_strip_whitespace=True, json_schema_extra=lambda schema, _: _start_only_required(schema)
+        extra="forbid", str_strip_whitespace=True, json_schema_extra=lambda schema, _: _finish_schema(schema)
     )
 
     tool: ClassVar[str] = ""
@@ -109,6 +155,46 @@ class RunRequest(BaseModel):
         if taken:
             msg = f"{cls.__name__} names host keys as fields: {', '.join(taken)}"
             raise TypeError(msg)
+        for name, info in cls.model_fields.items():
+            when = _extra(info).get(WHEN)
+            if when is None:
+                continue
+            if not isinstance(when, dict) or not when or set(when) - set(cls.model_fields):
+                msg = f"{cls.__name__}.{name}'s {WHEN} names no field of the model: {when!r}"
+                raise TypeError(msg)
+
+    @classmethod
+    def _used(cls, name: str, value_of: Callable[[str], Any]) -> bool:
+        """Whether the field ``name`` is used in the modes ``value_of`` reads; an unknown name is left to the model."""
+        info = cls.model_fields.get(name)
+        return info is None or all(value_of(key) in values for key, values in _when(info).items())
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _fields_per_mode(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        """Drop the fields the request's modes don't use, validate, then refuse an empty field its modes require."""
+        if isinstance(data, Mapping):
+            given = data
+
+            def value_of(key: str) -> Any:
+                if key in given:
+                    return given[key]
+                default = cls.model_fields[key].get_default(call_default_factory=True)
+                return None if default is PydanticUndefined else default
+
+            data = {key: value for key, value in given.items() if cls._used(key, value_of)}
+        request = handler(data)
+        empty = []
+        for name, info in cls.model_fields.items():
+            need = _extra(info).get(REQUIRED_IN_MODE)
+            value = getattr(request, name)
+            if need and _empty(value) and cls._used(name, lambda key: getattr(request, key)):
+                sentence = need if isinstance(need, str) else FILL_IN
+                kind = PydanticCustomError("required_in_mode", "{sentence}", {"sentence": sentence})
+                empty.append(InitErrorDetails(type=kind, loc=(name,), input=value))
+        if empty:
+            raise ValidationError.from_exception_data(cls.__name__, empty)
+        return request
 
     def title(self) -> str:
         """The job's name on its card and in the Queue; empty leaves the plugin's name.
@@ -121,10 +207,8 @@ class RunRequest(BaseModel):
         """The start-only fields that are empty, as problems: what a job needs before it can start."""
         problems = []
         for name, info in type(self).model_fields.items():
-            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
-            need = extra.get(START_ONLY)
-            value = getattr(self, name)
-            if need and (value is None or value == "" or value == []):
+            need = _extra(info).get(START_ONLY)
+            if need and _empty(getattr(self, name)) and self._used(name, lambda key: getattr(self, key)):
                 problems.append({"field": name, "message": need if isinstance(need, str) else FILL_IN})
         return problems
 

@@ -1974,8 +1974,16 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   and an empty one is left out, so the model's default applies). The job names itself
   (`title()`), and `<tlc-job-list>` shows it from the first second. A page that starts its job
   some other way calls `API.state.start()`, which rejects with the service's reason.
-- **A field that only some modes use** stays in the form and is shown or hidden by the page; the
-  model ignores what its mode doesn't read, or says why it needs it.
+- **A field that only some modes use names them**, in the model and on the page.
+  `columns: list[str] = Field(default_factory=list, json_schema_extra={"when": {"format": ["csv", "xlsx"]}})`:
+  a request drops the field in other formats before it is validated, so a value left in it neither
+  refuses nor reaches the job, and the tool's description says "Only when format is csv or xlsx".
+  `"required_in_mode": True` beside it (or the sentence an empty one is refused with) requires it in
+  those modes, in the model and on the page. The page puts the field in an element marked
+  `data-modes="csv xlsx"`, under one marked `data-mode-field="format"`: the runtime shows it only in
+  those formats and sends it only then. `request_page_problems` reports a field the page shows in
+  other modes than its `when`. A mode the check decides (a task found in the data) is the page's to
+  draw.
 
 See the [browser runtime](browser-runtime.md) for `state.values`, `state.check` and `state.start`.
 
