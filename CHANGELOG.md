@@ -285,6 +285,10 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 
 ### Fixed
 
+- A job a page starts no longer carries the project the page was opened in: the job starter
+  (`PluginJobs.start`, `PLUGIN_API.state.start`) leaves the project to the Hub, which takes it from
+  the job's tables first. A Split of a table of project B, started from a page opened in project A,
+  listed under A.
 - A stopped job is reported stopped, not failed, when it ends by raising: its host requests are refused
   once it is stopped, so a job waiting on the host when the stop came ended as a `RuntimeError`.
 - Explicit host wheel failures stop boot instead of selecting another build. Host secrets and

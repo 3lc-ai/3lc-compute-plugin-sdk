@@ -2937,8 +2937,10 @@ The Hub's project page shows a job in its **Queue & Progress** panel only when t
 3LC project. The host resolves it once, when the run starts, in this order — nothing comes from the browser
 address:
 
-1. `project_name` in the run body. The SDK's job starter sets it from the launch context; a plugin that knows
-   the project can set it explicitly, and an explicit value always wins.
+1. `project_name` in the run body. A plugin that knows the project sets it, and an explicit value always
+   wins. A page's start that names none gets one from the Hub: the project of the tables in the fields the
+   plugin declares under `data_inputs`, else the project the page was opened in. A Split of a table of
+   project B, started from a page opened in project A, is B's job.
 2. Any table or run URL in the body. The Object Service lays projects out as `…/projects/<project>/…`, so an
    inline config with `train_table_url` names its project by itself.
 3. The plugin's saved project config. A body that carries only `project_id` refers to a record the plugin
