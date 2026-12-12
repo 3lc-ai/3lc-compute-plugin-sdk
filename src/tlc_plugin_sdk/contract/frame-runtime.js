@@ -991,12 +991,14 @@
       layout: { mode: init.layout === 'fill' ? 'fill' : 'flow' },
       format: { date: formatLocalDate, tableName: tableName },
       ui: { toast: toast, confirm: confirm },
-      // The page's named fields as a run body (their names are the body's keys), the plugin's check of them, and the
-      // job they start.
+      // The page's named fields as a run body (their names are the body's keys), a field set as a person sets it, the
+      // plugin's check of them, and the job they start.
       state: {
         values: function () { return formValues(root); }, check: checkForm, start: startJob,
+        set: function (name, value) { return setField(root, name, value); },
         checking: function () { return check.asking; },
       },
+      words: { count: countOf },
       // The page's own commands, for the Assistant: what a person could do on the page, as a call with typed inputs.
       tools: { handle: handleTool },
       data: data,
@@ -1237,6 +1239,10 @@
     });
   }
   function countWord(n) { return NUMBER_WORDS[n] || String(n); }
+  // `n` and `word`, in the plural unless n is 1: "1 row", "1,204 rows"; `plural` when it isn't the word and an "s".
+  function countOf(n, word, plural) {
+    return Number(n).toLocaleString() + ' ' + (n === 1 ? word : plural || word + 's');
+  }
   function bound(el, attr, value) {
     if (typeof value === 'number' && !el.hasAttribute(attr)) el.setAttribute(attr, String(value));
   }
@@ -1510,6 +1516,24 @@
       else changed.push(el);
     });
     return changed;
+  }
+
+  // A named field set as a person sets it: its value, then `input` and `change`, so the page's drawing, the check and
+  // the start follow, as they would after a person's edit. A field that holds text takes a number as its text and a
+  // list as its lines. Whether the field changed.
+  function setField(root, name, value) {
+    var els = Array.prototype.filter.call(root.querySelectorAll('[name="' + CSS.escape(String(name)) + '"]'), isField);
+    if (!els.length) return false;
+    var kind = fieldKind(els[0]);
+    var text = els.length === 1 && !Array.isArray(els[0].value) && kind !== 'select-multiple' && kind !== 'checkbox';
+    var given = kind === 'radio' ? String(value) : !text ? value
+      : Array.isArray(value) ? value.join('\n') : value == null ? '' : String(value);
+    var changed = writeGroup(els, given);
+    (changed.length ? changed : els.slice(0, 1)).forEach(function (el) {
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    return changed.length > 0;
   }
 
   function formSnapshot(root) {

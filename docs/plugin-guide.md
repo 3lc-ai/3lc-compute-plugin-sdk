@@ -1863,8 +1863,10 @@ class SplitterPlugin(ComputePlugin):
   routes, no job store. `open_table` (`tlc_plugin_sdk.shared.tables`) opens the table a request
   names or raises `RequestProblems` about its field; `table_label` there names a table for a
   `title()`, `table_name` is a table's own name (the last part of its URL; `PLUGIN_API.format.tableName`
-  on the page), and `TableName` is the type of a field that names a new table (one name, never a
-  path).
+  on the page), `TableName` is the type of a field that names a new table (one name, never a
+  path), and `TableUrls` of a field that lists tables ("Every table needs a URL: remove the empty
+  one" for a row left blank). `tlc_plugin_sdk.words.count(n, "row")` says "1 row" and "1,204 rows",
+  as `PLUGIN_API.words.count` does on the page.
 - **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
   plan's facts and the job makes its tables, so the job refuses what the check refuses, in the same
   words, and neither repeats the other's logic.
@@ -2285,7 +2287,8 @@ there. Report the one result the Open button opens with **`ctx.result(url)`** (a
 URL) as soon as it exists: a job that fails or is cancelled has Open only when it reported a result,
 so one that fails after making its run or table still opens it. Report failures by **raising** (or
 `ctx.fail("message")` for a clean, user-facing message — it lands on the card's `error`, without a
-`TypeError:`-style prefix).
+`TypeError:`-style prefix). A failure that is not the person's to fix says what failed and ends in
+`tlc_plugin_sdk.request.TRY_AGAIN`: `ctx.fail(f"{name} could not be written: {TRY_AGAIN}")`.
 
 **Say what the job did.** When it has done its work, report a summary. Once the job has ended, its card
 shows the message in place of its progress bar, and Details opens the rest: each detail as

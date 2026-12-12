@@ -10,7 +10,7 @@ import types
 import pytest
 
 from tlc_plugin_sdk.request import RequestProblems, RunRequest, validate_request
-from tlc_plugin_sdk.shared.tables import TableName, open_table, table_label, table_name
+from tlc_plugin_sdk.shared.tables import TableName, TableUrls, open_table, table_label, table_name
 
 
 def test_a_table_is_named_by_its_dataset_and_table() -> None:
@@ -64,3 +64,15 @@ def test_a_table_name_is_one_name() -> None:
         assert caught.value.problems == [{"field": "table_name", "message": "Give one name, not a path"}]
     with pytest.raises(RequestProblems, match="at most 100 characters"):
         validate_request(NameRequest, {"table_name": "n" * 101})
+
+
+class _Listed(RunRequest):
+    table_urls: TableUrls
+
+
+def test_a_list_of_table_urls_refuses_an_empty_entry_with_a_sentence() -> None:
+    assert validate_request(_Listed, {"table_urls": ["s3://b/a", "s3://b/b"]}).table_urls == ["s3://b/a", "s3://b/b"]
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(_Listed, {"table_urls": ["s3://b/a", "  "]})
+    blank = "Every table needs a URL: remove the empty one"
+    assert caught.value.problems == [{"field": "table_urls", "message": blank}]

@@ -224,6 +224,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   page's start waits for it; the check runs without it, so a page can show what it found before the
   field is filled, and `POST /check` refuses the form with the field's sentence beside the facts. A
   start refuses it empty (`validate_request(..., to_start=True)`).
+- **Shared words and lists.** `tlc_plugin_sdk.request.TRY_AGAIN` ends a failure that is not the
+  person's to fix; `tlc_plugin_sdk.words.count(n, "row")` and the page's `PLUGIN_API.words.count` say
+  "1 row" and "1,204 rows"; `TableUrls` (`tlc_plugin_sdk.shared.tables`) is a list of table URLs that
+  refuses a blank one with a sentence. `PLUGIN_API.state.set(name, value)` sets a field as a person
+  would, so the page's drawing, the check and the start follow.
 - **Fields per mode.** `json_schema_extra={"when": {"format": ["csv", "xlsx"]}}` on a request field
   names the modes that use it: a request drops it in other modes before it is validated, and the
   tool's description says when it applies. `"required_in_mode"` beside it requires it there. On the

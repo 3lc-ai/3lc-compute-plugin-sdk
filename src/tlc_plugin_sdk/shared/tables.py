@@ -31,6 +31,18 @@ def _one_name(value: str) -> str:
 TableName = Annotated[str, Field(max_length=MAX_NAME_LENGTH), AfterValidator(_one_name)]
 
 
+def _every_url(value: list[str]) -> list[str]:
+    if any(not url for url in value):
+        msg = "Every table needs a URL: remove the empty one"
+        raise ValueError(msg)
+    return value
+
+
+#: A request field that lists tables by URL: an empty entry (a row of the page's list left blank) is refused with a
+#: sentence that says so. The plugin's own validator says what else the list needs (how many, each once).
+TableUrls = Annotated[list[str], AfterValidator(_every_url)]
+
+
 def open_table(url: str, field: str = "table_url") -> Table:
     """Open the table a request names.
 

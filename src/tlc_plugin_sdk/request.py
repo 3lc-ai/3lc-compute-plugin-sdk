@@ -65,6 +65,9 @@ WHEN = "when"
 REQUIRED_IN_MODE = "required_in_mode"
 #: What a start says of an empty field it needs, when the field names no sentence of its own.
 FILL_IN = "Fill this in"
+#: What a job that failed for no reason of the person's says after its sentence: "The export could not be written
+#: to s3://…: " + TRY_AGAIN.
+TRY_AGAIN = "try again, and see the Compute Service's log if it fails again"
 
 
 def _extra(info: FieldInfo) -> Mapping[str, Any]:

@@ -468,6 +468,30 @@ def test_a_page_opened_for_a_table_starts_with_it(browser: Any) -> None:
     page.close()
 
 
+def test_a_page_sets_a_field_as_a_person_does_and_counts_in_words(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    notes = START_PAGE.replace("<script>", '<textarea id="cut-notes" name="notes"></textarea><script>')
+    frame = _cut_frame(page, notes)
+    frame.wait_for_function("() => window.loaded")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    page.wait_for_function("() => requests.length === 1")
+
+    assert frame.evaluate("PLUGIN_API.state.set('share', 80)") is True
+    assert frame.evaluate("PLUGIN_API.state.set('share', 80)") is False, "the same value: unchanged"
+    assert frame.evaluate("PLUGIN_API.state.set('notes', ['a', 'b'])") is True
+    assert frame.evaluate("PLUGIN_API.state.set('nope', 1)") is False
+    page.wait_for_function("() => requests.length === 2")
+    assert page.evaluate("requests[1][1]") == {"table_url": "s3://b/t", "share": 80, "seed": 42, "notes": "a\nb"}
+
+    counted = "[0, 1, 1204].map(n => PLUGIN_API.words.count(n, 'row'))"
+    counted += ".concat(PLUGIN_API.words.count(2, 'box', 'boxes'))"
+    assert frame.evaluate(counted) == ["0 rows", "1 row", "1,204 rows", "2 boxes"]
+    assert errors == []
+    page.close()
+
+
 def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(browser: Any) -> None:
     page = browser.new_page()
     errors: list[str] = []

@@ -395,6 +395,11 @@ export interface PluginApi {
   has?(capability: string): boolean;
   lifecycle?: { onDispose(callback: () => void): () => void };
   /**
+   * Words a page's lines share. `count(n, word, plural?)`: n and the word, in the plural unless n is 1 ("1 row",
+   * "1,204 rows"; `plural` when it isn't the word and an "s"), as `tlc_plugin_sdk.words.count` says it in Python.
+   */
+  words?: { count(n: number, word: string, plural?: string): string };
+  /**
    * The page's form. `values()`: its fields that have a `name`, by name, as a run body: a number for a number or
    * range input (null when empty), a boolean for a single checkbox, the checked values for several checkboxes of
    * one name, the chosen value of a radio group (null when none), the selected values of a multiple select, and
@@ -410,9 +415,13 @@ export interface PluginApi {
    * nothing is asked (`data-check-room="answer"`: until any answer). Returns a function that stops it.
    * `checking()`: whether an answer is on its way. `start()`: the plugin's job with the form as its body; resolves the
    * service's answer (`{job_id, ...}`) or rejects with its reason as the error's message (`''` when it gave none).
+   * `set(name, value)`: the named field set as a person sets it, then `input` and `change`, so the page's drawing, the
+   * check and the start follow; a field that holds text takes a number as its text and a list as its lines. Returns
+   * whether it changed.
    */
   state?: {
     values(): Record<string, PluginFieldValue>;
+    set?(name: string, value: PluginFieldValue): boolean;
     check?(onVerdict: (verdict: PluginCheckVerdict | null, asking: boolean) => void): () => void;
     checking?(): boolean;
     start?(): Promise<{ job_id: string; [key: string]: unknown }>;

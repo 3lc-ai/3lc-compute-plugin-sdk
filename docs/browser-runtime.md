@@ -275,6 +275,12 @@ Name the fields after the run body's keys, and send the form as it is:
 await API.jobs.run('my-plugin', API.state.values(), {onUpdate: render});
 ```
 
+A page that sets a field from its own widget (a card that chooses a format, a list of ticks over a
+text field) calls `API.state.set(name, value)`: the field takes the value as a person's edit would
+(a list, in a field that holds text, as its lines), then fires `input` and `change`, so the page's
+drawing, the check and the start follow; it returns whether the value changed. `API.words.count(n, 'row')` says "1 row" and
+"1,204 rows" for the page's lines.
+
 `API.state.values()` gives the named fields (not the ones with only an `id`): a number for a
 number or range input (an empty one is left out, so the request model's default applies), `true`/`false` for a single checkbox, the checked
 values for several checkboxes of one name, the chosen value of a radio group (`null` when none),
