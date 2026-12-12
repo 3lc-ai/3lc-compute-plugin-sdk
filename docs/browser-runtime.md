@@ -85,6 +85,7 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `libs` | Available shared libraries; check for null before using |
 | `getRunTarget/onRunTargetChange` | Selected execution target and changes |
 | `lifecycle.onDispose(fn)` | Register cleanup; returns unregister function |
+| `lifecycle.onReady(fn)` | Once the page's scripts have run, before a kept form comes back (at once when added after): for what builds on the page's markup |
 | `tools.handle(name, spec, fn)` | A command of this page for the Assistant, its arguments described by a JSON Schema; returns a function that withdraws it ([page tools](mcp.md#page-tools)) |
 
 The `.d.ts` shipped in `tlc_plugin_sdk/contract/plugin-api.d.ts` is the precise

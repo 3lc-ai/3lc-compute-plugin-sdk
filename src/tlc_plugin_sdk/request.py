@@ -19,13 +19,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Self
+from typing import Annotated, Any, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, ModelWrapValidatorHandler, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    ModelWrapValidatorHandler,
+    ValidationError,
+    model_validator,
+)
 from pydantic.fields import FieldInfo
 from pydantic_core import InitErrorDetails, PydanticCustomError, PydanticUndefined
 
 from tlc_plugin_sdk.job_context import JobFailed
+from tlc_plugin_sdk.shared.url_utils import normalize_path_or_url
 
 #: Run-body keys that belong to the host, never to a plugin's request: what the host stamps (the
 #: project root, the project, the job's id and title) and what it routes by (the run target, the
@@ -68,6 +76,22 @@ FILL_IN = "Fill this in"
 #: What a job that failed for no reason of the person's says after its sentence: "The export could not be written
 #: to s3://…: " + TRY_AGAIN.
 TRY_AGAIN = "try again, and see the Compute Service's log if it fails again"
+
+
+def _a_place(value: str) -> str:
+    if not value:
+        return value
+    try:
+        return normalize_path_or_url(value)
+    except ValueError:
+        msg = f"Give an absolute path or a bucket URL, not '{value}'"
+        raise ValueError(msg) from None
+
+
+#: A request field that names a place a job reads or writes, as the page's chooser picks it: an absolute path on the
+#: machine the job runs on, or a bucket URL, normalized. Empty stays empty: the field's default or a start-only field
+#: says what an empty one means.
+Place = Annotated[str, AfterValidator(_a_place)]
 
 
 def _extra(info: FieldInfo) -> Mapping[str, Any]:

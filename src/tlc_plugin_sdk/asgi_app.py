@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, cast
 from litestar import Litestar, Request, get, post
 
 from tlc_plugin_sdk.shared.catalog_table import CATALOG_MARKER, CATALOG_TABLE_JS
+from tlc_plugin_sdk.shared.data_source_ui import DATA_SOURCE_MARKER, data_source_ui_script
 from tlc_plugin_sdk.shared.job_tracker import JOB_TRACKER_JS
 from tlc_plugin_sdk.shared.node_pickers import NODE_PICKERS_JS, NODE_PICKERS_MARKER
 from tlc_plugin_sdk.shared.ui_inject import inject_scripts
@@ -88,6 +89,9 @@ def _generic_handlers(plugin: HubPlugin, *, isolated_jobs: bool = False) -> list
             scripts.append(CATALOG_TABLE_JS)
         if NODE_PICKERS_MARKER in raw:
             scripts.append(NODE_PICKERS_JS)
+        # The chooser around an input marked ``data-source``, unless the plugin added its script itself.
+        if DATA_SOURCE_MARKER in raw and "function _tlcDataSourceHtml" not in raw:
+            scripts.append(data_source_ui_script())
         try:
             return model + inject_scripts(raw, *scripts)
         except ValueError:

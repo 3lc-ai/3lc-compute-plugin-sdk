@@ -7,7 +7,20 @@ This ensures a consistent file/folder selection experience across every plugin
 that needs to reference data on the compute node — local paths, S3 URLs, or
 browser-uploaded files all resolve to a compute-visible location.
 
-Usage in a plugin's ``get_ui_fragment()``::
+A page marks an input instead, and the chooser is built around it::
+
+    <input type="text" id="my-output" name="output_path" data-source="file" data-source-output
+           data-accept="*.csv">
+
+``data-source`` is what it picks (``file``, ``folder`` or ``any``), ``data-accept`` a glob,
+``data-upload`` adds the upload toggle, ``data-source-output`` makes it a Save dialog. ``/ui`` adds
+this script to a page with such an input, and once the page's own scripts have run, the chooser is
+built around each one the page didn't build one around itself; the input stays the field the form
+sends. An option the page works out goes in the input's ``dataSource``, read when the panel opens::
+
+    field.dataSource = {mode: () => (yolo() ? 'folder' : 'file'), suggestedName: () => suggested};
+
+By hand, in a plugin's ``get_ui_fragment()``::
 
     from tlc_plugin_sdk.shared.data_source_ui import data_source_ui_script
     from tlc_plugin_sdk.shared.ui_inject import inject_scripts
@@ -90,6 +103,45 @@ Without an infrastructure plugin (or on a host without that surface) the bar sho
 from __future__ import annotations
 
 from tlc_plugin_sdk.shared.run_target_ui import RUN_TARGET_JS
+
+#: What marks a page's input as a place the chooser picks: ``/ui`` adds the chooser's script to a page that has one.
+DATA_SOURCE_MARKER = "data-source="
+
+# The chooser around each input of the page marked ``data-source``, once the page's own scripts have run, unless the
+# page built one around it itself. The input stays the field the form sends.
+MOUNT_JS = """
+function _tlcMountDataSource(field, api) {
+  function option(name, fallback) {
+    return function () {
+      var hook = field.dataSource && field.dataSource[name];
+      return typeof hook === 'function' ? hook() : hook !== undefined ? hook : fallback;
+    };
+  }
+  var accept = field.getAttribute('data-accept') || '';
+  var holder = document.createElement('div');
+  holder.innerHTML = _tlcDataSourceHtml(field.id, {placeholder: field.placeholder, accept: accept,
+    allowUpload: field.hasAttribute('data-upload')});
+  var widget = holder.firstChild, made = widget.querySelector('input[type="text"]');
+  field.parentNode.insertBefore(widget, field);
+  made.parentNode.replaceChild(field, made);
+  return _tlcBindDataSource(field.id, api.getConfig('compute_service_url'), api.pluginId, {
+    purpose: field.hasAttribute('data-source-output') ? 'output' : 'input',
+    mode: option('mode', field.getAttribute('data-source') || 'file'),
+    accept: option('accept', accept),
+    suggestedName: option('suggestedName', ''),
+  });
+}
+(function () {
+  var api = window.PLUGIN_API;
+  if (!api || !api.lifecycle || !api.lifecycle.onReady || window.__tlcDataSourcesMount) return;
+  window.__tlcDataSourcesMount = true;
+  api.lifecycle.onReady(function () {
+    Array.prototype.forEach.call(document.querySelectorAll('input[data-source]'), function (field) {
+      if (field.id && !field.closest('.tlc-ds-wrapper')) _tlcMountDataSource(field, api);
+    });
+  });
+})();
+"""
 
 # fmt: off
 DATA_SOURCE_UI_JS = RUN_TARGET_JS + (
@@ -1123,7 +1175,7 @@ DATA_SOURCE_UI_JS = RUN_TARGET_JS + (
     "    el.dispatchEvent(new Event('change', {bubbles: true}));\n"
     "  }\n"
     "}\n"
-)
+) + MOUNT_JS
 # fmt: on
 
 

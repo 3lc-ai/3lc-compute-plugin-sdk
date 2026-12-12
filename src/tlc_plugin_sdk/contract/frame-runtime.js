@@ -73,6 +73,13 @@
     disposers.push(callback);
     return function () { disposers = disposers.filter(function (fn) { return fn !== callback; }); };
   }
+  // What builds on the page's markup once the page's own scripts have run (the SDK's chooser around a `data-source`
+  // input), before a kept form comes back. Added later, it runs at once.
+  var ready = [], scriptsRan = false;
+  function onReady(callback) {
+    if (scriptsRan) callback();
+    else ready.push(callback);
+  }
   // Left for the back/forward cache: no port until the Hub answers `resume`. What has to let go of the network while
   // the page waits there (its sockets) says how to stop and how to start again.
   var started = false;
@@ -922,7 +929,7 @@
     };
 
     var api = {
-      lifecycle: { onDispose: onDispose },
+      lifecycle: { onDispose: onDispose, onReady: onReady },
       protocol: PROTOCOL,
       frameVersion: FRAME_VERSION,
       pluginId: String(init.pluginId || ''),
@@ -1716,6 +1723,10 @@
       if (init.layout !== 'fill') reportHeight(root);
       return runScripts(root).then(function () {
         if (disposed) return;
+        scriptsRan = true;
+        ready.splice(0).forEach(function (callback) {
+          try { callback(); } catch (error) { console.error('[3LC] A page component failed to start:', error); }
+        });
         showModes(root);
         wireStart();
         keepForm(root, init);

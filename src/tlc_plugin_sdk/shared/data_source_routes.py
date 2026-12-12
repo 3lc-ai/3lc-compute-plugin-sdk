@@ -169,8 +169,13 @@ def _safe_upload_name(raw: str | None) -> str:
     return name
 
 
-def data_source_route_handlers() -> list[BaseRouteHandler]:
-    """Return the browse and upload-temp route handlers for the shared widgets."""
+def data_source_route_handlers(*, upload: bool = True) -> list[BaseRouteHandler]:
+    """Return the browse and upload-temp route handlers for the shared widgets.
+
+    Args:
+        upload: Serve ``/upload-temp`` too, for a chooser with the upload toggle (``data-upload``);
+            a page that only browses (an output) leaves it out.
+    """
 
     @get("/browse", sync_to_thread=True)
     def browse_filesystem(request: Request[Any, Any, Any]) -> dict[str, Any]:
@@ -305,4 +310,4 @@ def data_source_route_handlers() -> list[BaseRouteHandler]:
 
         return {"path": str(dest), "filename": filename}
 
-    return [browse_filesystem, upload_temp]
+    return [browse_filesystem, upload_temp] if upload else [browse_filesystem]

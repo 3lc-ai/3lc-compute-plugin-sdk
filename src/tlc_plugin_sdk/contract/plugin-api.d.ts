@@ -393,7 +393,12 @@ export interface PluginApi {
    * person is elsewhere and show it again; the page sees that as `document.hidden` and `visibilitychange`.
    */
   has?(capability: string): boolean;
-  lifecycle?: { onDispose(callback: () => void): () => void };
+  /**
+   * `onDispose(callback)`: runs when the page goes; returns a function that takes it back. `onReady(callback)`: runs
+   * once the page's own scripts have run, before a kept form comes back (at once when added after), for what builds
+   * on the page's markup: the SDK's chooser around an input marked `data-source`.
+   */
+  lifecycle?: { onDispose(callback: () => void): () => void; onReady?(callback: () => void): void };
   /**
    * Words a page's lines share. `count(n, word, plural?)`: n and the word, in the plural unless n is 1 ("1 row",
    * "1,204 rows"; `plural` when it isn't the word and an "s"), as `tlc_plugin_sdk.words.count` says it in Python.
@@ -1452,6 +1457,13 @@ declare global {
     config?: { placeholder?: string; accept?: string; allowUpload?: boolean; mode?: 'file' | 'folder' | 'dir' | 'any' },
   ): string;
   function _tlcDefaultAliasToken(projectName: string): string;
+  /**
+   * Build the chooser around an input marked `data-source` (`'file'`, `'folder'` or `'any'`; `data-accept`, a glob;
+   * `data-upload`, the upload toggle; `data-source-output`, a Save dialog), reading `field.dataSource`'s `mode`,
+   * `accept` and `suggestedName` on every open. The SDK does this for each such input once the page's scripts have
+   * run, unless the page built a chooser around it; a page calls it for an input it adds later.
+   */
+  function _tlcMountDataSource(field: HTMLInputElement, api: PluginApi): { refresh(): void };
   /** The compute host's default project root (`GET /api/deployment/storage`), '' when it cannot say. */
   function _tlcDefaultProjectRoot(): Promise<string>;
   /** Deprecated (`shared.alias_override_ui`): hides the card on a Hub with `PLUGIN_API.planRun`. */

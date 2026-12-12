@@ -176,6 +176,44 @@ _SHIP_PAGE = """<form data-mode-field="format">
 </form>"""
 
 
+# A plugin that saves a table to a place a person chooses: an input marked data-source, the SDK's chooser around it.
+_SAVE_PLUGIN = '''
+from typing import Any
+
+from pydantic import Field
+from tlc_plugin_sdk.contract import ComputePlugin
+from tlc_plugin_sdk.request import Place, RunRequest
+
+
+class SaveRequest(RunRequest):
+    """Save a table."""
+
+    tool = "save"
+    table_url: str = Field(min_length=1, description="The table")
+    output_path: Place = Field("", json_schema_extra={"start_only": True}, description="Where")
+
+
+class SavePlugin(ComputePlugin):
+    request_model = SaveRequest
+
+    def check(self, request: SaveRequest) -> dict[str, Any]:
+        return {}
+'''
+
+_SAVE_PAGE = """<label for="save-table">Table</label>
+<tlc-table-field id="save-table" name="table_url"></tlc-table-field>
+<label for="save-output">Output</label>
+<input type="text" id="save-output" name="output_path" data-source="file" data-source-output data-accept="*.csv">
+<button type="button" data-start>Save</button><p data-start-why></p>
+<script>document.getElementById('save-output').dataSource = {suggestedName: function () { return 'saved.csv'; }};
+</script>"""
+
+# The chooser as a person sees it: how many there are, and whether the field is in the one there is.
+CHOOSERS = """() => [document.querySelectorAll('.tlc-ds-wrapper').length,
+  !!document.getElementById('save-output').closest('.tlc-ds-wrapper'),
+  !!document.getElementById('save-output-ds-browse-btn')]"""
+
+
 def _write_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, plugin: tuple[str, str], page: str
 ) -> Path:
@@ -216,6 +254,12 @@ def join_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
 def ship_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
     name = f"tlc_plugin_ship_{abs(hash(request.node.name))}"
     return _write_plugin(tmp_path, monkeypatch, name, ("ShipPlugin", _SHIP_PLUGIN), _SHIP_PAGE)
+
+
+@pytest.fixture
+def save_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
+    name = f"tlc_plugin_save_{abs(hash(request.node.name))}"
+    return _write_plugin(tmp_path, monkeypatch, name, ("SavePlugin", _SAVE_PLUGIN), _SAVE_PAGE)
 
 
 def test_a_job_runs_as_a_worker_runs_it(plugin_dir: Path) -> None:
@@ -448,3 +492,36 @@ def test_the_modes_a_page_shows_a_field_in_are_the_modes_its_model_uses_it_in(sh
     ]
     (ship_dir / "ui.html").write_text(page.replace('data-mode-field="format"', 'data-mode-field="kind"'), "utf-8")
     assert request_page_problems(ship_dir)[0] == "data-mode-field names kind, which the request model doesn't have"
+
+
+def test_an_input_marked_data_source_gets_the_chooser_around_it_and_keeps_its_value(save_dir: Path) -> None:
+    kept = {"table_url": "s3://b/t", "output_path": "/data/out.csv"}
+    with (
+        PluginHarness.from_manifest(save_dir) as harness,
+        open_page(harness, capabilities=["keep"], state=kept) as page,
+    ):
+        page.frame.wait_for_function("() => document.getElementById('save-output').value === '/data/out.csv'")
+        assert page.frame.evaluate(CHOOSERS) == [1, True, True], "one chooser, built around the form's own field"
+        page.set("#save-output", "s3://b/exports/x.csv", answered=True)
+        page.frame.click("[data-start]")
+        page.frame.wait_for_function("() => !document.querySelector('[data-start]').disabled")
+        assert page.started()[-1]["output_path"] == "s3://b/exports/x.csv"
+        assert page.errors == []
+
+
+# A page that builds the chooser around its field itself, as the SDK's script lets it.
+_OWN_CHOOSER = """<script>(function () {
+  var field = document.getElementById('save-output'), holder = document.createElement('div');
+  holder.innerHTML = _tlcDataSourceHtml(field.id, {});
+  var widget = holder.firstChild, made = widget.querySelector('input[type="text"]');
+  field.parentNode.insertBefore(widget, field);
+  made.parentNode.replaceChild(field, made);
+})();"""
+
+
+def test_a_page_that_builds_its_own_chooser_gets_no_second_one(save_dir: Path) -> None:
+    (save_dir / "ui.html").write_text(_SAVE_PAGE.replace("<script>", _OWN_CHOOSER, 1), encoding="utf-8")
+    with PluginHarness.from_manifest(save_dir) as harness, open_page(harness) as page:
+        page.frame.wait_for_function("() => document.querySelector('[data-start]').disabled")
+        assert page.frame.evaluate(CHOOSERS) == [1, True, True]
+        assert page.errors == []

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -14,7 +15,15 @@ from pydantic import BaseModel, Field, model_validator
 from tlc_plugin_sdk.contract import ComputePlugin
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.mcp import Tool, request_tool, stale_tools
-from tlc_plugin_sdk.request import HOST_KEYS, Checked, RequestProblems, RunRequest, plugin_fields, validate_request
+from tlc_plugin_sdk.request import (
+    HOST_KEYS,
+    Checked,
+    Place,
+    RequestProblems,
+    RunRequest,
+    plugin_fields,
+    validate_request,
+)
 from tlc_plugin_sdk.worker import _Worker
 
 if TYPE_CHECKING:
@@ -468,3 +477,18 @@ def test_a_mode_naming_no_field_of_the_model_is_refused_when_the_class_is_define
 
         class Wrong(RunRequest):
             columns: list[str] = Field(default_factory=list, json_schema_extra={"when": {"fromat": ["csv"]}})
+
+
+class WriteRequest(RunRequest):
+    output_path: Place = ""
+
+
+def test_a_place_is_an_absolute_path_or_a_bucket_url() -> None:
+    assert validate_request(WriteRequest, {"output_path": "s3://b/out/"}).output_path == "s3://b/out"
+    assert validate_request(WriteRequest, {"output_path": " ~/out"}).output_path == os.path.expanduser("~/out")
+    assert validate_request(WriteRequest, {}).output_path == "", "empty is the field's to say"
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(WriteRequest, {"output_path": "relative/out"})
+    assert caught.value.problems == [
+        {"field": "output_path", "message": "Give an absolute path or a bucket URL, not 'relative/out'"}
+    ]

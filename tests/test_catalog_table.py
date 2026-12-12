@@ -72,3 +72,14 @@ def test_catalog_script_parses(tmp_path: Path) -> None:
     js = tmp_path / "tcl.js"
     js.write_text(CATALOG_TABLE_JS)
     subprocess.run(["node", "--check", str(js)], check=True, capture_output=True)
+
+
+def test_the_chooser_script_is_injected_for_a_page_with_an_input_marked_data_source() -> None:
+    from tlc_plugin_sdk.shared.data_source_ui import DATA_SOURCE_MARKER, data_source_ui_script
+
+    marked = _ui('<input id="o" name="output_path" data-source="file"><script>var x = 1;</script>')
+    assert marked.count("function _tlcDataSourceHtml") == 1
+    by_hand = _ui(f'<input id="o" data-source="file"><script>{data_source_ui_script()}</script>')
+    assert by_hand.count("function _tlcDataSourceHtml") == 1, "a page that adds it itself gets it once"
+    assert "_tlcDataSourceHtml" not in _ui('<input id="o"><script>var x = 1;</script>')
+    assert DATA_SOURCE_MARKER == "data-source="
