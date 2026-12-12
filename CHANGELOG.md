@@ -219,6 +219,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   or a start is under way; a refused start is a toast. An empty number field is
   left out of the body, so the model's default applies. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.
+- **A job says where it wrote.** `ctx.output("path", where)` reports the file or folder a job wrote
+  (a path or a bucket URL): its card shows it with Copy, in place of an Open to the project, which
+  doesn't hold the files. An older Hub draws the card without it, with Open to the project.
 - **A field the job needs but the check doesn't.** `Field("", json_schema_extra={"start_only": True})`
   (or the sentence an empty one is refused with) is required by the schema and the tool, and the
   page's start waits for it; the check runs without it, so a page can show what it found before the

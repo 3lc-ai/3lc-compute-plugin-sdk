@@ -265,9 +265,11 @@ class JobContext:
         """Report a small, named JSON result to the job owner.
 
         The host keeps it on the job record (``outputs``), where pages, the Queue and other
-        callers read it; the last value of a name wins. One name has a meaning every card
+        callers read it; the last value of a name wins. Two names have a meaning every card
         knows: ``summary``, ``{"message": str, "details": {name: value}}``, which the job's
-        card shows when it has ended (the guide's "The page lists its plugin's jobs").
+        card shows when it has ended (the guide's "The page lists its plugin's jobs"), and
+        ``path``, the file or folder the job wrote (a path or a bucket URL), which the card
+        shows with Copy in place of an Open to the project.
 
         Args:
             name: A letter, then letters, digits or underscores; at most 64 characters.

@@ -1614,7 +1614,7 @@ class MyGpuPlugin(ComputePlugin):
 | `ctx.metric(label, value)` | Scalar metric card on the generic panel. |
 | `ctx.log(message)` | A log line for the job. |
 | `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). |
-| `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended. |
+| `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended; `path`, the file or folder the job wrote, the card shows with Copy. |
 | `ctx.fail(message)` | Fail the job with a clean, user-facing message (raises `JobFailed`; reported verbatim, no type prefix). |
 | `ctx.emit(name, payload)` | A **custom** event for the plugin's OWN rich UI (see below). |
 
@@ -2303,6 +2303,12 @@ ctx.output("summary", {
     "details": {"source rows": n, "strategy": strategy, "seed": seed},
 })
 ```
+
+**Say where it wrote.** A job that writes files rather than a table or a run reports the file or
+folder it wrote, a path or a bucket URL, as **`ctx.output("path", where)`** as soon as it exists. Its
+card shows "Written to: …" with Copy, and has no Open to the project, which doesn't hold the files;
+a job that also reports a result still opens that. Declare it in the request model's `outputs`
+(`{"path": str}`) so a tool caller reads it too.
 
 It is kept with the job, so it is there after a reload, in another tab and in the Queue, for a job
 started from anywhere; a page draws nothing of its own for it. The numbers worth comparing across jobs
