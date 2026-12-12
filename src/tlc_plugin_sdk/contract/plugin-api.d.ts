@@ -1255,6 +1255,11 @@ export interface TlcTableListElement extends HTMLElement {
    * the runtime keeps it as a field of the page's form.
    */
   rowDetail: ((url: string, cell: HTMLElement) => void) | null;
+  /**
+   * The listed tables its rows mark "Not found", in order; a copy. A page's own detail need not say so again. The list
+   * fires `change` when it changes.
+   */
+  readonly missing: string[];
   checkValidity(): boolean;
   /** Why it is not valid; '' while it is. */
   readonly validationMessage: string;

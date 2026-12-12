@@ -51,8 +51,8 @@ _TABLE_FIELD = f"""customElements.define('tlc-table-field', class extends HTMLEl
 }});"""
 
 #: The Hub's ``<tlc-table-list>``, as far as a page depends on it: its value is a list of URLs (``page.set(selector,
-#: [url, ...])``), not valid while shorter than its ``min`` or naming ``GONE_TABLE``, and one row per table whose
-#: ``.tlc-table-list-detail`` cell the page fills through ``rowDetail``.
+#: [url, ...])``), not valid while shorter than its ``min`` or naming ``GONE_TABLE``, which is then its ``missing``,
+#: and one row per table whose ``.tlc-table-list-detail`` cell the page fills through ``rowDetail``.
 _TABLE_LIST = f"""(() => {{
 const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 customElements.define('tlc-table-list', class extends HTMLElement {{
@@ -63,6 +63,7 @@ customElements.define('tlc-table-list', class extends HTMLElement {{
     this.urls = Array.isArray(list) ? [...new Set(list.map(String).map(url => url.trim()).filter(Boolean))] : [];
     this.draw();
   }}
+  get missing() {{ return this.urls.filter(url => url === {json.dumps(GONE_TABLE)}); }}
   get rowDetail() {{ return this.detail; }}
   set rowDetail(fill) {{ this.detail = typeof fill === 'function' ? fill : null; this.draw(); }}
   draw() {{

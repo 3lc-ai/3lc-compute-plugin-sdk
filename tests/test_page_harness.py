@@ -386,6 +386,7 @@ def test_a_table_list_on_the_runtime_takes_a_list_and_its_rows_get_the_pages_det
         assert page.frame.evaluate(details) == ["detail of s3://b/a", "detail of s3://b/b"]
         page.set("#join-tables", ["s3://b/a", GONE_TABLE])
         assert page.start_button()[1] == "table was not found. Remove it from the list."
+        assert page.frame.evaluate("() => document.getElementById('join-tables').missing") == [GONE_TABLE]
         assert page.errors == []
 
 

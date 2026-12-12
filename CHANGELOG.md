@@ -272,8 +272,9 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   `PLUGIN_API.state.values()` gives its URLs as a list, a kept page gets them back, a request
   model's `minItems` (`Field(min_length=2)`) becomes its `min`, and the start button asks to "Add a
   table" while a required list is empty and stays disabled while the list is shorter than `min` or
-  names a table that no longer exists. `rowDetail` fills each row's own cell. In
-  `open_page`, `page.set(selector, [url, ...])` sets a list.
+  names a table that no longer exists. `rowDetail` fills each row's own cell, and `missing` lists the
+  tables the list marks "Not found", which the cell need not say again. In `open_page`,
+  `page.set(selector, [url, ...])` sets a list.
 - **Browse Tables marks tables.** `PLUGIN_API.pickers.table({tagged: [{url, label}]})` marks them
   in the picker, and a `<tlc-table-field>`'s Browse… sends the field's own `tagged`.
 - **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
