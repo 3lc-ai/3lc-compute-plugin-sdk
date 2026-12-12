@@ -124,6 +124,9 @@ _SET = """([selector, value]) => {
   el.dispatchEvent(new Event('change', {bubbles: true}));
 }"""
 
+# No answer of the plugin's check is on its way (a page without a check has none).
+_ANSWERED = "() => !(window.PLUGIN_API && PLUGIN_API.state && PLUGIN_API.state.checking && PLUGIN_API.state.checking())"
+
 _START_BUTTON = """() => {
   const button = document.querySelector('[data-start]'), why = document.querySelector('[data-start-why]');
   return [button.disabled, button.title, why ? why.textContent : ''];
@@ -147,9 +150,15 @@ class PluginPage:
     errors: list[str] = field(default_factory=list)
     hub: Any = None
 
-    def set(self, selector: str, value: str | list[str]) -> None:
-        """Give a field a value as a person would: its ``input`` and ``change`` fire. A table list takes a list."""
+    def set(self, selector: str, value: str | list[str], *, answered: bool = False) -> None:
+        """Give a field a value as a person would: its ``input`` and ``change`` fire. A table list takes a list.
+
+        Returns at once, to see the page while the plugin's check is asked; with ``answered=True``, once the
+        check has answered the form as it now is (when one is asked): the start button waits while it is asked.
+        """
         self.frame.evaluate(_SET, [selector, value])
+        if answered:
+            self.frame.wait_for_function(_ANSWERED)
 
     def start_button(self) -> tuple[bool, str, str]:
         """The start button as a person sees it: whether it waits, its title, and the line beside it."""

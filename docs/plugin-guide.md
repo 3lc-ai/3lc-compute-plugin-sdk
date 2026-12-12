@@ -1933,7 +1933,8 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   is empty ("Choose a table to enable Split Table."), a field is not valid (the field's own
   message; the browser's own, for a field's `min` say, led by the field's label), the check refuses
   the form (its `text`), or a start is under way; a start the service
-  refuses is a toast. A field is required when the model requires it or its markup says
+  refuses is a toast. It waits too while the check is asked, and when the answer takes longer than
+  a moment the line says "Checking…". A field is required when the model requires it or its markup says
   `required`. An empty field asks for a table when it is a `<tlc-table-field>`, for "Add a table"
   when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label
   to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
@@ -1953,9 +1954,15 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   as `min`. A kept page then gets its form back over those, so a person who
   left the page finds it as they left it.
 - **`API.state.check(onVerdict)`** asks the plugin's check when the page starts and 300 ms after
-  each edit. `onVerdict` hears `null` while no answer holds for the form as it is, then the
-  answer; a refusal's `text` is its problems as one sentence, each field named by its label.
-  Nothing is asked while a field the model requires is empty.
+  each edit. `onVerdict(verdict, asking)` hears `null` while no answer holds for the form as it is
+  (`asking` true while one is on its way), then the answer; a refusal's `text` is its problems as
+  one sentence, each field named by its label. Nothing is asked while a field the model requires is
+  empty.
+- **A line the check draws holds still.** Mark it `data-check-room`: empty, it keeps one line's
+  room, and while the check is asked it keeps the height it had, until the check accepts the form
+  (or nothing is asked), so the page doesn't jump while a person types. A drawing that also shows a
+  refusal's facts is `data-check-room="answer"`: it holds until any answer. The page draws nothing
+  stale meanwhile: it hears `null`.
 - **The job's body is the form** (`API.state.values()`, typed: a number field sends a number,
   and an empty one is left out, so the model's default applies). The job names itself
   (`title()`), and `<tlc-job-list>` shows it from the first second. A page that starts its job

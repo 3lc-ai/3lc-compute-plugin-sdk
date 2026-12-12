@@ -226,8 +226,7 @@ def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(plugin_dir: Path
         )
         assert page.frame.evaluate("document.getElementById('pick-rows').value") == "10", "the model's default"
 
-        page.set("#pick-table", "s3://b/small")
-        page.frame.wait_for_function("() => document.querySelector('[data-start]').disabled")
+        page.set("#pick-table", "s3://b/small", answered=True)
         assert page.start_button()[1] == "Rows: The table has 5 rows", "the plugin's own check answered"
         page.set("#pick-rows", "4")
         page.frame.wait_for_function("() => document.getElementById('pick-facts').textContent === '5 rows'")

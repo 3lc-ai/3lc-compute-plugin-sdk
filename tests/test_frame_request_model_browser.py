@@ -106,8 +106,8 @@ class CutRequest(RunRequest):
 
 
 CUT_PAGE = """<input id="cut-table" name="table_url"><label for="cut-share">Share</label>
-<input type="range" id="cut-share" name="share"><script>window.verdicts = [];
-PLUGIN_API.state.check(verdict => verdicts.push(verdict));</script>"""
+<input type="range" id="cut-share" name="share"><script>window.verdicts = []; window.askings = [];
+PLUGIN_API.state.check((verdict, asking) => { verdicts.push(verdict); askings.push(asking); });</script>"""
 
 # A Hub that answers the frame's requests as Compute: the plugin's check (a share over 90 is too much; 93 is refused on
 # an item of a list, as pydantic names one) and its run.
@@ -116,6 +116,8 @@ window.requests = [];
 window.toasts = [];
 window.starts = [];
 window.runAnswer = {job_id: 'j1', status: 'queued'};
+window.checkDelay = 0;
+window.checkFails = false;
 addEventListener('message', event => {
   if (event.origin !== 'https://compute.test' || event.data.type !== 'ready') return;
   const channel = new MessageChannel();
@@ -126,11 +128,15 @@ addEventListener('message', event => {
     if (data.type !== 'call' || data.method !== 'compute.request') return;
     const [url, options] = data.args, body = options.body ? JSON.parse(options.body) : null;
     requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
-    const answer = !url.endsWith('/check') ? runAnswer
+    const checking = url.endsWith('/check');
+    const answer = !checking ? runAnswer
       : body.share === 93 ? {ok: false, problems: [{field: 'share.1', message: 'Not a number'}]}
-      : body.share > 90 ? {ok: false, problems: [{field: 'share', message: 'Too much'}]} : {ok: true, title: 'Cut'};
-    channel.port1.postMessage({v: 1, type: 'reply', id: data.id, ok: true, value: {status: 200, statusText: 'OK',
-      headers: {'content-type': 'application/json'}, body: JSON.stringify(answer)}});
+      : body.share > 90 ? {ok: false, problems: [{field: 'share', message: 'Too much'}], facts: {why: 'over 90'}}
+      : {ok: true, title: 'Cut', facts: {share: body.share}};
+    const status = checking && checkFails ? 500 : 200;
+    setTimeout(() => channel.port1.postMessage({v: 1, type: 'reply', id: data.id, ok: true, value: {status,
+      statusText: 'OK', headers: {'content-type': 'application/json'}, body: JSON.stringify(answer)}}),
+      checking ? checkDelay : 0);
   };
   event.source.postMessage({v: 1, type: 'init', pluginId: 'cut', html: HTML, context: CONTEXT,
     components: {tableField: TABLE_FIELD, tableList: TABLE_LIST},
@@ -176,7 +182,7 @@ def _cut_frame(
     page.route(
         "https://compute.test/**",
         lambda route: route.fulfill(
-            content_type="text/javascript" if route.request.url.endswith("frame.js") else "text/html",
+            content_type="text/javascript; charset=utf-8" if route.request.url.endswith("frame.js") else "text/html",
             body=frame_runtime_script() if route.request.url.endswith("frame.js") else FRAME,
         ),
     )
@@ -216,12 +222,13 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     assert page.evaluate("requests") == [], "nothing asked while the table is missing"
 
     frame.evaluate(SET, ["cut-table", "s3://b/t"])
-    assert frame.evaluate(BUTTON) == [False, "", ""], "no verdict yet: the job checks"
+    assert frame.evaluate(BUTTON) == [True, "", ""], "it waits while the check is asked, without a word at first"
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
     page.wait_for_function("() => requests.length === 1")
     assert page.evaluate("requests") == [["/api/plugins/cut/check", {"table_url": "s3://b/t", "share": 70, "seed": 42}]]
 
     frame.evaluate(SET, ["cut-share", "95"])
-    frame.wait_for_function("() => document.getElementById('cut-go').disabled")
+    frame.wait_for_function("() => document.getElementById('cut-go').title === 'Share: Too much'")
     assert frame.evaluate(BUTTON) == [True, "Share: Too much", "Share: Too much"]
     _hub_heard(page, frame)
 
@@ -237,8 +244,10 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     _hub_heard(page, frame)
     said = page.evaluate("starts.length")
     frame.evaluate(SET, ["cut-seed", ""])
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
     page.wait_for_timeout(100)
-    assert page.evaluate("starts.length") == said, "said again only when what it shows changes"
+    assert page.evaluate("starts.slice(-2)") == [["Cut Table", False, ""], ["Cut Table", True, ""]]
+    assert page.evaluate("starts.length") == said + 2, "waiting while asked, then ready: said only when it changes"
     frame.click("#cut-go")
     page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
     assert page.evaluate("requests.at(-1)") == [
@@ -286,6 +295,70 @@ def test_the_start_line_leads_the_browsers_own_sentence_and_a_list_items_problem
     page.close()
 
 
+# A page that draws what the check found, in lines that keep their room: one held until the check accepts, one until
+# any answer (as a page that draws a refusal's facts too).
+ROOM_PAGE = START_PAGE.replace(
+    "<script>window.loaded = true;</script>",
+    """<div id="cut-found" data-check-room></div><div id="cut-refused" data-check-room="answer"></div>
+<script>window.loaded = true;
+PLUGIN_API.state.check(verdict => {
+  const found = verdict && verdict.ok ? verdict.facts : {};
+  document.getElementById('cut-found').innerHTML = found.share ? '<p>Share ' + found.share + '</p><p>of 100</p>' : '';
+  const why = verdict && verdict.ok === false ? verdict.facts.why : '';
+  document.getElementById('cut-refused').innerHTML = why ? '<p>' + why + '</p><p>by the check</p>' : '';
+});</script>""",
+)
+HEIGHTS = "() => ['cut-found', 'cut-refused'].map(id => document.getElementById(id).getBoundingClientRect().height)"
+
+
+def test_the_start_waits_while_the_check_is_asked_and_the_page_holds_still(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, ROOM_PAGE)
+    frame.wait_for_function("() => window.loaded")
+    line = frame.evaluate(HEIGHTS)[0]
+    assert line > 0, "an empty line keeps one line's room"
+    assert frame.evaluate("() => document.getElementById('cut-why').getBoundingClientRect().height") == line
+
+    page.evaluate("checkDelay = 800")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    assert frame.evaluate(BUTTON) == [True, "", ""], "a quick answer never says it is checking"
+    frame.wait_for_function("() => document.getElementById('cut-why').textContent === 'Checking…'")
+    assert frame.evaluate(BUTTON) == [True, "Checking…", "Checking…"]
+    _hub_heard(page, frame)
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert frame.evaluate(BUTTON) == [False, "", ""]
+    found = frame.evaluate(HEIGHTS)[0]
+    assert found > line, "the check's facts are drawn"
+
+    frame.evaluate(SET, ["cut-share", "95"])
+    assert frame.evaluate("() => document.getElementById('cut-found').textContent") == "", "nothing stale is drawn"
+    assert frame.evaluate(HEIGHTS)[0] == found, "the drawing keeps its height while the check is asked"
+    frame.wait_for_function("() => document.getElementById('cut-go').title === 'Share: Too much'")
+    assert frame.evaluate(HEIGHTS)[0] == found, "and while it refuses"
+    refused = frame.evaluate(HEIGHTS)[1]
+    assert refused > line, "the refusal's facts are drawn"
+
+    frame.evaluate(SET, ["cut-share", "96"])
+    assert frame.evaluate(HEIGHTS)[1] == refused, "a drawing of a refusal holds while it is asked again"
+    frame.evaluate(SET, ["cut-share", "80"])
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert frame.evaluate(HEIGHTS) == [found, line], "released on the answer: what was drawn shows"
+
+    frame.evaluate(SET, ["cut-table", ""])
+    assert frame.evaluate(HEIGHTS) == [line, line], "nothing is asked: released"
+
+    page.evaluate("checkDelay = 0; checkFails = true")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    page.wait_for_function("() => requests.filter(r => r[0].endsWith('/check')).length >= 4")
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert frame.evaluate(BUTTON) == [False, "", ""], "a check that fails to answer never holds the start"
+    assert frame.evaluate(HEIGHTS) == [line, line]
+    assert errors == []
+    page.close()
+
+
 def test_a_page_opened_for_a_table_starts_with_it(browser: Any) -> None:
     page = browser.new_page()
     errors: list[str] = []
@@ -313,7 +386,9 @@ def test_the_page_asks_the_plugins_check_as_it_is_edited_and_starts_its_job(brow
     frame.fill("#cut-table", "s3://b/t")
     frame.wait_for_function("() => verdicts.at(-1) !== null")
     assert page.evaluate("requests") == [["/api/plugins/cut/check", {"table_url": "s3://b/t", "share": 70}]]
-    assert frame.evaluate("verdicts.at(-1)") == {"ok": True, "title": "Cut"}
+    assert frame.evaluate("verdicts.at(-1)") == {"ok": True, "title": "Cut", "facts": {"share": 70}}
+    assert frame.evaluate("askings.at(-2)") is True, "the listener heard that the check was asked"
+    assert frame.evaluate("askings.at(-1)") is False
 
     frame.evaluate(
         "() => { const share = document.getElementById('cut-share'); share.value = 95;"

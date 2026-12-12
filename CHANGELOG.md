@@ -215,9 +215,16 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   job with the form, and stays disabled, with the reason as its title and in the element marked
   `data-start-why`, while a required field is empty, a field is not valid (the browser's own sentence
   led by the field's label: "Seed: Value must be greater than or equal to 0."), the plugin's check
-  refuses the form, or a start is under way; a refused start is a toast. An empty number field is
+  refuses the form, the check is being asked ("Checking…" when its answer takes more than a moment),
+  or a start is under way; a refused start is a toast. An empty number field is
   left out of the body, so the model's default applies. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.
+- **A page's drawing from the check holds still.** An element marked `data-check-room` keeps its
+  height while the check is asked, until the check accepts the form or nothing is asked
+  (`data-check-room="answer"`: until any answer), and keeps one line's room while empty, as the
+  `data-start-why` line does. `PLUGIN_API.state.check` hears `asking` beside a `null` verdict while
+  an answer is on its way, and `state.checking()` says so; the page harness's `page.set(..., answered=True)`
+  waits for the check's answer.
 - **One job per item of a list: `data-start-each`.** A start button marked
   `data-start-each="<field>"` starts one job per item of that list field, in its order, each body
   holding that one item in the field's own shape (a list of one, or one line of a field that holds

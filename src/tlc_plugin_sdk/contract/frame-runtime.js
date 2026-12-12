@@ -39,6 +39,9 @@
   var STATE_SAVE_DELAY_MS = 300;
   // How long after an edit the plugin's check is asked about the form (`state.check`).
   var CHECK_DELAY_MS = 300;
+  // How long the check may take before the start line says it is checking: a quick answer never flashes it.
+  var CHECK_SLOW_MS = 400;
+  var CHECKING = 'Checking…';
   // Inputs whose value is never kept: secrets, files, and the ones that are not values a person chose.
   var UNKEPT_INPUT_TYPES = ['password', 'file', 'hidden', 'submit', 'button', 'reset', 'image'];
   var RESET_LABEL = 'Reset';
@@ -707,19 +710,43 @@
     }
 
     // The plugin's check (POST /check: its request model, then its check()) of the form as it is, and again a moment
-    // after each edit: onVerdict(null) while none holds for the form as it is, then the check's answer, with its
-    // problems as one sentence (`text`), each field named by its label. Nothing is asked while a required field is
-    // empty. The page has one check, whoever listens: a later listener hears the verdict that holds. Returns a
+    // after each edit: onVerdict(null, asking) while none holds for the form as it is, `asking` true while an answer
+    // is on its way (from the edit on), then the check's answer, with its problems as one sentence (`text`), each
+    // field named by its label. Nothing is asked while a required field is empty, and a check that fails to answer
+    // is null too. The page has one check, whoever listens: a later listener hears the verdict that holds. Returns a
     // function that stops the listener hearing.
-    var check = { asked: 0, timer: null, verdict: null, hearers: [], on: false };
-    function say(mine, verdict) {
+    //
+    // While the check is asked, every element marked `data-check-room` keeps the height it had, so the page holds
+    // still while a person edits it: until the check accepts the form, or nothing is asked; one marked
+    // `data-check-room="answer"` until any answer, for a page that draws a refusal's facts too.
+    var check = { asked: 0, timer: null, verdict: null, asking: false, hearers: [], on: false, held: [] };
+    function say(mine, verdict, asking) {
       if (mine !== check.asked) return;
       check.verdict = verdict;
-      check.hearers.slice().forEach(function (hear) { hear(verdict); });
+      check.asking = !!asking;
+      keepRooms(verdict, check.asking);
+      check.hearers.slice().forEach(function (hear) { hear(verdict, check.asking); });
     }
+    function keepRooms(verdict, asking) {
+      if (asking) {
+        Array.prototype.forEach.call(root.querySelectorAll('[data-check-room]'), function (el) {
+          if (check.held.indexOf(el) >= 0) return;
+          check.held.push(el);
+          el.style.minHeight = el.offsetHeight + 'px';
+        });
+        return;
+      }
+      check.held = check.held.filter(function (el) {
+        var release = !verdict || verdict.ok || el.getAttribute('data-check-room') === 'answer';
+        if (release) el.style.minHeight = '';
+        return !release;
+      });
+    }
+    function canAsk() { return !!requestSchema && !emptyRequired(formValues(root)); }
     function ask() {
       var mine = ++check.asked, values = formValues(root);
-      if (!requestSchema || emptyRequired(values)) { say(mine, null); return; }
+      if (!canAsk()) { say(mine, null); return; }
+      if (!check.asking) say(mine, null, true);
       computeRequest('/api/plugins/' + encodeURIComponent(api.pluginId) + '/check', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values),
       }).then(function (response) { return response.ok ? response.json() : null; }).then(function (answer) {
@@ -728,13 +755,13 @@
     }
     function soon() {
       clearTimeout(check.timer);
-      say(++check.asked, null);
+      say(++check.asked, null, canAsk());
       check.timer = setTimeout(ask, CHECK_DELAY_MS);
     }
     function checkForm(onVerdict) {
       check.hearers.push(onVerdict);
       if (check.on) {
-        onVerdict(check.verdict);
+        onVerdict(check.verdict, check.asking);
       } else {
         check.on = true;
         root.addEventListener('input', soon, true);
@@ -743,6 +770,7 @@
           clearTimeout(check.timer);
           check.asked++;
           check.hearers = [];
+          check.held = [];
           root.removeEventListener('input', soon, true);
           root.removeEventListener('change', soon, true);
         });
@@ -831,7 +859,7 @@
       var why = root.querySelector('[data-start-why]');
       var each = button.getAttribute('data-start-each');
       var action = button.textContent.replace(/^[^\w\s]\s*/, '').trim();
-      var starting = false, verdict = null;
+      var starting = false, verdict = null, asking = false, slow = false, slowTimer = null;
       // What an empty field asks for: its own `data-needs`, a table for a table field, tables for a table list (as
       // many as its `min`), else its label filled in.
       function needOf(field) {
@@ -851,9 +879,10 @@
         if (invalid) return invalidity(invalid);
         return verdict && verdict.ok === false ? verdict.text : '';
       }
+      // While the check is asked the start waits too, and after CHECK_SLOW_MS its line says so.
       function draw() {
-        var reason = blocker();
-        button.disabled = starting || !!reason;
+        var reason = blocker() || (asking && slow ? CHECKING : '');
+        button.disabled = starting || !!reason || asking;
         button.title = reason;
         if (why) why.textContent = reason;
         sayStart({ action: action, ready: !button.disabled, reason: reason });
@@ -874,7 +903,14 @@
         root.removeEventListener('input', draw, true);
         root.removeEventListener('change', draw, true);
       });
-      checkForm(function (heard) { verdict = heard; draw(); });
+      checkForm(function (heard, isAsking) {
+        verdict = heard;
+        if (isAsking && !asking) slowTimer = setTimeout(function () { slow = true; draw(); }, CHECK_SLOW_MS);
+        if (!isAsking) { clearTimeout(slowTimer); slow = false; }
+        asking = !!isAsking;
+        draw();
+      });
+      onDispose(function () { clearTimeout(slowTimer); });
       draw();
     };
 
@@ -950,7 +986,10 @@
       ui: { toast: toast, confirm: confirm },
       // The page's named fields as a run body (their names are the body's keys), the plugin's check of them, and the
       // job they start.
-      state: { values: function () { return formValues(root); }, check: checkForm, start: startJob },
+      state: {
+        values: function () { return formValues(root); }, check: checkForm, start: startJob,
+        checking: function () { return check.asking; },
+      },
       // The page's own commands, for the Assistant: what a person could do on the page, as a call with typed inputs.
       tools: { handle: handleTool },
       data: data,
@@ -1293,7 +1332,10 @@
     // that moment narrows the whole page and widens it back.
     // `:where()` has no specificity and the rule comes first, so anything the page sets on these elements wins.
     var style = document.createElement('style');
-    style.textContent = ':where(html){overflow-y:hidden}:where(#tlc-plugin-root){display:flow-root}';
+    // A line the check or the start draws keeps one line's room while it is empty (`data-check-room`, `data-start-why`),
+    // and a drawing's held height is measured on a box that holds its children's margins.
+    style.textContent = ':where(html){overflow-y:hidden}:where(#tlc-plugin-root){display:flow-root}'
+      + ':where([data-check-room]){display:flow-root;min-height:1lh}:where([data-start-why]){min-height:1lh}';
     document.head.insertBefore(style, document.head.firstChild);
     var last = 0;
     var observer = new ResizeObserver(function () {

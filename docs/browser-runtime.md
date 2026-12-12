@@ -318,14 +318,21 @@ API.state.start().then(job => follow(job.job_id), error => showToast(error.messa
 
 `check` posts the form to the plugin's `/check` when the page starts and again 300 ms after each
 edit. The callback hears `null` while no answer holds for the form as it is (a field the model
-requires is empty, an answer is on its way, the request failed), then the plugin's answer:
+requires is empty, an answer is on its way, the request failed), with a second argument, `asking`,
+true while an answer is on its way, then the plugin's answer:
 `{ok: true, title, facts, page}`, or `{ok: false, problems, facts, page, text}` where `text` is the
 problems as one sentence, each field named by the `<label>` of its input, and `facts` is what the
 check found on the way to refusing (often nothing). `facts` are what a person reads (the approval
 card of an Assistant's call lists them too), `page` what only the page draws (a list to choose
 from, a name to suggest). The page has one check, whoever listens:
 a later listener hears the verdict that holds. `check` returns a function that stops its listener
-hearing; the page's disposal stops the check. `start` runs the plugin's job with `API.state.values()` as its
+hearing; the page's disposal stops the check. `checking()` says whether an answer is on its way.
+
+While the check is asked, the start button waits, and after a moment its `data-start-why` line
+says "Checking…". An element marked `data-check-room` keeps the height it had while the check is
+asked, until the check accepts the form or nothing is asked; marked `data-check-room="answer"`, until
+any answer. Empty, it and the `data-start-why` line keep one line's room. A page's drawing from the
+check holds still with no script of its own. `start` runs the plugin's job with `API.state.values()` as its
 body and resolves the service's answer (`{job_id, ...}`), or rejects with the reason the service
 gave as the error's message.
 
