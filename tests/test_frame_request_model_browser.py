@@ -246,6 +246,9 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     _hub_heard(page, frame)
     said = page.evaluate("starts.length")
     frame.evaluate(SET, ["cut-seed", ""])
+    page.wait_for_timeout(100)
+    assert page.evaluate("starts.length") == said, "an event that leaves the form as it was asked asks nothing"
+    frame.evaluate(SET, ["cut-share", "81"])
     frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
     page.wait_for_timeout(100)
     assert page.evaluate("starts.slice(-2)") == [["Cut Table", False, ""], ["Cut Table", True, ""]]
@@ -254,7 +257,7 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
     assert page.evaluate("requests.at(-1)") == [
         "/api/plugins/cut/run",
-        {"table_url": "s3://b/t", "share": 80},
+        {"table_url": "s3://b/t", "share": 81},
     ], "the form is the body; an empty number is left to the model's default"
     frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
     assert page.evaluate("toasts") == []
@@ -264,6 +267,25 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     page.wait_for_function("() => toasts.length === 1")
     assert page.evaluate("toasts") == [["No room", "error"]]
     frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert errors == []
+    page.close()
+
+
+def test_a_click_on_the_start_straight_after_an_edit_starts_the_job(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, START_PAGE)
+    frame.wait_for_function("() => window.loaded")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.fill("#cut-seed", "5")
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    asked = page.evaluate("requests.length")
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("asked => requests.slice(asked)", asked) == [
+        ["/api/plugins/cut/run", {"table_url": "s3://b/t", "share": 70, "seed": 5}]
+    ], "the change the seed fires as the click takes its focus asks nothing and holds no start"
     assert errors == []
     page.close()
 

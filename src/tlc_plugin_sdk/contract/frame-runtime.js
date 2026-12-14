@@ -720,13 +720,15 @@
     // after each edit: onVerdict(null, asking) while none holds for the form as it is, `asking` true while an answer
     // is on its way (from the edit on), then the check's answer, with its problems as one sentence (`text`), each
     // field named by its label. Nothing is asked while a required field is empty, and a check that fails to answer
-    // is null too. The page has one check, whoever listens: a later listener hears the verdict that holds. Returns a
-    // function that stops the listener hearing.
+    // is null too. An event that leaves the form's values as they were asked keeps the verdict: the change a field
+    // fires as it loses focus, after its input events asked already, so a click on the start straight after an edit
+    // finds the start as the person saw it. The page has one check, whoever listens: a later listener hears the
+    // verdict that holds. Returns a function that stops the listener hearing.
     //
     // While the check is asked, every element marked `data-check-room` keeps the height it had, so the page holds
     // still while a person edits it: until the check accepts the form, or nothing is asked; one marked
     // `data-check-room="answer"` until any answer, for a page that draws a refusal's facts too.
-    var check = { asked: 0, timer: null, verdict: null, asking: false, hearers: [], on: false, held: [] };
+    var check = { asked: 0, timer: null, verdict: null, asking: false, hearers: [], on: false, held: [], values: null };
     function say(mine, verdict, asking) {
       if (mine !== check.asked) return;
       check.verdict = verdict;
@@ -753,6 +755,7 @@
     function canAsk() { return !!requestSchema && !emptyRequired(formValues(root), true); }
     function ask() {
       var mine = ++check.asked, values = formValues(root);
+      check.values = JSON.stringify(values);
       if (!canAsk()) { say(mine, null); return; }
       if (!check.asking) say(mine, null, true);
       computeRequest('/api/plugins/' + encodeURIComponent(api.pluginId) + '/check', {
@@ -762,6 +765,9 @@
       }, function () { say(mine, null); });
     }
     function soon() {
+      var values = JSON.stringify(formValues(root));
+      if (values === check.values) return;
+      check.values = values;
       clearTimeout(check.timer);
       say(++check.asked, null, canAsk());
       check.timer = setTimeout(ask, CHECK_DELAY_MS);
