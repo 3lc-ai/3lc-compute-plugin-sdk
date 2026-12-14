@@ -170,9 +170,11 @@ await API.jobs.run('my-plugin', parameters, {
 await API.jobs.cancel(jobId);
 ```
 
-A page that lists its plugin's jobs writes the Hub's `<tlc-job-list>`, or keeps its own list
-with `watch(pluginId, onJobs)`, which reads the jobs, follows their updates and reads them again
-after a reconnect (the author guide, "The page lists its plugin's jobs").
+A page that lists its plugin's jobs writes the Hub's `<tlc-job-list>`, never a list of its own
+(the author guide, "The page lists its plugin's jobs"). The element is built on
+`watch(pluginId, onJobs)`, which reads the jobs, follows their updates and reads them again after a
+reconnect; a page calls it only to act on its jobs, such as drawing again what a job changed once it
+has ended, not to list them.
 
 `run` subscribes before starting and buffers events that arrive before the start
 response. `track` and `on` return unsubscribe functions. Render by job ID and make

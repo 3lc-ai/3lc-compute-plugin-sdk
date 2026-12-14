@@ -173,10 +173,11 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
 - **A page can list its plugin's jobs.** The Hub's `<tlc-job-list>` (Hub 1.3) runs in the frame
   and shows the plugin's jobs as the Queue does, kept current, under the title "Jobs" or the one its
   `heading` attribute gives. A job that failed or was cancelled has Open only when it reported a
-  result (`ctx.result`), so a job reports its result as soon as it exists. For a list of a page's own,
-  `PluginJobs.watch(pluginId, onJobs)` gives all the plugin's jobs once they are read, on each
-  update and after a reconnect; a job `start()` starts is read in at once, and a job that ended
-  stays ended. `PLUGIN_API.pluginId` names the page's plugin, `PLUGIN_API.jobs.mine()` gives the
+  result (`ctx.result`), so a job reports its result as soon as it exists. A page lists its jobs
+  with the element, never a list of its own. `PluginJobs.watch(pluginId, onJobs)`, which the
+  element is built on, gives all the plugin's jobs once they are read, on each update and after a
+  reconnect, for a page that acts on its jobs; a job `start()` starts is read in at once, and a job
+  that ended stays ended. `PLUGIN_API.pluginId` names the page's plugin, `PLUGIN_API.jobs.mine()` gives the
   `owner` labels of the signed-in person's jobs, and `jobs.hidden()` and `jobs.hide(jobIds, hidden)` read
   and change which of the plugin's jobs the person hid from the job lists (a card's Hide), which the Hub
   keeps in the browser. The guide's "The page lists its plugin's jobs" replaces "The job page is a

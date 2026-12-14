@@ -2239,7 +2239,7 @@ var off = PluginJobs.on('/my-plugin', 'epoch_metrics', function (d) { lossChart.
 A plugin page loads again whenever the person comes back to it (unless the Hub keeps it), so its
 script state and live subscriptions are gone, while the jobs it started run on. Let the page show
 them with the Hub's job list: write `<tlc-job-list></tlc-job-list>` where they belong, usually under
-the form.
+the form. It is the one way a page lists its jobs: a page never keeps a list of its own.
 
 ```html
 <div class="form-actions">
@@ -2275,10 +2275,11 @@ A `title` in the parameters names the job on its card (and in the Queue), so two
 are told apart: the table's name and what the run does to it, say. A Hub before 1.3 does not define the
 element: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
 
-For a list of your own, `PluginJobs.watch('<id>', onJobs)` calls `onJobs` with all the plugin's jobs
-(the records `PluginJobs.list` gives) once they are read, on each update, and after a reconnect, and
-returns the function that stops it. A page that only needs to know whether a job is under way when it
-loads reads `PluginJobs.list('<id>')` once.
+The element is built on `PluginJobs.watch('<id>', onJobs)`, which calls `onJobs` with all the
+plugin's jobs (the records `PluginJobs.list` gives) once they are read, on each update, and after a
+reconnect, and returns the function that stops it. A page calls it only to act on its jobs, such as
+drawing again what a job changed once it has ended, never to list them. A page that only needs to
+know whether a job is under way when it loads reads `PluginJobs.list('<id>')` once.
 
 **Keep the card meaningful.** If you emit custom progress for your own rich UI
 (`ctx.emit`), keep `ctx.progress(percent, label, timing)` current *too* — the card is what the

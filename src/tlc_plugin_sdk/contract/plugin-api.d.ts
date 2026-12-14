@@ -899,17 +899,19 @@ export interface PluginJobsApi {
    * `PluginJobUpdate[]` and optionally filtered (client-side) to one plugin by id.
    * Use it to seed a freshly-mounted fragment from the durable job list — the
    * fragment is torn down on navigation and `job_update` is live-only. A page that
-   * lists its plugin's jobs uses `watch()` or `<tlc-job-list>` instead; see the
-   * guide's "The page lists its plugin's jobs" section.
+   * lists its plugin's jobs writes `<tlc-job-list>` instead, never a list of its own;
+   * see the guide's "The page lists its plugin's jobs" section.
    */
   list(pluginId?: string): Promise<PluginJobUpdate[]>;
 
   /**
-   * Every job of `pluginId`, kept current, for a page that lists them (the Hub's `<tlc-job-list>`
-   * does). `onJobs` gets the whole list, the records `list()` gives, once it is read, on each
-   * `job_update` of the plugin, and after a reconnect, when it is read again; a job `start()` or
-   * `run()` starts for the plugin is read in at once. A job that ended stays ended: an update that
-   * arrives late never puts it back under way. The order is not meaningful; sort for display.
+   * Every job of `pluginId`, kept current: what the Hub's `<tlc-job-list>` is built on. A page calls
+   * it only to act on its jobs (draw again what a job changed once it has ended), never to list
+   * them: that is `<tlc-job-list>`. `onJobs` gets the whole list, the records `list()` gives, once
+   * it is read, on each `job_update` of the plugin, and after a reconnect, when it is read again; a
+   * job `start()` or `run()` starts for the plugin is read in at once. A job that ended stays ended:
+   * an update that arrives late never puts it back under way. The order is not meaningful; sort for
+   * display.
    * Returns the function that stops it.
    */
   watch(pluginId: string, onJobs: (jobs: PluginJobUpdate[]) => void): () => void;
