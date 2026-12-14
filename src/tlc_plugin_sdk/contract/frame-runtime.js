@@ -843,8 +843,15 @@
       return field && fieldKind(field) === 'radio' && field.closest ? field.closest('fieldset') : null;
     }
     // The plugin's job, with the form as its body: resolves the service's answer ({job_id, ...}), or rejects with
-    // its reason as the error's message ('' when it gave none).
-    function startJob() { return startBody(formValues(root)); }
+    // its reason as the error's message ('' when it gave none). Unless the form names the job, the body carries the
+    // title of the check's verdict that holds (`title`, a host key): the Queue names the job by it from the moment it
+    // is queued, as it does a job a tool call starts.
+    function startJob() { return startBody(titled(formValues(root))); }
+    function titled(body) {
+      var verdict = check.verdict;
+      if (body.title || !verdict || !verdict.ok || !verdict.title) return body;
+      return Object.assign({}, body, { title: String(verdict.title) });
+    }
     function startBody(body) {
       return api.jobs.start(api.pluginId, body).then(function (answer) {
         if (answer && answer.job_id) return answer;

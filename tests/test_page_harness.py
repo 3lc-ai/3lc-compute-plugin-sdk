@@ -327,7 +327,9 @@ def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(plugin_dir: Path
 
         page.frame.click("[data-start]")
         page.frame.wait_for_function("() => !document.querySelector('[data-start]').disabled")
-        assert page.started() == [{"table_url": "s3://b/small", "mode": "first", "rows": 4}]
+        assert page.started() == [{"table_url": "s3://b/small", "mode": "first", "rows": 4, "title": "first 4"}], (
+            "named by the check's title"
+        )
         assert page.toasts() == []
 
         page.set("#pick-table", GONE_TABLE)

@@ -257,8 +257,8 @@ def test_the_start_button_waits_for_the_form_and_starts_the_job(browser: Any) ->
     page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
     assert page.evaluate("requests.at(-1)") == [
         "/api/plugins/cut/run",
-        {"table_url": "s3://b/t", "share": 81},
-    ], "the form is the body; an empty number is left to the model's default"
+        {"table_url": "s3://b/t", "share": 81, "title": "Cut"},
+    ], "the form is the body, named by the check's title; an empty number is left to the model's default"
     frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
     assert page.evaluate("toasts") == []
 
@@ -284,8 +284,24 @@ def test_a_click_on_the_start_straight_after_an_edit_starts_the_job(browser: Any
     frame.click("#cut-go")
     page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
     assert page.evaluate("asked => requests.slice(asked)", asked) == [
-        ["/api/plugins/cut/run", {"table_url": "s3://b/t", "share": 70, "seed": 5}]
+        ["/api/plugins/cut/run", {"table_url": "s3://b/t", "share": 70, "seed": 5, "title": "Cut"}]
     ], "the change the seed fires as the click takes its focus asks nothing and holds no start"
+    assert errors == []
+    page.close()
+
+
+def test_a_job_the_form_names_keeps_its_name(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    named = START_PAGE.replace('<input type="number"', '<input name="title" value="Mine" hidden><input type="number"')
+    frame = _cut_frame(page, named)
+    frame.wait_for_function("() => window.loaded")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("requests.at(-1)[1]")["title"] == "Mine", "the form's own title, not the check's"
     assert errors == []
     page.close()
 
@@ -468,7 +484,7 @@ def test_a_field_of_another_mode_is_hidden_and_neither_sent_nor_waited_for(brows
     assert frame.evaluate(BUTTON) == [False, "", ""], "a hidden field neither waits nor blocks"
     frame.click("#cut-go")
     page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
-    assert page.evaluate("requests.at(-1)[1]") == {"table_url": "s3://b/t", "format": "coco"}
+    assert page.evaluate("requests.at(-1)[1]") == {"table_url": "s3://b/t", "format": "coco", "title": "Cut"}
 
     frame.select_option("#ship-format", "csv")
     assert frame.evaluate(SHOWN) == ["ship-csv"]
@@ -629,6 +645,7 @@ def test_a_table_list_is_one_list_with_its_min_from_the_model_and_asks_for_table
     assert page.evaluate("requests.at(-1)[1]") == {
         "reference_url": "s3://b/ref",
         "table_urls": ["s3://b/a", "s3://b/b"],
+        "title": "Cut",
     }
     assert errors == []
     page.close()

@@ -1948,7 +1948,8 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   `required`. An empty field asks for a table when it is a `<tlc-table-field>`, for "Add a table"
   when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label
   to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
-  no gate and no click handler.
+  no gate and no click handler. The job's body carries the check's `title` (a field named `title`
+  on the page sends its own), so the Queue names the job from the moment it is queued.
 - **One job per item, when a person should see one job each.** `data-start-each="splits"` on the
   start button starts one job per item of the list field `splits`, each body holding that one item
   (a list of one, or one line of a field that holds one item per line); one item or none is one

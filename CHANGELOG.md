@@ -218,7 +218,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   led by the field's label: "Seed: Value must be greater than or equal to 0."), the plugin's check
   refuses the form, the check is being asked ("Checking…" when its answer takes more than a moment),
   or a start is under way; a refused start is a toast. An empty number field is
-  left out of the body, so the model's default applies. The Assistant reads what the button shows:
+  left out of the body, so the model's default applies. The body carries the check's title, which
+  names the job in the Queue from the moment it is queued. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.
 - **A job says where it wrote.** `ctx.output("path", where)` reports the file or folder a job wrote
   (a path or a bucket URL): its card shows it with Copy, in place of an Open to the project, which

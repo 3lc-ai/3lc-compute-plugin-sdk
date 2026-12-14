@@ -303,7 +303,8 @@ reason as its title and in the element marked `data-start-why`, while a required
 (one the model requires, or marked `required`), a field is not valid (`checkValidity()`, with the
 field's `validationMessage`: the browser's own sentence led by the field's label, one the page or a
 component set itself as it is), the check refuses the form, or a start is under way. A start the
-service refuses is a toast. An empty table field asks for "a table", an empty table list to "Add a
+service refuses is a toast. The body carries the title of the check's verdict as `title`, unless the
+form has a field of that name, so the Queue names the job from the moment it is queued. An empty table field asks for "a table", an empty table list to "Add a
 table" ("Add two or more tables" when its `min` is 2), a group of radios in a `<fieldset>` for a
 choice of its `<legend>` ("Choose Format", or the fieldset's `data-needs`), any other field for its
 label to be filled in; `data-needs` on the field words it otherwise. A refusal names a radio group
