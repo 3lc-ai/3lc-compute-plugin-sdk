@@ -44,9 +44,10 @@ from tlc_plugin_sdk.infrastructure._wire import (
     _stripped,
     refuse_unknown,
 )
-from tlc_plugin_sdk.infrastructure.errors import error_body
+from tlc_plugin_sdk.infrastructure.errors import InvalidRequest, error_body
 
 __all__ = [
+    "AGENT_TLS_MODES",
     "CHECK_LEVELS",
     "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
@@ -64,6 +65,8 @@ __all__ = [
     "AccessMethod",
     "AccountSchema",
     "Address",
+    "AgentTls",
+    "AgentTlsMode",
     "BundleRequest",
     "CapabilitiesResponse",
     "Catalog",
@@ -231,6 +234,12 @@ NodeCreateIntent = Literal["like_node", "for_plugin"]
 NODE_CREATE_INTENTS: tuple[NodeCreateIntent, ...] = ("like_node", "for_plugin")
 #: How a catalog's extra column reads: ``text`` is searched, ``num`` is sorted as a number.
 ColumnType = Literal["text", "num"]
+#: Where TLS to a node agent ends. ``agent``: the agent serves TLS itself, with a certificate and key
+#: the host minted for the node and pins. ``provider``: the provider's platform ends TLS in front of
+#: the agent (an HTTPS proxy with a publicly trusted certificate for a DNS name), and the agent serves
+#: plain HTTP behind it.
+AgentTlsMode = Literal["agent", "provider"]
+AGENT_TLS_MODES: tuple[AgentTlsMode, ...] = ("agent", "provider")
 #: How a node reaches storage: through the identity attached to it, with what the machine already
 #: has, or not at all.
 NodeStorageAccess = Literal["identity", "ambient", "none"]
@@ -460,6 +469,8 @@ class AccessMethod(Wire):
             and this audience in ``x-3lc-connection-token`` on every call; ``None`` for none.
         paste_back: Access fields a person reads off the finished grant and enters after it ran;
             only when ``grants``.
+        setup_title: The title of the step a person takes in their cloud after the form
+            (``"Grant access in Azure"``); ``""`` leaves the host's own title.
     """
 
     kind: ConnectionKind
@@ -474,6 +485,7 @@ class AccessMethod(Wire):
     asks_locations: bool = False
     identity_token: IdentityTokenSpec | None = None
     paste_back: list[FormField] = field(default_factory=list)
+    setup_title: str = ""
 
 
 @dataclass
@@ -546,6 +558,9 @@ class StorageLocationSchema(Wire):
             (:func:`~tlc_plugin_sdk.infrastructure.deployment_boot.render_deployment_script`), and how a
             host tells a location the deployment reaches from one in another store. Left empty it is
             ``[scheme]``.
+        container_noun: What a top-level storage container is called, plural and lower case
+            (``"buckets"``, ``"containers"``), as in "Browse containers and folders"; ``""`` leaves the
+            host's own word.
     """
 
     scheme: str
@@ -555,6 +570,7 @@ class StorageLocationSchema(Wire):
     help: str = ""
     max_rules: int = 20
     schemes: list[str] = field(default_factory=list)
+    container_noun: str = ""
 
     def __post_init__(self) -> None:
         if not self.schemes and self.scheme:
@@ -615,6 +631,11 @@ class NodeCapabilities(Wire):
             values on the node and shows them again, so a field is never a ``secret``.
         create_page: Set when the plugin's page creates this provider's nodes; ``None`` when it
             has no create page.
+        agent_tls: Where TLS to the node agent ends (:data:`AgentTlsMode`). ``agent``, the default:
+            the host sends each node a certificate and key of its own and the agent serves TLS with
+            them. ``provider``: the platform ends TLS in front of the agent, and ``agent_url`` is an
+            ``https`` URL on a DNS name whose certificate is publicly trusted. The host decides a
+            node's mode from this before the node exists.
     """
 
     kinds: list[NodeKind] = field(default_factory=lambda: ["gpu"])
@@ -626,6 +647,7 @@ class NodeCapabilities(Wire):
     type_connections: dict[str, str] = field(default_factory=dict)
     options: list[FormField] = field(default_factory=list)
     create_page: CreatePage | None = None
+    agent_tls: AgentTlsMode = "agent"
 
     @classmethod
     def from_dict(cls, data: Any) -> Self:
@@ -1086,6 +1108,57 @@ def _roots(value: Any) -> list[StorageRoot]:
     return [StorageRoot.from_dict(v) for v in value if isinstance(v, Mapping)] if isinstance(value, list) else []
 
 
+_BASE64_LINE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+
+
+@dataclass
+class AgentTls:
+    """How a node's agent serves TLS, as the host decided before the node exists.
+
+    Attributes:
+        mode: ``agent`` or ``provider`` (:data:`AgentTlsMode`), as the provider's
+            ``capabilities.nodes.agent_tls`` declares.
+        certificate: ``agent`` only: the agent's certificate, DER in base64 on one line. The host pins
+            exactly this certificate.
+        key: ``agent`` only: the certificate's private key, PKCS #8 DER in base64 on one line. Scrubbed
+            from error answers and never in a repr. It reaches the node only through the agent's
+            environment, as the token does.
+    """
+
+    mode: AgentTlsMode
+    certificate: str = ""
+    key: str = field(default="", repr=False)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> AgentTls:
+        """Parse the request's ``agent_tls``.
+
+        Raises:
+            InvalidRequest: The mode is not one the contract defines, or an ``agent`` mode lacks a certificate
+                or key in base64 on one line.
+        """
+        d = _mapping(data)
+        mode = _stripped(d.get("mode"))
+        if mode not in AGENT_TLS_MODES:
+            msg = f"agent_tls.mode {mode[:20]!r} is not one the contract defines"
+            raise InvalidRequest(msg, remedy="Use 'agent' or 'provider'.")
+        tls = cls(mode=mode, certificate=_stripped(d.get("certificate")), key=_stripped(d.get("key")))
+        if tls.mode == "agent":
+            for name, value in (("certificate", tls.certificate), ("key", tls.key)):
+                if not _BASE64_LINE.fullmatch(value):
+                    msg = f"agent_tls.{name} is not base64 on one line"
+                    raise InvalidRequest(msg, remedy="Send the agent's certificate and key as base64 DER.")
+        else:
+            tls.certificate, tls.key = "", ""
+        return tls
+
+    def to_dict(self) -> dict[str, Any]:
+        """``mode`` always; ``certificate`` and ``key`` for the ``agent`` mode."""
+        if self.mode != "agent":
+            return {"mode": self.mode}
+        return {"mode": self.mode, "certificate": self.certificate, "key": self.key}
+
+
 @dataclass
 class CreateNodeRequest:
     """What the host sends when it asks a provider to create a node.
@@ -1117,6 +1190,10 @@ class CreateNodeRequest:
         options: The values chosen for the provider's ``capabilities.nodes.options``, by field
             key. The SDK has checked them against the declaration.
         agent_runtime: Install the sandboxed agent runtime on the selected hardware.
+        agent_tls: How the node agent serves TLS, in the mode ``capabilities.nodes.agent_tls``
+            declares. Required: the SDK refuses a create without it, or in another mode.
+            :func:`~tlc_plugin_sdk.infrastructure.node_boot.node_environment` puts it in the agent's
+            environment, beside the token.
     """
 
     node_id: str
@@ -1135,7 +1212,7 @@ class CreateNodeRequest:
     storage_roots: list[StorageRoot] = field(default_factory=list)
     storage_id: str = ""
     options: dict[str, str] = field(default_factory=dict)
-
+    agent_tls: AgentTls | None = None
     agent_runtime: bool = False
 
     @classmethod
@@ -1143,9 +1220,11 @@ class CreateNodeRequest:
         """Parse from the JSON body the host sends; keys it does not know are ignored.
 
         Raises:
-            InvalidRequest: ``kind``, ``pricing`` or a storage root holds a value the contract does not define.
+            InvalidRequest: ``kind``, ``pricing``, a storage root or ``agent_tls`` holds a value the contract
+                does not define.
         """
         d = _mapping(data)
+        tls = d.get("agent_tls")
         return cls(
             agent_runtime=d.get("agent_runtime") is True,
             node_id=_stripped(d.get("node_id")),
@@ -1164,10 +1243,11 @@ class CreateNodeRequest:
             storage_roots=_roots(d.get("storage_roots")),
             storage_id=_str(d.get("storage_id")),
             options=_str_dict(d.get("options")),
+            agent_tls=AgentTls.from_dict(tls) if tls is not None else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to the body the host sends."""
+        """Serialize to the body the host sends; ``agent_tls`` when set."""
         d: dict[str, Any] = {
             "node_id": self.node_id,
             "node_type": self.node_type,
@@ -1188,6 +1268,8 @@ class CreateNodeRequest:
         }
         if self.agent_runtime:
             d["agent_runtime"] = True
+        if self.agent_tls is not None:
+            d["agent_tls"] = self.agent_tls.to_dict()
         return d
 
 
@@ -1435,8 +1517,6 @@ class NodeStateResponse:
     size: NodeSize | None = None
     rows: list[DetailRow] | None = None
 
-    agent_tls_certificate: str = ""  # Base64 DER, attested by the infrastructure provider.
-
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NodeStateResponse:
         """Parse a provider's answer; an unknown state reads as ``unknown``."""
@@ -1448,7 +1528,6 @@ class NodeStateResponse:
             bootstrap_detail=_str(data.get("bootstrap_detail")),
             bootstrap_failed=_opt_bool(data.get("bootstrap_failed")),
             bootstrap_stage=_str(data.get("bootstrap_stage")),
-            agent_tls_certificate=_str(data.get("agent_tls_certificate")),
             diagnostics=_dict_list(data.get("diagnostics")),
             pricing=_answer_pricing(data.get("pricing")),
             hourly_rate=_opt_float(data.get("hourly_rate")),
@@ -1468,8 +1547,6 @@ class NodeStateResponse:
             d["bootstrap_history"] = list(self.bootstrap_history)
         if self.bootstrap_detail:
             d["bootstrap_detail"] = self.bootstrap_detail
-        if self.agent_tls_certificate:
-            d["agent_tls_certificate"] = self.agent_tls_certificate
         if self.bootstrap_stage:
             d["bootstrap_stage"] = self.bootstrap_stage
         if self.diagnostics:

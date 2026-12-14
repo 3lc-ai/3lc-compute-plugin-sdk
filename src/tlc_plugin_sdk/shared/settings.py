@@ -295,7 +295,7 @@ class PluginSettings(Generic[S]):
         if not is_dataclass(settings_cls):
             msg = f"PluginSettings needs a dataclass, got {settings_cls!r}"
             raise TypeError(msg)
-        self.settings_cls = settings_cls
+        self.settings_cls: type[S] = settings_cls
         self._cls: type[Any] = settings_cls
         self.plugin_id = plugin_id
         self.record_id = record_id

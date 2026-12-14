@@ -130,20 +130,20 @@ class PluginConfigStore(Generic[T]):
         values: a page that does not send them back must not make an old config look new or unused.
         """
         if getattr(config, "id", ""):
-            stored = self.get_config(config.id)  # type: ignore[attr-defined]
+            stored = self.get_config(config.id)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             if stored is not None:
                 if not getattr(config, "created", ""):
-                    config.created = getattr(stored, "created", "")  # type: ignore[attr-defined]
+                    config.created = getattr(stored, "created", "")  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
                 if getattr(config, "last_run", None) is None:
-                    config.last_run = getattr(stored, "last_run", None)  # type: ignore[attr-defined]
+                    config.last_run = getattr(stored, "last_run", None)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         if not getattr(config, "id", ""):
-            config.id = str(uuid.uuid4())  # type: ignore[attr-defined]
+            config.id = str(uuid.uuid4())  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         if not getattr(config, "created", ""):
-            config.created = datetime.now(UTC).isoformat()  # type: ignore[attr-defined]
-        path = self._path(config.id)  # type: ignore[attr-defined]
+            config.created = datetime.now(UTC).isoformat()  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+        path = self._path(config.id)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(asdict(config), f, indent=2)  # type: ignore[call-overload]
+            json.dump(asdict(config), f, indent=2)  # type: ignore[call-overload]  # ty: ignore[invalid-argument-type]
         _restrict(path, 0o600)  # an existing world-readable file is tightened too
         return config
 
@@ -163,7 +163,7 @@ class PluginConfigStore(Generic[T]):
         """Stamp ``last_run`` with the current time, if the config exists."""
         config = self.get_config(config_id)
         if config is not None:
-            config.last_run = datetime.now(UTC).isoformat()  # type: ignore[attr-defined]
+            config.last_run = datetime.now(UTC).isoformat()  # type: ignore[attr-defined]  # ty: ignore[invalid-assignment]
             self.save_config(config)
 
     # ── internals ────────────────────────────────────────────────────────

@@ -96,7 +96,15 @@ class _Provider(InfrastructurePlugin, NodeProvider, CatalogFacet):
 
 
 def _create(**more: Any) -> dict[str, Any]:
-    return {"node_id": "n1", "node_type": "t", "token": "tok", "options": {"subnet": "subnet-00ff"}, **more}
+    tls = {"mode": "agent", "certificate": "Y2VydA==", "key": "a2V5"}
+    return {
+        "node_id": "n1",
+        "node_type": "t",
+        "token": "tok",
+        "options": {"subnet": "subnet-00ff"},
+        "agent_tls": tls,
+        **more,
+    }
 
 
 # ── Facts and rows ───────────────────────────────────────────────────────────

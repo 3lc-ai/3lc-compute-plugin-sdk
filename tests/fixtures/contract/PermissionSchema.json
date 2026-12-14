@@ -30,7 +30,8 @@
       "max_rules": 20,
       "schemes": [
         "fake"
-      ]
+      ],
+      "container_noun": ""
     },
     "node_storage": "always",
     "node_storage_option": ""

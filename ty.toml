@@ -1,0 +1,19 @@
+# ty configuration, matching [tool.mypy] in pyproject.toml: https://docs.astral.sh/ty/reference/configuration/
+
+[environment]
+python-version = "3.11"
+# CI runs on Linux; naming it gives the same result on every machine.
+python-platform = "linux"
+
+[src]
+include = ["src"]
+
+[analysis]
+# 3lc ships no type information, so mypy treats it as Any; ty would read its source instead.
+replace-imports-with-any = ["tlc", "tlc.**", "tlcurl.**"]
+# torch is not an SDK dependency: a plugin venv brings it, and the shared model-storage helper imports it lazily.
+allowed-unresolved-imports = ["torch", "torch.**"]
+
+[rules]
+# mypy also runs and needs its bare `# type: ignore` comments, which ty reports as unused.
+unused-type-ignore-comment = "ignore"

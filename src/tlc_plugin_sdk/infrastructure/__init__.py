@@ -52,6 +52,7 @@ from tlc_plugin_sdk.infrastructure.plugin import (
     provided_operations,
 )
 from tlc_plugin_sdk.infrastructure.types import (
+    AGENT_TLS_MODES,
     CHECK_LEVELS,
     CONNECTION_OPERATIONS,
     CONTRACT_GENERATION,
@@ -70,6 +71,8 @@ from tlc_plugin_sdk.infrastructure.types import (
     AccessMethod,
     AccountSchema,
     Address,
+    AgentTls,
+    AgentTlsMode,
     BundleRequest,
     CapabilitiesResponse,
     Catalog,
@@ -181,6 +184,7 @@ from tlc_plugin_sdk.shared.settings import (
 )
 
 __all__ = [
+    "AGENT_TLS_MODES",
     "CHECK_LEVELS",
     "CONNECTION_OPERATIONS",
     "CONTRACT_GENERATION",
@@ -200,6 +204,8 @@ __all__ = [
     "AccessMethod",
     "AccountSchema",
     "Address",
+    "AgentTls",
+    "AgentTlsMode",
     "BundleRequest",
     "CapabilitiesResponse",
     "Catalog",

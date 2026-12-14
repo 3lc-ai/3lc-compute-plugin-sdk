@@ -39,12 +39,13 @@ from __future__ import annotations
 
 import argparse
 import io
+import itertools
 import json
 import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +88,7 @@ from tlc_plugin_sdk.infrastructure.types import (
     AccessMethod,
     AccountSchema,
     Address,
+    AgentTls,
     CapabilitiesResponse,
     Catalog,
     CatalogColumn,
@@ -212,7 +214,7 @@ def acting_as(
     credential: ResolvedCredential | None = None,
     use: ConnectionUse | None = None,
     token: IdentityToken | None = None,
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Act on ``binding`` in code a unit test calls directly, as a request through the routes would.
 
     Inside the block :func:`~tlc_plugin_sdk.connections.current_connection`,
@@ -288,6 +290,10 @@ def _ambient_only(path: str) -> bool:
 #: The bootstrap token the deployment checks send: shaped like one the Config Service mints, so a provider
 #: that refuses anything else as a token still launches.
 _CONFORMANCE_BOOT_TOKEN = "tlc_boot_conformance_bootstrap_token"
+#: The agent certificate and key the node checks send, base64 on one line as a host sends them. Not a real key:
+#: the SDK and a provider only carry it.
+_CONFORMANCE_TLS_CERT = "Y29uZm9ybWFuY2UtYWdlbnQtY2VydGlmaWNhdGU="
+_CONFORMANCE_TLS_KEY = "Y29uZm9ybWFuY2UtYWdlbnQtcHJpdmF0ZS1rZXk="
 
 
 @dataclass
@@ -429,6 +435,13 @@ class _Run:
     def default_node_type(self) -> str:
         types_ = self.caps.nodes.types if self.caps.nodes is not None else []
         return self.node_type or (types_[0] if types_ else "")
+
+    def agent_tls(self) -> AgentTls:
+        """What a node is created with: the TLS mode the provider declares, with a certificate and key for ``agent``."""
+        mode = self.caps.nodes.agent_tls if self.caps.nodes is not None else "agent"
+        if mode == "provider":
+            return AgentTls(mode="provider")
+        return AgentTls(mode="agent", certificate=_CONFORMANCE_TLS_CERT, key=_CONFORMANCE_TLS_KEY)
 
     def node_options(self) -> dict[str, str]:
         """The options a node is created and checked with: the ones given, else each declared default."""
@@ -680,6 +693,7 @@ class _Run:
             r.status_code == 400,
             self.status_detail(r),
         )
+        tls = self.agent_tls()
         body = CreateNodeRequest(
             node_id="conformance-1",
             node_type=node_type,
@@ -687,8 +701,15 @@ class _Run:
             owner="conformance",
             host_id="conformance",
             options=self.node_options(),
+            agent_tls=tls,
         ).to_dict()
-        from tlc_plugin_sdk.infrastructure.node_boot import rendered_boots
+        r = self.call("POST", "/infra/nodes", json_body={k: v for k, v in body.items() if k != "agent_tls"})
+        self.check(
+            "lifecycle: POST /infra/nodes without agent_tls answers 400",
+            r.status_code == 400,
+            self.status_detail(r),
+        )
+        from tlc_plugin_sdk.infrastructure.node_boot import TLS_CERT_ENV, TLS_KEY_ENV, TLS_MODE_ENV, rendered_boots
 
         with rendered_boots() as boots:
             r = self.call("POST", "/infra/nodes", json_body=body)
@@ -700,11 +721,47 @@ class _Run:
                 self.check("lifecycle: node boot script conforms", False, str(exc))
             else:
                 self.check("lifecycle: node boot script conforms", True)
+            expected: dict[str, str] = {TLS_MODE_ENV: tls.mode}
+            if tls.mode == "agent":
+                expected |= {TLS_CERT_ENV: tls.certificate, TLS_KEY_ENV: tls.key}
+            self.check(
+                "lifecycle: the node agent's environment carries the request's agent_tls",
+                all(boot.environment.get(name) == value for name, value in expected.items()),
+                ", ".join(sorted(name for name in expected if boot.environment.get(name) != expected[name])),
+            )
+            if boot.layout.inherit_env or boot.layout.start == "none":
+                self.check(
+                    "lifecycle: a script that does not carry the agent's environment holds no agent key",
+                    tls.key not in boot.script or not tls.key,
+                )
+                if boot.layout.inherit_env and TLS_KEY_ENV in boot.environment:
+                    problem = _inherited_key_problem(boot.script, boot.environment)
+                    self.check(
+                        "lifecycle: an inherited agent key is unset first and set on the agent's start alone",
+                        not problem,
+                        problem,
+                    )
+            elif tls.key:
+                outside = [
+                    line[:80]
+                    for line in boot.script.splitlines()
+                    if tls.key in line and (line.lstrip().startswith("export ") or "tlc_compute.node_agent" not in line)
+                ]
+                self.check(
+                    "lifecycle: the agent key is set on the agent's start command alone, never exported",
+                    not outside,
+                    f"{len(outside)} other line(s) hold it",
+                )
         created = CreateNodeResponse.from_dict(self.body(r))
         if not self.check("lifecycle: POST /infra/nodes answers 201", r.status_code == 201, self.status_detail(r)):
             return
         self.check("lifecycle: create answers provider_id", bool(created.provider_id), r.text[:200])
         self.check("lifecycle: create answers agent_url", bool(created.agent_url), r.text[:200])
+        self.check(
+            "lifecycle: the agent_url is https",
+            created.agent_url.startswith("https://"),
+            created.agent_url[:120],
+        )
         self.check(
             "lifecycle: the create answer round-trips through CreateNodeResponse",
             CreateNodeResponse.from_dict(created.to_dict()) == created,
@@ -799,6 +856,7 @@ class _Run:
             host_id="conformance",
             idle_ttl_s=UNATTENDED_IDLE_TTL_S,
             options=self.node_options(),
+            agent_tls=self.agent_tls(),
         ).to_dict()
         r = self.call("POST", "/infra/nodes", json_body=body)
         if not self.check(
@@ -1499,6 +1557,42 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
         raise AssertionError(report.text())
 
 
+def _inherited_key_problem(script: str, environment: Mapping[str, str]) -> str:
+    """What is wrong with how a script whose environment is inherited holds the agent key back; ``""`` if nothing.
+
+    Inherited, the TLS names are exported: the script's first step after its preamble must move each one the
+    agent gets into an unexported shell variable and unset it, and no line after it but the agent's start may
+    name them or those variables.
+    """
+    from tlc_plugin_sdk.infrastructure.node_boot import TLS_CERT_ENV, TLS_KEY_ENV, TLS_MODE_ENV
+
+    every = (TLS_CERT_ENV, TLS_KEY_ENV, TLS_MODE_ENV)
+    names = [name for name in every if name in environment]
+    lines = script.splitlines()
+    first = lines.index("trap boot_exit EXIT") + 1 if "trap boot_exit EXIT" in lines else 0
+    if first < len(lines) and lines[first].startswith("{ _tlc_xtrace="):
+        first += 1
+    held = list(itertools.takewhile(lambda line: line.startswith("declare +x "), lines[first:]))
+    unheld = [name for name in names if f'declare +x _{name.lower()}="${name}"' not in held]
+    if unheld:
+        return f"{', '.join(unheld)} not held as the script's first step"
+    step = lines[first + len(held)] if first + len(held) < len(lines) else ""
+    if not step.startswith("unset ") or not set(names) <= set(step.split()[1:]):
+        return f"{', '.join(names)} not unset as the script's first step"
+    words = (*every, *(f"_{name.lower()}" for name in every))
+    mentions = [line for line in lines[first + len(held) + 1 :] if any(word in line for word in words)]
+    starts = [
+        line
+        for line in mentions
+        if "tlc_compute.node_agent" in line
+        and " exec " in f" {line}"
+        and all(f'{name}="$_{name.lower()}" ' in line for name in names)
+    ]
+    if len(mentions) != 1 or len(starts) != 1:
+        return f"{len(mentions)} line(s) after the hold name the TLS values; only the agent's start may"
+    return ""
+
+
 def assert_node_script(
     script: str, *, secrets: Iterable[str] = (), max_bytes: int | None = None, ends_itself: bool = False
 ) -> None:
@@ -1547,7 +1641,7 @@ def assert_node_script(
             "an end to a boot that never brings the agent up": f"sleep {BOOT_DEADLINE_S}; for look in 1 2 3 4 5 6; do ",
             "an end to a boot that failed": f"sleep {BOOT_FAILURE_GRACE_S}; for attempt in 1 2 3; do /bin/bash ",
         }
-        if not re.search(r"^exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):
+        if not re.search(r"^(?:[A-Z_]+=\S+ )*exec .* -m tlc_compute\.node_agent ", script, re.MULTILINE):
             needed["a power-off after the provider's removal"] = "\nshutdown -P now || poweroff -f\n"
         missing = [what for what, text in needed.items() if text not in script]
         if script.count("\nexport TLC_NODE_TERMINATE_CMD=") > 1:
@@ -1820,7 +1914,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
     # ── capabilities ──
 
     def capabilities(self) -> CapabilitiesResponse:
-        s = self.settings.load()
+        s = self.settings.load()  # ty: ignore[missing-union-attribute]
         return CapabilitiesResponse(
             provider="fake",
             display_name="Fake cloud",
@@ -2061,7 +2155,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
     # ── nodes ──
 
     def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
-        s = self.settings.load()
+        s = self.settings.load()  # ty: ignore[missing-union-attribute]
         if request.node_type not in s.node_types:
             msg = f"'{request.node_type[:40]}' is not a configured node type"
             raise InvalidRequest(msg, remedy="Choose one of the configured node types.")
@@ -2103,7 +2197,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
             rows.append(DetailRow(label="Disk", value=f"{request.options['disk_gb']} GB, billed by Fake"))
         node["response"] = CreateNodeResponse(
             provider_id=provider_id,
-            agent_url=f"http://fake:{request.agent_port}",
+            agent_url=f"https://fake:{request.agent_port}",
             pricing=node["pricing"],
             hourly_rate=0.5 if node["pricing"] == "spot" else 1.5,
             currency="USD",
@@ -2154,7 +2248,7 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
         return NodeStateResponse(state="terminated")
 
     def check_node(self, request: NodeCheckRequest) -> PreflightResponse:
-        s = self.settings.load()
+        s = self.settings.load()  # ty: ignore[missing-union-attribute]
         node_type = request.node_type or (s.node_types[0] if s.node_types else "")
         location = request.location or self._default_location()
         checks = [
@@ -2181,13 +2275,13 @@ class FakeProvider(InfrastructurePlugin, NodeProvider, DeploymentProvider, Stora
     # ── storage ──
 
     def storage_capabilities(self) -> StorageCapabilities:
-        return StorageCapabilities(kind="bucket", label="Fake bucket", default_id=self.settings.load().default_storage)
+        return StorageCapabilities(kind="bucket", label="Fake bucket", default_id=self.settings.load().default_storage)  # ty: ignore[missing-union-attribute]
 
     def list_storage(self, *, fallback_url: str = "") -> StorageListing:
         if self.refuse_storage_listing:
             msg = "The fake account does not let these credentials list its buckets"
             raise PermissionDenied(msg)
-        default = self.settings.load().default_storage
+        default = self.settings.load().default_storage  # ty: ignore[missing-union-attribute]
         return StorageListing(
             capabilities=self.storage_capabilities(),
             storage=[

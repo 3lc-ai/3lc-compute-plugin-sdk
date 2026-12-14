@@ -35,6 +35,7 @@ from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
     AccessMethod,
     AccountSchema,
+    AgentTls,
     BundleRequest,
     CapabilitiesResponse,
     Catalog,
@@ -221,6 +222,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
             compute_spec="3lc-compute==1.3.0",
             storage_roots=_ROOTS,
             options={"image": "fake-os-2", "disk_gb": "100"},
+            agent_tls=AgentTls(mode="agent", certificate="ZXhhbXBsZS1jZXJ0aWZpY2F0ZQ==", key="ZXhhbXBsZS1rZXk="),
         )
         r.call("POST", "/infra/nodes", "CreateNodeResponse", body=node.to_dict(), request="CreateNodeRequest")
         r.call("GET", "/infra/nodes/fake-node-1?diagnostics=true", "NodeStateResponse")
@@ -369,6 +371,7 @@ def _fake_examples(root: Path) -> dict[str, dict[str, Any]]:
         ("StorageListing", "regions", "Region"),
     ):
         r.keep(name, f"{parent}.{key}[]", r.examples[parent]["example"][key][0])
+    r.keep("AgentTls", "CreateNodeRequest.agent_tls", r.examples["CreateNodeRequest"]["example"]["agent_tls"])
     r.keep("NodeSize", "CreateNodeResponse.size", r.examples["CreateNodeResponse"]["example"]["size"])
     listed = r.examples["StorageItem"]["example"]
     r.keep("StorageAccess", "StorageItem.access", listed["access"])
@@ -473,6 +476,7 @@ _AWS_METHODS = [
         summary="You create a role in your account that trusts this Compute Service. No key is stored.",
         preferred=True,
         grants=True,
+        setup_title="Grant access in AWS",
         fields=[
             FormField(
                 key="role_name",
@@ -538,6 +542,7 @@ _AWS_PERMISSIONS = PermissionSchema(
         pattern=r"^s3://[a-z0-9.*-]{1,63}(/.*)?$",
         access_modes=["read", "read_write_no_delete", "read_write"],
         help="A bucket, or a folder in one. * matches any run of characters.",
+        container_noun="buckets",
     ),
     node_storage="option",
     node_storage_option="node_storage",
@@ -601,6 +606,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                     key="subscription_id",
                     label="Subscription ID",
                     example="11111111-1111-1111-1111-111111111111",
+                    href="https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2",
                     max_length=36,
                 ),
                 FormField(key="resource_group", label="Resource group", example="3lc", max_length=90),
@@ -625,6 +631,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                 purposes=["deployments", "nodes", "storage"],
                 grants=True,
                 preferred=True,
+                setup_title="Grant access in Azure",
                 fields=[
                     FormField(
                         key="name_prefix",
@@ -661,6 +668,7 @@ class _Azure(_StorageDeclared, NodeProvider, DeploymentProvider, CatalogFacet):
                 access_modes=["read", "read_write"],
                 help="A container, or a folder in one.",
                 schemes=["abfss", "abfs"],
+                container_noun="containers",
             ),
             node_storage="always",
         ),
@@ -760,6 +768,7 @@ class _RunPod(_StorageDeclared, NodeProvider, CatalogFacet):
             types=["NVIDIA GeForce RTX 4090", "NVIDIA RTX A6000"],
             type_label="GPU",
             pricing=["on_demand", "spot"],
+            agent_tls="provider",
         ),
     )
 

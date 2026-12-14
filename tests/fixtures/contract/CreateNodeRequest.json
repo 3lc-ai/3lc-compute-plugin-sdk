@@ -31,6 +31,11 @@
       "image": "fake-os-2",
       "disk_gb": "100"
     },
-    "agent_runtime": true
+    "agent_runtime": true,
+    "agent_tls": {
+      "mode": "agent",
+      "certificate": "ZXhhbXBsZS1jZXJ0aWZpY2F0ZQ==",
+      "key": "ZXhhbXBsZS1rZXk="
+    }
   }
 }
