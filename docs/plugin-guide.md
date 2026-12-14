@@ -1826,6 +1826,9 @@ class SplitRequest(RunRequest):
 - **The fields are the run body's keys**, and the model is closed: a key it doesn't name is refused.
   The host's own keys (`HOST_KEYS`, and every key that starts with `_`) are removed before the
   model sees a body, and a model that names one as a field is refused when its class is defined.
+  A page may still send one: a value the job needs that is no part of the request (the preset a
+  form came from, whose last use the run records) is a field whose name starts with `_`
+  (`_config_id`). The job reads it from `ctx.params`, and the tool never offers it.
 - **Write the docstring and the descriptions for someone who has never seen the page.** They are
   the tool's description and its arguments' as the Assistant reads them.
 - **A validator's message is the sentence a person reads**, on the page, as the job's error, and
@@ -2516,7 +2519,7 @@ presets.init();
 - **JS state.** Call `presets.changed()` after a change no DOM event reports, such as a card toggled in a JS object.
 - **The run body.** Send `project_config: Object.assign(collect(), { id: presets.presetId(), name: presets.presetName() })`. Both are set while the form is unchanged from a preset, so the job card can name it, and empty otherwise. A run never saves a preset.
 - **Accepted submission.** After receiving a valid job id, clear the form's run name and call `presets.submitted()` to remove that context's draft. Failed or cancelled submissions must leave it intact. The accepted job retains the full submitted configuration.
-- **Last use.** When a run sent with a preset's id finishes, stamp it: `config_store().update_last_run(config_id)`, best-effort, as the list shows it. A worker on another machine has its own store, so a run there leaves no stamp.
+- **Last use.** When a run sent with a preset's id finishes, stamp it: `config_store().update_last_run(config_id)`, best-effort, as the list shows it. A worker on another machine has its own store, so a run there leaves no stamp. A page with a request model sends the id in a hidden field named `_config_id`, set from `presets.presetId()` when its start button is clicked, and the job reads it from `ctx.params` (Image Metrics).
 - **Where saved configs live.** A `PluginConfigStore` keeps a plugin's configs in `<root>/<plugin-id>/`, where the root is `config_store.config_root()`: the `TLC_PLUGIN_CONFIG_DIR` environment variable when the host sets it, so several instances on one machine keep separate configs, else `~/.3lc-plugin-configs`. The host passes the variable to its workers; build stores through `PluginConfigStore` and never hard-code the path.
 
 `_tlcPluginConfig` (`shared.config_ui`), the earlier config bar whose Train saved into the selected config, is superseded by this; it stays for the plugins still on it. See `TlcPresetOptions` and `TlcPresetControl` in `plugin-api.d.ts`.

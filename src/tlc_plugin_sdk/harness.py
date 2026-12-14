@@ -650,7 +650,9 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
 
     It reads the ``ui.html`` beside the manifest and reports
 
-    - a named field the model doesn't have, and a model field the page has no field for;
+    - a named field the model doesn't have, and a model field the page has no field for; a field named as a
+      host key (``_config_id``) is the page's to send and the job's to read from ``ctx.params``, never the
+      model's;
     - a field that sets its own start (``value``, ``min``, ``max``, ``maxlength``, ``checked``, a
       ``selected`` option; a radio's or a checkbox's ``value`` is its choice): the runtime gives it the model's;
     - a ``<select>`` whose options, or a group of radios whose values, are not the values of its
@@ -670,6 +672,8 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
         ValueError: When the plugin has no request model.
     """
     import typing
+
+    from tlc_plugin_sdk.request import is_host_key
 
     manifest = read_manifest(plugin_dir)
     model = getattr(type(PluginHarness.from_manifest(plugin_dir).plugin), "request_model", None)
@@ -724,7 +728,9 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
             problems.append(f"{named_by}, which is not a list in the request model")
     problems += _mode_problems(html, model)
     problems += [
-        f"The page has a field {name} the request model doesn't" for name in sorted(named - set(model.model_fields))
+        f"The page has a field {name} the request model doesn't"
+        for name in sorted(named - set(model.model_fields))
+        if not is_host_key(name)
     ]
     problems += [
         f"The request model's {name} has no field on the page" for name in sorted(set(model.model_fields) - named)

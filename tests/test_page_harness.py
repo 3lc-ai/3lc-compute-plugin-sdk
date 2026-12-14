@@ -302,6 +302,13 @@ def test_a_page_that_strays_from_its_model_is_told_where(plugin_dir: Path) -> No
     assert len(problems) == 5
 
 
+def test_a_field_named_as_a_host_key_is_the_pages_to_send_not_the_models(plugin_dir: Path) -> None:
+    # A preset's id: the page sends it, the job reads it from ctx.params, the model and the tool never have it.
+    page = _PAGE.replace('<p id="pick-facts">', '<input name="_config_id" hidden><p id="pick-facts">')
+    (plugin_dir / "ui.html").write_text(page, encoding="utf-8")
+    assert request_page_problems(plugin_dir) == []
+
+
 def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(plugin_dir: Path) -> None:
     with PluginHarness.from_manifest(plugin_dir) as harness, open_page(harness) as page:
         page.frame.wait_for_function("() => document.querySelector('[data-start]').disabled")

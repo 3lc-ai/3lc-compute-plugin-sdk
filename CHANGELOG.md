@@ -286,7 +286,8 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   `page.hide()` / `page.show()` hide and show it as the Hub does a kept page;
   `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
   `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
-  disagree.
+  disagree; a page field named as a host key (`_config_id`) is the page's to send and the job's to
+  read from `ctx.params`, never the model's.
 - **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
   raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title;
   `table_name(url)` is a table's own name, the last part of its URL, and `PLUGIN_API.format.tableName(url)`
