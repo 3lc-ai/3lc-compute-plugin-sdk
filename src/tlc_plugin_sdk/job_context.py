@@ -245,7 +245,7 @@ class JobContext:
         self._emit({"event": "metric", "label": label, "value": value})
 
     def log(self, message: str) -> None:
-        """Emit a log line for the job."""
+        """Emit a log line for the job: its card's latest line; the host keeps the newest, which Details lists."""
         self._emit({"event": "log", "message": message})
 
     def request_host(self, operation: str, payload: dict[str, Any], timeout: float = 120) -> Any:

@@ -1617,7 +1617,7 @@ class MyGpuPlugin(ComputePlugin):
 | `ctx.project_root_url` | The project root this job writes to, without a trailing slash: the person's choice, else the host's configured root, resolved and stamped by the host at submit. A plugin that creates tables or runs passes it as `root_url` to the core library; a plugin that derives an object from its input places it beside the input and ignores it. Never empty on a current host; a body from an older host falls back to this worker's own `tlc` root. |
 | `ctx.progress(*, percent, label="", timing=None)` | Generic progress bar. `percent=-1` = indeterminate. `timing` = `{elapsed_s, eta_s, avg_step_s, step_label}`. |
 | `ctx.metric(label, value)` | Scalar metric card on the generic panel. |
-| `ctx.log(message)` | A log line for the job. |
+| `ctx.log(message)` | A line a person reads: the job card's latest line, until the next. The host keeps the job's newest 50 (each cut at 500 characters), and the card's Details lists them, also once the job has ended. For status lines ("Loading pretrained weights"), not per-batch progress, which is `ctx.progress`'s label. |
 | `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). |
 | `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended; `path`, the file or folder the job wrote, the card shows with Copy. |
 | `ctx.fail(message)` | Fail the job with a clean, user-facing message (raises `JobFailed`; reported verbatim, no type prefix). |
