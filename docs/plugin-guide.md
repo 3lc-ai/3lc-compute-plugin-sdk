@@ -2625,7 +2625,7 @@ fetched.
 - [ ] `runtime.entrypoint` points at the behavior class (`"pkg.module:ClassName"`)
 - [ ] Plugin class subclasses `ComputePlugin` (or `HubPlugin`) — behavior-only, no metadata attrs, no `register()`
 - [ ] `version` set to meaningful SemVer (not just "1.0.0")
-- [ ] `min_service_version` set to the Compute Service that implements the SDK line you pin (`1.2.0` for the 0.7 line, `1.3.0` for the 0.8 line); `min_frontend_version` only when the UI needs a Hub 1.2 feature
+- [ ] `min_service_version` set to the Compute Service that implements the SDK line you pin (`1.2.0` for the 0.7 line, `1.3.0` for the 0.8 line, `1.4.0` for the 0.9 line); `min_frontend_version` only when the UI needs a Hub 1.2 feature
 - [ ] `[runtime] data_inputs` / `data_outputs` name the run-body keys that carry data; `remote_capable` says whether a run may leave the host
 - [ ] Tests run the routes through `tlc_plugin_sdk.harness`, `run_job` through a recording `JobContext`, and the fragment through `tlc_plugin_sdk.lint`
 - [ ] `icon_svg` set to an inline 16x16 SVG literal in the manifest
