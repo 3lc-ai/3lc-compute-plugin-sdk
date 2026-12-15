@@ -61,6 +61,11 @@ approve it, and the check's sentences are the answer the caller gets. A call the
 is shown to the person for approval with the title its job will have (the model's `title()`)
 and what the check found (`check()`'s facts).
 
+The host itself checks only the call's argument names and the keys it owns; the values are the
+check's, read by the model as the job reads them, so a number a model writes as text (`"2"`) is a
+number. Write each field's type as the job reads it, and don't widen its schema to take text. A
+plugin that doesn't check requests has its call's values checked against the schema instead.
+
 ## Tools of other shapes
 
 A plugin with several operations, or routes as tools, writes its tools itself:
@@ -86,6 +91,10 @@ Path("mcp-tools.json").write_text(tools_document([tool]))
 Test that the checked-in document matches the generator. The host reads the file
 without importing the plugin. There is no runtime registration of job or route tools; a page's own
 commands are page tools (below).
+
+A job tool written by hand for a plugin with a request model is checked by the whole model: the
+host leaves its values to the plugin's check, so a bound that only the tool's schema sets is never
+applied. Keep such a schema no narrower than the model.
 
 `Operation("job")` submits the ordinary host job. For a plugin-private route, use
 `Operation("route", "POST", "/preview")` or `Operation("route", "GET", "/results")`.
