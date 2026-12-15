@@ -621,6 +621,25 @@ beside `TLC_NODE_TOKEN`; an agent without a mode does not start. The key is a se
 class: it travels only where the token does, and never reaches a worker or a copy tool. There is
 no switch that turns verification off, and no plain HTTP mode.
 
+A boot script you render keeps the key to the agent's own process:
+
+- A script that starts the agent exports `without_agent_tls(env)` and puts
+  `agent_tls_assignments(env)` in front of the agent's start command alone (`nohup …` or `exec …`),
+  so the install, the lines before the agent and any watcher the script starts do not inherit the
+  key. Assignments, not `env` arguments, keep it off every process's command line.
+- A script whose environment the platform already set (a container's) starts with the lines of
+  `hold, prefix = hold_inherited_agent_tls(env)`: they move the TLS names into unexported shell
+  variables and unset them, and `prefix` in front of the agent's `exec` line sets them for the agent
+  alone. Nothing the script runs inherits the key; the script's own starting environment still holds
+  it until the `exec`, where a process of the same user can read it, and a `bash -lc` profile runs
+  before the script's first line with it exported.
+- Wrap the start line in `untraced(...)` (`restore=False` before an `exec`), so a `set -x` or an
+  inherited `SHELLOPTS=xtrace` never prints the key; the hold lines come wrapped already.
+- A script that does not start the agent never holds the TLS names.
+
+`tlc_plugin_sdk.infrastructure.testing.assert_agent_tls_script(script, env, inherited=...)` checks a
+rendered script against these rules; call it in your provider's tests.
+
 ### The wire, typed
 
 Every message is a dataclass in `tlc_plugin_sdk.infrastructure`: read the host's fields, answer

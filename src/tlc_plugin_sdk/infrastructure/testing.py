@@ -29,11 +29,12 @@ from __future__ import annotations
 
 import argparse
 import io
+import itertools
 import json
 import re
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -84,6 +85,7 @@ __all__ = [
     "ConformanceReport",
     "FakeProvider",
     "FakeSettings",
+    "assert_agent_tls_script",
     "assert_conformant",
     "check_provider",
     "main",
@@ -741,6 +743,115 @@ def assert_conformant(plugin: InfrastructurePlugin, *, plugin_id: str, **options
 
 
 # ── The reference provider ─────────────────────────────────────────────────────
+
+
+_UNTRACE = "{ _tlc_xtrace=$-; set +x; } 2>/dev/null"
+
+
+def _agent_tls_script_problems(script: str, environment: Mapping[str, str], *, inherited: bool) -> list[str]:
+    """What breaks the agent-key rules of :mod:`~tlc_plugin_sdk.infrastructure.agent_tls` in ``script``."""
+    from tlc_plugin_sdk.infrastructure.agent_tls import AGENT_TLS_ENV, TLS_KEY_ENV
+
+    key = environment.get(TLS_KEY_ENV, "")
+    names = [name for name in AGENT_TLS_ENV if name in environment]
+    lines = script.splitlines()
+    starts_agent = any("tlc_compute.node_agent" in line for line in lines)
+    if not starts_agent:
+        if (key and key in script) or any(name in script for name in AGENT_TLS_ENV):
+            return ["a script that does not start the agent holds its TLS environment"]
+        return []
+    if not names:
+        return []
+    if inherited:
+        found = [_inherited_key_problem(lines, names)]
+        if key and key in script:
+            found.append("the script holds the agent key's value; the platform's environment carries it")
+        return [problem for problem in found if problem]
+    mentions = [line for line in lines if any(name in line for name in AGENT_TLS_ENV) or (key and key in line)]
+    starts = [
+        line
+        for line in mentions
+        if "tlc_compute.node_agent" in line
+        and not line.lstrip().startswith(("export ", "declare ", "readonly "))
+        and all(f"{name}=" in line for name in names)
+    ]
+    if len(starts) != 1:
+        return [f"{len(starts)} agent start line(s) set {', '.join(names)}; one must"]
+    problems: list[str] = []
+    if len(mentions) != 1:
+        problems.append(f"{len(mentions) - 1} line(s) besides the agent's start command name its TLS environment")
+    problems += _traced_starts(lines, starts)
+    return problems
+
+
+def _traced_starts(lines: list[str], starts: list[str]) -> list[str]:
+    """A start line that sets the TLS names must follow the line that turns ``xtrace`` off."""
+    problems: list[str] = []
+    for start in starts:
+        at = lines.index(start)
+        if at == 0 or lines[at - 1] != _UNTRACE:
+            problems.append("the agent's start line runs with xtrace on: wrap it in untraced()")
+    return problems
+
+
+def _inherited_key_problem(lines: list[str], names: list[str]) -> str:
+    """For a script whose environment holds the TLS names: what is wrong with how it holds them back.
+
+    The script's first step after its preamble must move each TLS name the agent gets into an unexported
+    shell variable and unset it, and no line after it but the agent's ``exec`` may name them or those variables.
+    """
+    from tlc_plugin_sdk.infrastructure.agent_tls import AGENT_TLS_ENV
+
+    if _UNTRACE not in lines:
+        return "the TLS names are not held back with xtrace off"
+    first = lines.index(_UNTRACE)
+    before = [line for line in lines[:first] if any(name in line for name in AGENT_TLS_ENV)]
+    if before:
+        return f"{len(before)} line(s) before the hold name the TLS values"
+    held = list(itertools.takewhile(lambda line: line.startswith("declare +x "), lines[first + 1 :]))
+    unheld = [name for name in names if f'declare +x _{name.lower()}="${name}"' not in held]
+    if unheld:
+        return f"{', '.join(unheld)} not held as the script's first step"
+    step = lines[first + 1 + len(held)] if first + 1 + len(held) < len(lines) else ""
+    if not step.startswith("unset ") or not set(names) <= set(step.split()[1:]):
+        return f"{', '.join(names)} not unset as the script's first step"
+    words = (*AGENT_TLS_ENV, *(f"_{name.lower()}" for name in AGENT_TLS_ENV))
+    mentions = [line for line in lines[first + 2 + len(held) :] if any(word in line for word in words)]
+    starts = [
+        line
+        for line in mentions
+        if "tlc_compute.node_agent" in line
+        and " exec " in f" {line}"
+        and all(f'{name}="$_{name.lower()}" ' in line for name in names)
+    ]
+    if len(mentions) != 1 or len(starts) != 1:
+        return f"{len(mentions)} line(s) after the hold name the TLS values; only the agent's exec may"
+    traced = _traced_starts(lines, starts)
+    return traced[0] if traced else ""
+
+
+def assert_agent_tls_script(script: str, environment: Mapping[str, str], *, inherited: bool = False) -> None:
+    """Check a provider's node script against the agent-key rules, for the provider's own tests.
+
+    The rules (:mod:`~tlc_plugin_sdk.infrastructure.agent_tls`): a script that starts the agent sets its TLS
+    names on the agent's start command alone, never exported, with ``xtrace`` off; a script whose environment
+    already holds them (``inherited``, a container's) never holds the key's value, moves the names into
+    unexported shell variables and unsets them as its first step, and sets them again on the agent's ``exec``
+    line alone; a script that does not start the agent never holds them. The check reads the script's lines:
+    it cannot tell that the hold is the first step after the script's own preamble, only that no line before
+    it names the TLS environment.
+
+    Args:
+        script: The rendered script.
+        environment: The agent's environment the script was rendered for (its TLS names and their values).
+        inherited: The platform puts ``environment`` in the script's own (a container's).
+
+    Raises:
+        AssertionError: Naming each rule the script breaks.
+    """
+    problems = _agent_tls_script_problems(script, environment, inherited=inherited)
+    if problems:
+        raise AssertionError("The node script breaks the agent-key rules: " + "; ".join(problems))
 
 
 @dataclass

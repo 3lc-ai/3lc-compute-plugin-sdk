@@ -9,7 +9,7 @@ The public import path for everything a provider author needs:
   :class:`LegacyOwnerCredentialsFacet` (:mod:`~tlc_plugin_sdk.infrastructure.facets`).
 - The wire dataclasses (:mod:`~tlc_plugin_sdk.infrastructure.types`).
 - The error family (:mod:`~tlc_plugin_sdk.infrastructure.errors`).
-- The node agent's TLS environment names
+- The node agent's TLS environment and the shell lines that carry it
   (:mod:`~tlc_plugin_sdk.infrastructure.agent_tls`).
 - The settings layer — :class:`PluginSettings`, :func:`secret`, :func:`option`
   (:mod:`tlc_plugin_sdk.shared.settings`).
