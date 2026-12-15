@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 from tlc_plugin_sdk.shared.frame_runtime import frame_runtime_script
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from tlc_plugin_sdk.harness import PluginHarness
 
@@ -203,7 +203,7 @@ class PluginPage:
 
 
 @contextmanager
-def _browser() -> Iterator[Any]:
+def _browser() -> Generator[Any, None, None]:
     """A Chromium of this call's own; the test is skipped where Playwright is not installed."""
     import pytest
 
@@ -225,7 +225,7 @@ def open_page(
     capabilities: list[str] | None = None,
     state: dict[str, Any] | None = None,
     run_answer: dict[str, Any] | list[dict[str, Any]] | None = None,
-) -> Iterator[PluginPage]:
+) -> Generator[PluginPage, None, None]:
     """Open the harnessed plugin's page in ``browser``.
 
     Args:

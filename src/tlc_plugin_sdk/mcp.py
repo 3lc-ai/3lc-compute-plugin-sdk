@@ -189,7 +189,7 @@ class Tool:
                 inputSchema=value["inputSchema"],
                 outputSchema=value.get("outputSchema"),
                 jobOutputs=value.get("jobOutputs"),
-                operation=Operation(**{**raw, "query": tuple(query)}),
+                operation=Operation(**{key: item for key, item in raw.items() if key != "query"}, query=tuple(query)),
             )
         except (KeyError, TypeError) as error:
             msg = "Invalid MCP tool declaration"

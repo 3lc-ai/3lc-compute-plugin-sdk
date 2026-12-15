@@ -9,7 +9,7 @@ import json
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from typing import Any
@@ -45,7 +45,9 @@ class HostRequests:
             raise TimeoutError(msg)
 
     @contextmanager
-    def _request(self, operation: str, payload: dict[str, Any], timeout: float) -> Iterator[Future[dict[str, Any]]]:
+    def _request(
+        self, operation: str, payload: dict[str, Any], timeout: float
+    ) -> Generator[Future[dict[str, Any]], None, None]:
         try:
             if not isinstance(operation, str) or not 0 < len(operation) <= 64 or not isinstance(payload, dict):
                 msg = "Invalid host operation"
