@@ -5,6 +5,159 @@ All notable changes to `3lc-compute-plugin-sdk` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - Unreleased
+
+One request model for a plugin's page, its job and its MCP tool (`tlc_plugin_sdk.request`,
+`docs/mcp.md`): a plugin declares its job's fields once, and its page, its check, its job and the
+Assistant's tool read them. Needs a Compute Service 1.4 or later; a page's newer parts name the Hub
+version they need.
+
+### Added
+
+- **One model for what a job runs with.** A plugin declares a `RunRequest` subclass
+  (`tlc_plugin_sdk.request`) as `ComputePlugin.request_model`: the job's fields, defaults, bounds and
+  descriptions, closed to anything else. The SDK validates every run body with it before `run_job`
+  and hands the result over as `ctx.request`; a body it refuses is the job's error, one line per
+  field. The host's keys (`HOST_KEYS`, and every key starting with `_`) are removed first and can't
+  be a request's fields. `POST /check` answers a body with `{"ok": true, "title": …, "facts": …, "page": …}`,
+  the job's title-to-be and the plugin's `check(request)`, or with `{"ok": false, "problems": [{"field", "message"}], "facts": …, "page": …}`, so a page
+  and the host can ask before a job runs. `facts` are what a person reads, on the page and on an
+  approval's card; `page` is what only the page draws (`Checked(facts=…, page=…)`, a list to choose
+  from, a name to suggest). `/check` is the worker's own only for a plugin with a request model. When a job starts, its `title` output is
+  `request.title()` and its `request` output is the validated request. The plugin's page starts from
+  it too: a field named as one of the model's properties gets its default and range (`minimum`,
+  `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
+  `PLUGIN_API.state.check(onVerdict)` gives the page that check of its form as it is edited (the
+  problems as one sentence, each field named by its label, and a problem on one item of a list field
+  by the list's), and `PLUGIN_API.state.start()` starts
+  the job with the form. A request's text fields are taken without the spaces around them.
+- **A page's start button needs no script.** The button marked `data-start` starts the plugin's
+  job with the form, and stays disabled, with the reason as its title and in the element marked
+  `data-start-why`, while a required field is empty, a field is not valid (the browser's own sentence
+  led by the field's label: "Seed: Value must be greater than or equal to 0."), the plugin's check
+  refuses the form, the check is being asked ("Checking…" when its answer takes more than a moment),
+  or a start is under way; a refused start is a toast. An empty number field is
+  left out of the body, so the model's default applies. The body carries the check's title, which
+  names the job in the Queue from the moment it is queued. The Assistant reads what the button shows:
+  its text, whether it can be pressed, and the reason it cannot.
+- **A job says where it wrote.** `ctx.output("path", where)` reports the file or folder a job wrote
+  (a path or a bucket URL): its card shows it with Copy, in place of an Open to the project, which
+  doesn't hold the files. An older Hub draws the card without it, with Open to the project.
+- **A field the job needs but the check doesn't.** `Field("", json_schema_extra={"start_only": True})`
+  (or the sentence an empty one is refused with) is required by the schema and the tool, and the
+  page's start waits for it; the check runs without it, so a page can show what it found before the
+  field is filled, and `POST /check` refuses the form with the field's sentence beside the facts. A
+  start refuses it empty (`validate_request(..., to_start=True)`).
+- **A group of radios is a choice.** The start asks for an empty one by its fieldset's `data-needs`
+  or "Choose <legend>", and a refusal names it by its legend, not by its first choice's label.
+  `request_page_problems` checks a group's values against its field's `Literal`, as a select's
+  options, takes a radio's or a checkbox's `value` as its choice, and reports a bare `checked`.
+- **A path field from its markup.** An input marked `data-source="file"` (or `folder`, `any`; with
+  `data-accept`, `data-upload`, and `data-source-output` for a Save dialog) gets the SDK's chooser
+  around it once the page's scripts have run, with no script of the page's own: `/ui` adds the
+  chooser's script to such a page, and a page that builds its chooser itself keeps its own. Options
+  the page works out go in the input's `dataSource`. `Place` (`tlc_plugin_sdk.request`) types such a
+  field: an absolute path or a bucket URL. `data_source_route_handlers(upload=False)` serves
+  `/browse` only. `PLUGIN_API.lifecycle.onReady` runs what builds on the page's markup once its
+  scripts have run.
+- **Shared words and lists.** `tlc_plugin_sdk.request.TRY_AGAIN` ends a failure that is not the
+  person's to fix; `tlc_plugin_sdk.words.count(n, "row")` and the page's `PLUGIN_API.words.count` say
+  "1 row" and "1,204 rows"; `TableUrls` (`tlc_plugin_sdk.shared.tables`) is a list of table URLs that
+  refuses a blank one with a sentence. `PLUGIN_API.state.set(name, value)` sets a field as a person
+  would, so the page's drawing, the check and the start follow.
+- **Fields per mode.** `json_schema_extra={"when": {"format": ["csv", "xlsx"]}}` on a request field
+  names the modes that use it: a request drops it in other modes before it is validated, and the
+  tool's description says when it applies. `"required_in_mode"` beside it requires it there. On the
+  page, an element marked `data-modes="csv xlsx"` under one marked `data-mode-field="format"` shows
+  only in those modes, and its fields are then neither sent nor waited for; what was typed in them
+  stays. `request_page_problems` reports where the page's modes and the model's disagree.
+- **A page's drawing from the check holds still.** An element marked `data-check-room` keeps its
+  height while the check is asked, until the check accepts the form or nothing is asked
+  (`data-check-room="answer"`: until any answer), and keeps one line's room while empty, as the
+  `data-start-why` line does. `PLUGIN_API.state.check` hears `asking` beside a `null` verdict while
+  an answer is on its way, and `state.checking()` says so; the page harness's `page.set(..., answered=True)`
+  waits for the check's answer.
+- **One job per item of a list: `data-start-each`.** A start button marked
+  `data-start-each="<field>"` starts one job per item of that list field, in its order, each body
+  holding that one item in the field's own shape (a list of one, or one line of a field that holds
+  one item per line); one item or none is one job. A refusal stops the rest, and its toast says how
+  many had started. The check and the tool take the whole list. `request_page_problems` reports a
+  `data-start-each` that names no list field of the model, and `open_page(run_answer=[...])`
+  answers the starts in turn.
+- **A page opened for a table starts with it.** The tables a page is launched with, from the Hub
+  or by a link that names them, go into its `<tlc-table-field>`s, in order, and those left over into
+  its `<tlc-table-list>`, before its scripts run.
+- **A page that takes several tables lists them.** The runtime defines the Hub's `<tlc-table-list>`
+  (Hub 1.3, `TlcTableListElement`) in the frame: a row per table with its name, URL and row count,
+  and a table field under the rows that adds one. It is a field of the page's form:
+  `PLUGIN_API.state.values()` gives its URLs as a list, a kept page gets them back, a request
+  model's `minItems` (`Field(min_length=2)`) becomes its `min`, and the start button asks to "Add a
+  table" while a required list is empty and stays disabled while the list is shorter than `min` or
+  names a table that no longer exists. `rowDetail` fills each row's own cell, and `missing` lists the
+  tables the list marks "Not found", which the cell need not say again. In `open_page`,
+  `page.set(selector, [url, ...])` sets a list.
+- **Browse Tables marks tables.** `PLUGIN_API.pickers.table({tagged: [{url, label}]})` marks them
+  in the picker, and a `<tlc-table-field>`'s Browse… sends the field's own `tagged`.
+- **A plugin's page is the `ui.html` beside its module.** `get_ui_fragment()` reads it by default;
+  it is no longer abstract.
+- **A plugin tests its page, its job and its model with the harness.**
+  `tlc_plugin_sdk.page_harness.open_page(harness)` opens the plugin's page in a browser
+  (Playwright) on the packaged runtime, with the plugin itself answering its check and routes, and
+  `page.hide()` / `page.show()` hide and show it as the Hub does a kept page;
+  `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
+  `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
+  disagree; a page field named as a host key (`_config_id`) is the page's to send and the job's to
+  read from `ctx.params`, never the model's.
+- **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
+  raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title;
+  `table_name(url)` is a table's own name, the last part of its URL, and `PLUGIN_API.format.tableName(url)`
+  the same on a page; `TableName` is the type of a request field that names a new table (one name, never a path).
+- **`PLUGIN_API.markdown.render(text, {copyAll})`**: Markdown as page elements, rendered by the Hub's
+  own renderer, which comes with its libraries; what it supports is in `plugin-api.d.ts`. Optional:
+  absent with a Hub that sends none.
+- **A refusal can carry what the check found.** `RequestProblems.one(message, field, facts={...})`;
+  `/check` answers them as `facts` beside the problems, for the page to show.
+- **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document
+  of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
+  with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it
+  (fields, the docstring as the description, and `jobOutputs`, the schemas of the outputs it names
+  in `outputs`), and `stale_tools(plugin_dir)` keeps a test watching it. Needs a Compute Service
+  with MCP.
+- **A page can offer its own commands to the Assistant.** `PLUGIN_API.tools.handle(name, spec, fn)`
+  offers one, with a description and the JSON Schema of its arguments; the Hub lists it with the
+  page and runs it in the person's tab when the Assistant asks, its arguments checked first. The
+  answer is a JSON object, `{status: 'not_applied', message}` when it throws, and `call.current()`
+  says whether the answer is still wanted (`timeoutMs`, at most 60 s). An answer may carry pictures
+  for the Assistant to look at (`images`, PNG, JPEG or WebP). A page the Assistant opens is reported
+  with the tools its scripts offered. Framed hosts.
+- `ctx.request_host(operation, payload)` asks the host for a service through the job's own channel,
+  for plugins the host grants `host_services`.
+- **A plugin page's dropdowns filter, and a text field can suggest.** In a plugin page's frame, a
+  `<select>` opens the Hub's list (`TlcPicker`, Hub 1.4), which has a filter box from 16 options and
+  draws at most 200 rows. A text input with a `<datalist>` opens the same list as suggestions: an
+  option's `label` is its hint and `data-group` its header, and `aria-busy` on the datalist says
+  "Loading…". The guide also documents a radio group in a `.segmented-control`, drawn as its buttons,
+  and `.plugin-license-note`, the card for a model's license.
+
+### Changed
+
+- The guide: a page lists its plugin's jobs with `<tlc-job-list>`, never a list of its own;
+  `PluginJobs.watch(pluginId, onJobs)`, which the element is built on, is for a page that acts on
+  its jobs.
+- The guide: a hidden kept page lets go of heavy data and stops heavy work, and loads and draws
+  them again when shown; a light heartbeat may go on (`docs/browser-runtime.md`, "Kept pages").
+
+### Fixed
+
+- A job a page starts no longer carries the project the page was opened in: the job starter
+  (`PluginJobs.start`, `PLUGIN_API.state.start`) leaves the project to the Hub, which takes it from
+  the job's tables first. A Split of a table of project B, started from a page opened in project A,
+  listed under A.
+- A stopped job is reported stopped, not failed, when it ends by raising: its host requests are refused
+  once it is stopped, so a job waiting on the host when the stop came ended as a `RuntimeError`.
+- A plugin page that grows no longer jumps sideways: its frame showed a scrollbar of its own until the
+  Hub had sized it to the new height, which narrowed the whole page for a moment.
+
 ## [0.8.0] - Unreleased
 
 The infrastructure provider contract, generation 2 (`docs/provider-contract.md`): a typed,

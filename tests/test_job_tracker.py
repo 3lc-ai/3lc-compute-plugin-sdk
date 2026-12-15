@@ -311,3 +311,24 @@ var s = () => socket('http://compute.test/split');
     )
     result = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@needs_node
+def test_a_start_leaves_the_jobs_project_to_the_hub(tmp_path: Path) -> None:
+    """The page's launch project is not stamped: the Hub defaults it from the job's tables first."""
+    harness = tmp_path / "start.js"
+    harness.write_text(
+        "var window = globalThis; var sent = [];\n"
+        "window.PLUGIN_API = { getConfig: function () { return 'http://compute.test'; }, libs: {},\n"
+        "  context: { projectName: 'A' },\n"
+        "  authFetch: function (url, options) { sent.push(JSON.parse(options.body));\n"
+        "    return Promise.resolve({ json: function () { return Promise.resolve({}); } }); } };\n"
+        + job_tracker_script()
+        + "\nPluginJobs.start('split', { table_url: 's3://b/projects/B/datasets/d/tables/t' })\n"
+        "  .then(function () { return PluginJobs.start('yolo', { project_name: 'C' }); })\n"
+        "  .then(function () { process.stdout.write(JSON.stringify(sent)); });\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(["node", str(harness)], check=True, capture_output=True, text=True)
+    sent = json.loads(done.stdout)
+    assert sent == [{"table_url": "s3://b/projects/B/datasets/d/tables/t"}, {"project_name": "C"}]

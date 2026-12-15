@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import textwrap
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -215,8 +216,10 @@ class _Wrong(InfrastructurePlugin, NodeProvider, DeploymentProvider, StorageFace
             provider="other", display_name="Wrong", ready=True, nodes=NodeCapabilities(types=["t"])
         )
 
+    _ids = count()
+
     def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
-        return CreateNodeResponse(provider_id=f"p-{id(request)}", storage_access="identity")
+        return CreateNodeResponse(provider_id=f"p-{next(self._ids)}", storage_access="identity")
 
     def node_state(self, provider_id: str) -> NodeStateResponse:
         msg = "exploded with hunter2-secret"

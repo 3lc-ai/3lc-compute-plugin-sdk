@@ -59,17 +59,9 @@ JOB_TRACKER_JS = r"""
 
   function start(pluginId, params){
     params = params || {};
-    // Attribute the job to the launch project so it shows in that project's generic
-    // Queue & Progress pane — the panel polls /api/plugins/jobs?project=<name> and the
-    // host filters by the record's project_name. Default it from the plugin's launch
-    // context (empty when launched bare from the sidebar — such jobs only appear on the
-    // global Queue page). An explicit params.project_name always wins.
-    var ctxProject = (API && API.context && API.context.projectName) || '';
-    if (ctxProject && !params.project_name){
-      var merged = {}; for (var k in params){ if (params.hasOwnProperty(k)) { merged[k] = params[k]; } }
-      merged.project_name = ctxProject;
-      params = merged;
-    }
+    // The job's project (the Queue & Progress panel it shows in) is the Hub's to default when the
+    // body names none: the Hub's bridge for a page's calls reads it from the tables the plugin
+    // declares, then the page's launch context.
     return API.authFetch(_computeUrl() + '/api/plugins/' + pluginId + '/run', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params)

@@ -348,6 +348,17 @@ export interface PluginResult {
   [key: string]: unknown;
 }
 
+/** The plugin's check of its page's form (`PluginApi.state.check`). */
+export type PluginCheckVerdict =
+  | { ok: true; title?: string; facts?: Record<string, unknown>; page?: Record<string, unknown> }
+  | {
+      ok: false;
+      problems: { field?: string; message: string }[];
+      text: string;
+      facts?: Record<string, unknown>;
+      page?: Record<string, unknown>;
+    };
+
 /** One field's value in `PluginApi.state.values()`. */
 export type PluginFieldValue = string | number | boolean | null | Array<string | number | null>;
 
@@ -382,15 +393,60 @@ export interface PluginApi {
    * person is elsewhere and show it again; the page sees that as `document.hidden` and `visibilitychange`.
    */
   has?(capability: string): boolean;
-  lifecycle?: { onDispose(callback: () => void): () => void };
+  /**
+   * `onDispose(callback)`: runs when the page goes; returns a function that takes it back. `onReady(callback)`: runs
+   * once the page's own scripts have run, before a kept form comes back (at once when added after), for what builds
+   * on the page's markup: the SDK's chooser around an input marked `data-source`.
+   */
+  lifecycle?: { onDispose(callback: () => void): () => void; onReady?(callback: () => void): void };
+  /**
+   * Words a page's lines share. `count(n, word, plural?)`: n and the word, in the plural unless n is 1 ("1 row",
+   * "1,204 rows"; `plural` when it isn't the word and an "s"), as `tlc_plugin_sdk.words.count` says it in Python.
+   */
+  words?: { count(n: number, word: string, plural?: string): string };
   /**
    * The page's form. `values()`: its fields that have a `name`, by name, as a run body: a number for a number or
    * range input (null when empty), a boolean for a single checkbox, the checked values for several checkboxes of
    * one name, the chosen value of a radio group (null when none), the selected values of a multiple select, and
    * the text of anything else. On a kept page the runtime also keeps the form and gives it back when the page
    * loads again, and adds the Reset button to its `.plugin-page-heading`. Framed hosts only.
+   * `check(onVerdict)`: the plugin's `POST /check` (its request model, then its `check()`) of the form as it is, and
+   * again 300 ms after each edit; `onVerdict` hears null while no answer holds for the form as it is (`asking` true
+   * while one is on its way), then the answer, `{ok: true, title, facts, page}` or `{ok: false, problems, facts, page,
+   * text}`, `text` being the problems as one sentence, each field named by its `<label>`; `facts` are what a person
+   * reads, `page` what only the page draws. Nothing is asked while a field the request model requires is empty,
+   * unless only fields it marks start-only are.
+   * While it is asked, an element marked `data-check-room` keeps its height until the check accepts the form or
+   * nothing is asked (`data-check-room="answer"`: until any answer). Returns a function that stops it.
+   * `checking()`: whether an answer is on its way. `start()`: the plugin's job with the form as its body; resolves the
+   * service's answer (`{job_id, ...}`) or rejects with its reason as the error's message (`''` when it gave none).
+   * `set(name, value)`: the named field set as a person sets it, then `input` and `change`, so the page's drawing, the
+   * check and the start follow; a field that holds text takes a number as its text and a list as its lines. Returns
+   * whether it changed.
    */
-  state?: { values(): Record<string, PluginFieldValue> };
+  state?: {
+    values(): Record<string, PluginFieldValue>;
+    set?(name: string, value: PluginFieldValue): boolean;
+    check?(onVerdict: (verdict: PluginCheckVerdict | null, asking: boolean) => void): () => void;
+    checking?(): boolean;
+    start?(): Promise<{ job_id: string; [key: string]: unknown }>;
+  };
+  /**
+   * The page's own commands, for the Assistant: `handle(name, spec, fn)` offers one, under a lowercase name, with a
+   * description and the JSON Schema of its arguments; the Hub lists it with the page and checks a call's arguments
+   * against `inputSchema` before `fn(args, call)` runs. `fn` answers a JSON object (or a promise of one); a thrown
+   * error answers `{status: 'not_applied', message}`. `call.current()` is false once the answer is no longer wanted
+   * (the Hub's deadline, `timeoutMs`, at most 60 s, has passed): a command that takes longer is a job. Returns a
+   * function that withdraws the tool. A tool is what a person could do on the page, never a way into its widgets.
+   * Framed hosts (SDK 0.9).
+   */
+  tools?: {
+    handle(
+      name: string,
+      spec: { title?: string; description: string; inputSchema?: Record<string, unknown>; timeoutMs?: number },
+      fn: (args: Record<string, unknown>, call: { current(): boolean }) => unknown,
+    ): () => void;
+  };
   /** Authenticated, host-mediated request to an allowed compute route. Framed hosts (SDK 0.7). */
   http?: { request(url: string, options?: PluginFetchOptions): Promise<Response> };
   /**
@@ -417,7 +473,12 @@ export interface PluginApi {
      */
     hide?(jobIds: string[], hidden?: boolean): Promise<string[]>;
   };
-  pickers?: { table(): Promise<string | null> };
+  /**
+   * Browse Tables: resolves the chosen table's URL, or null when the person closes it. `tagged` marks tables in it,
+   * e.g. a list's own as `{url, label: 'Added'}` (Hub 1.3 and later). A `<tlc-table-field>`'s Browse… sends the
+   * field's own `tagged`.
+   */
+  pickers?: { table(options?: { tagged?: Array<{ url: string; label?: string }> }): Promise<string | null> };
   credentials?: { choose(service: string): Promise<string | null>; remembered(service: string): string | null };
   /**
    * The keyless Connection this plugin's jobs reach project storage through, for a provider the
@@ -495,7 +556,24 @@ export interface PluginApi {
    * scrolls inside itself, so `100dvh` and `innerHeight` are that space. Framed hosts only.
    */
   layout?: { mode: 'flow' | 'fill' };
-  format?: { date(value: string | number, mode?: string): string };
+  /**
+   * `date` writes a time in the person's local time. `tableName` is a table's own name, the last part of its
+   * URL or path: the rule of `tlc_plugin_sdk.shared.tables.table_name`.
+   */
+  format?: { date(value: string | number, mode?: string): string; tableName(url: string): string };
+  /**
+   * Markdown as page elements, as the Hub shows the Assistant's replies. `render(text)` returns a `div.tlc-md` to
+   * put in the page (its styles come with the Hub's); `copyAll` adds a copy button for the whole text. No text is
+   * ever read as HTML and nothing is fetched. A link to a run or a Hub page goes to the Hub like any Hub path on the
+   * page; a table, to the Dashboard when the Hub has one.
+   * <summary>
+   * Paragraphs, headings, lists, code blocks, quotes, tables and rules; bold, italic, struck and code. HTML and images
+   * are shown as written, never loaded. A table opens in the Dashboard, a run or a Hub page in the Hub, a web page in a
+   * new tab, and every address has a copy button.
+   * </summary>
+   * Absent when the Hub sent no Markdown renderer: feature-detect. Framed hosts (SDK 0.9).
+   */
+  markdown?: { render(text: string, options?: { copyAll?: boolean }): HTMLElement };
   /**
    * `toast` shows a Hub notification. `confirm` asks the Hub's yes/no question over the whole window,
    * headed with the plugin's name, and resolves true when the person confirms; Cancel, Escape and a
@@ -821,17 +899,19 @@ export interface PluginJobsApi {
    * `PluginJobUpdate[]` and optionally filtered (client-side) to one plugin by id.
    * Use it to seed a freshly-mounted fragment from the durable job list — the
    * fragment is torn down on navigation and `job_update` is live-only. A page that
-   * lists its plugin's jobs uses `watch()` or `<tlc-job-list>` instead; see the
-   * guide's "The page lists its plugin's jobs" section.
+   * lists its plugin's jobs writes `<tlc-job-list>` instead, never a list of its own;
+   * see the guide's "The page lists its plugin's jobs" section.
    */
   list(pluginId?: string): Promise<PluginJobUpdate[]>;
 
   /**
-   * Every job of `pluginId`, kept current, for a page that lists them (the Hub's `<tlc-job-list>`
-   * does). `onJobs` gets the whole list, the records `list()` gives, once it is read, on each
-   * `job_update` of the plugin, and after a reconnect, when it is read again; a job `start()` or
-   * `run()` starts for the plugin is read in at once. A job that ended stays ended: an update that
-   * arrives late never puts it back under way. The order is not meaningful; sort for display.
+   * Every job of `pluginId`, kept current: what the Hub's `<tlc-job-list>` is built on. A page calls
+   * it only to act on its jobs (draw again what a job changed once it has ended), never to list
+   * them: that is `<tlc-job-list>`. `onJobs` gets the whole list, the records `list()` gives, once
+   * it is read, on each `job_update` of the plugin, and after a reconnect, when it is read again; a
+   * job `start()` or `run()` starts for the plugin is read in at once. A job that ended stays ended:
+   * an update that arrives late never puts it back under way. The order is not meaningful; sort for
+   * display.
    * Returns the function that stops it.
    */
   watch(pluginId: string, onJobs: (jobs: PluginJobUpdate[]) => void): () => void;
@@ -907,10 +987,21 @@ export interface TlcPickerOptions {
 }
 
 /**
- * `TlcPicker` — the list a dropdown opens in the Hub (value-picker.js). Every single-choice
- * `<select>` in a fragment opens it by itself; `open()` shows it for a menu that is not a
- * select. Focus stays on the anchor, which carries `aria-expanded`, `aria-controls` and
- * `aria-activedescendant` while the list is open. A Hub before 1.2 has no `TlcPicker`.
+ * `TlcPicker` — the list a dropdown opens in the Hub (value-picker.js), in a plugin page's frame as
+ * in the Hub's own pages. Every single-choice `<select>` in a fragment opens it by itself; `open()`
+ * shows it for a menu that is not a select. Focus stays on the anchor, which carries
+ * `aria-expanded`, `aria-controls` and `aria-activedescendant` while the list is open; in a list of
+ * more than 15 options, a filter box at the top takes the focus and the typing instead, and gives
+ * the focus back when the list closes. The list draws at most 200 rows, the selected one always
+ * among them, and says how many more there are. A Hub before 1.2 has no `TlcPicker`, and a plugin
+ * page's frame has it from Hub 1.4.
+ *
+ * A text field with suggestions (`<input list="models">` and `<datalist id="models">`) opens the
+ * same list on a click, ArrowDown or typing; what is typed narrows it, and the field takes any text.
+ * An option's `value` is the row and what a pick writes, its `label` the muted hint, and
+ * `data-group` its header, drawn where the group changes. `aria-busy="true"` on the datalist shows
+ * "Loading…" until the page removes it. The Hub moves the field's `list` to `data-tlc-list`, so the
+ * browser's own list never opens; a Hub before 1.4 leaves the field to the browser.
  *
  * A row has the ✓ on the left, then the label and the hint; in a list with removable rows, the
  * trash is in a column on the right, under the chevron. A select's own options can be such rows:
@@ -1145,6 +1236,48 @@ export interface TlcTableFieldElement extends HTMLElement {
   readonly validationMessage?: string;
 }
 
+// ── The table list (Hub 1.3 and later) ──────────────────────────────────────────
+
+/**
+ * `<tlc-table-list>` — the tables a page takes when it takes several (table-list.js in the Hub): one row per table
+ * with its name, URL and row count from the Hub's index ("0 rows", or "-" while the count is not known), the page's
+ * own detail and ×, and a table field under the rows that adds one, by URL or from Browse Tables, which marks the
+ * listed tables "Added". A table already listed is not added again. With `ordered` the rows are numbered and dragged
+ * by a handle to reorder them, or moved with the arrow keys on it. Each add, remove and move fires one `input`, then
+ * one `change`, from the element; `focus()` focuses the add field.
+ *
+ * It is a field of the page's form: its `name` is the run body's key, and its value goes there as a list of URLs, and
+ * into a kept page's form. A request model's `minItems` (`Field(min_length=2)` on a `list[str]`) becomes its `min`.
+ * It is not valid while it names a table the Hub's index covers but does not list ("… was not found. Remove it from
+ * the list.") or holds fewer tables than `min`. An empty list is `required`'s case: the start button asks to "Add a
+ * table", or with `min` "Add two or more tables". A page opened for several tables gets those its table fields did
+ * not take. Attributes: `name`, `ordered`, `required`, `min`, `disabled`, `placeholder` (the add field's),
+ * `empty-text` (the line while nothing is listed).
+ *
+ * A Hub before 1.3 does not define it: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
+ */
+export interface TlcTableListElement extends HTMLElement {
+  /** The listed tables' URLs, in order; a copy. Setting it takes a list, drops blanks and repeats, and fires no event. */
+  value: string[];
+  disabled: boolean;
+  required: boolean;
+  ordered: boolean;
+  /**
+   * Fills a row's detail cell: called for every listed row when it is set, then once for each row added. The cell is
+   * an empty element the page fills, and it moves with its row. A form control in it needs `autocomplete="off"`, or
+   * the runtime keeps it as a field of the page's form.
+   */
+  rowDetail: ((url: string, cell: HTMLElement) => void) | null;
+  /**
+   * The listed tables its rows mark "Not found", in order; a copy. A page's own detail need not say so again. The list
+   * fires `change` when it changes.
+   */
+  readonly missing: string[];
+  checkValidity(): boolean;
+  /** Why it is not valid; '' while it is. */
+  readonly validationMessage: string;
+}
+
 // ── The job list (Hub 1.3 and later) ────────────────────────────────────────────
 
 /**
@@ -1232,6 +1365,7 @@ export interface TlcPresetControl {
 declare global {
   interface HTMLElementTagNameMap {
     'tlc-table-field': TlcTableFieldElement;
+    'tlc-table-list': TlcTableListElement;
     'tlc-job-list': TlcJobListElement;
   }
 
@@ -1341,6 +1475,13 @@ declare global {
     config?: { placeholder?: string; accept?: string; allowUpload?: boolean; mode?: 'file' | 'folder' | 'dir' | 'any' },
   ): string;
   function _tlcDefaultAliasToken(projectName: string): string;
+  /**
+   * Build the chooser around an input marked `data-source` (`'file'`, `'folder'` or `'any'`; `data-accept`, a glob;
+   * `data-upload`, the upload toggle; `data-source-output`, a Save dialog), reading `field.dataSource`'s `mode`,
+   * `accept` and `suggestedName` on every open. The SDK does this for each such input once the page's scripts have
+   * run, unless the page built a chooser around it; a page calls it for an input it adds later.
+   */
+  function _tlcMountDataSource(field: HTMLInputElement, api: PluginApi): { refresh(): void };
   /** The compute host's default project root (`GET /api/deployment/storage`), '' when it cannot say. */
   function _tlcDefaultProjectRoot(): Promise<string>;
   /** Deprecated (`shared.alias_override_ui`): hides the card on a Hub with `PLUGIN_API.planRun`. */

@@ -90,12 +90,40 @@ def test_a_page_back_from_the_back_forward_cache_asks_the_hub_for_a_new_port(tmp
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_pages_tools_are_said_to_the_hub_and_run_when_it_asks(tmp_path: Path) -> None:
+    """`PLUGIN_API.tools.handle`: said on the port, run on a `tool` message, answered as JSON, said again on resume."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_tools.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_a_page_form_is_a_run_body_and_a_kept_page_form_comes_back(tmp_path: Path) -> None:
     """`state.values()` on any page; on a kept page the form is kept, given back and Reset."""
     script = tmp_path / "frame.js"
     script.write_text(frame_runtime_script(), encoding="utf-8")
     subprocess.run(
         ["node", str(Path(__file__).with_name("frame_runtime_state.cjs")), str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_markdown_is_the_hubs_renderer_with_this_frames_hub_and_dashboard(tmp_path: Path) -> None:
+    """PLUGIN_API.markdown wraps the renderer the Hub sends with its libraries; a Hub that sends none leaves it out."""
+    script = tmp_path / "frame.js"
+    script.write_text(frame_runtime_script(), encoding="utf-8")
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("frame_runtime_markdown.cjs")), str(script)],
         check=True,
         capture_output=True,
         text=True,

@@ -18,6 +18,17 @@ package's own docstrings.
 .. autodata:: tlc_plugin_sdk.SDK_CONTRACT_VERSION
 ```
 
+## Request models
+
+```{eval-rst}
+.. automodule:: tlc_plugin_sdk.request
+   :members: RunRequest, RequestProblems, HOST_KEYS, plugin_fields, validate_request
+
+.. autofunction:: tlc_plugin_sdk.mcp.request_tool
+
+.. autofunction:: tlc_plugin_sdk.mcp.stale_tools
+```
+
 `SDK_CONTRACT_VERSION` is the one contract axis: this package's own version — the
 dependency *pin* a plugin resolves against (`3lc-compute-plugin-sdk>=X,<Y`) and the version
 of both the Python surface (`ComputePlugin` / `JobContext`) and the browser surface
@@ -82,6 +93,15 @@ A plugin's own routes, called in-process without a compute service.
 
 ```{eval-rst}
 .. automodule:: tlc_plugin_sdk.harness
+   :members:
+```
+
+## The page harness
+
+A plugin's page in a real browser, on the packaged runtime, answered by the plugin itself.
+
+```{eval-rst}
+.. automodule:: tlc_plugin_sdk.page_harness
    :members:
 ```
 
@@ -182,3 +202,5 @@ retention. Recoverability therefore lasts only while the worker's state storage 
 
 The host serves this assembled asset; plugins never bundle their own copy.
 See [browser runtime](browser-runtime.md) for protocol and release requirements.
+
+A plugin that submits concurrent model calls can include `model_concurrency` (1–1000) in its prepared job parameters. Use the saved plugin setting for both UI and MCP submissions. In async job code, use `await ctx.request_host_async(operation, payload, timeout)` to keep each pending reply off the thread pool.

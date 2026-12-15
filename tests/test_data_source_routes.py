@@ -253,3 +253,8 @@ def test_escaping_symlink_is_not_listed(client, root, tmp_path_factory):
     outside = tmp_path_factory.mktemp("unoffered")
     (root / "outside-link").symlink_to(outside)
     assert "outside-link" not in [entry["name"] for entry in _browse(client, path=str(root))["entries"]]
+
+
+def test_a_page_that_only_browses_serves_no_upload() -> None:
+    assert [handler.paths for handler in data_source_route_handlers(upload=False)] == [{"/browse"}]
+    assert {path for handler in data_source_route_handlers() for path in handler.paths} == {"/browse", "/upload-temp"}

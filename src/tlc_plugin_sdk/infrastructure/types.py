@@ -1189,6 +1189,7 @@ class CreateNodeRequest:
         storage_id: Provider storage to attach (a network volume), or ``""``.
         options: The values chosen for the provider's ``capabilities.nodes.options``, by field
             key. The SDK has checked them against the declaration.
+        agent_runtime: Install the sandboxed agent runtime on the selected hardware.
         agent_tls: How the node agent serves TLS, in the mode ``capabilities.nodes.agent_tls``
             declares. Required: the SDK refuses a create without it, or in another mode.
             :func:`~tlc_plugin_sdk.infrastructure.node_boot.node_environment` puts it in the agent's
@@ -1212,6 +1213,7 @@ class CreateNodeRequest:
     storage_id: str = ""
     options: dict[str, str] = field(default_factory=dict)
     agent_tls: AgentTls | None = None
+    agent_runtime: bool = False
 
     @classmethod
     def from_dict(cls, data: Any) -> CreateNodeRequest:
@@ -1224,6 +1226,7 @@ class CreateNodeRequest:
         d = _mapping(data)
         tls = d.get("agent_tls")
         return cls(
+            agent_runtime=d.get("agent_runtime") is True,
             node_id=_stripped(d.get("node_id")),
             node_type=_str(d.get("node_type")),
             token=_str(d.get("token")),
@@ -1263,6 +1266,8 @@ class CreateNodeRequest:
             "storage_id": self.storage_id,
             "options": dict(self.options),
         }
+        if self.agent_runtime:
+            d["agent_runtime"] = True
         if self.agent_tls is not None:
             d["agent_tls"] = self.agent_tls.to_dict()
         return d

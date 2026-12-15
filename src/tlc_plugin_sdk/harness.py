@@ -34,6 +34,7 @@ import sys
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from litestar.testing import TestClient
 
     from tlc_plugin_sdk.contract import HubPlugin
+    from tlc_plugin_sdk.request import RunRequest
 
 __all__ = [
     "CredentialRequirement",
@@ -467,6 +469,42 @@ class PluginHarness:
             content=response.content,
         )
 
+    def run_job(self, body: dict[str, Any], *, job_id: str = "job-1", timeout: float = 30.0) -> list[dict[str, Any]]:
+        """Run one job of the plugin as a worker runs it, and return its events.
+
+        The body goes through the plugin's request model and ``check()`` first, as every run body
+        does, so a refused body ends in an ``error`` event with the problems' sentences.
+
+        Args:
+            body: The run body.
+            job_id: The job's id, as its events carry it.
+            timeout: How long to wait for the job to end, in seconds.
+
+        Returns:
+            The job's events in order (``progress``, ``output``, ``result``, …), the last one its end:
+            ``done``, ``error`` or ``cancelled``.
+
+        Raises:
+            TimeoutError: When the job has not ended in time.
+        """
+        import tempfile
+
+        from tlc_plugin_sdk.contract import ComputePlugin
+        from tlc_plugin_sdk.worker import _Worker
+
+        if not isinstance(self.plugin, ComputePlugin):
+            msg = f"{self.plugin_id} runs no jobs"
+            raise TypeError(msg)
+        with tempfile.TemporaryDirectory() as state:
+            job = _Worker(self.plugin, self.plugin_id, Path(state)).start_job(job_id, dict(body))
+            if not job.wait(timeout):
+                msg = f"Job {job_id} of {self.plugin_id} did not end in {timeout:g} s"
+                raise TimeoutError(msg)
+            events = []
+            while not job.events.empty():
+                events.append(job.events.get_nowait())
+        return events
+
     def get(self, path: str, **kwargs: Any) -> HarnessResponse:
         """``call("GET", path, ...)``.
 
@@ -490,6 +528,220 @@ class PluginHarness:
             The plugin's response.
         """
         return self.call("POST", path, **kwargs)
+
+
+_VOID_TAGS = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "source",
+    "track",
+    "wbr",
+})
+
+
+class _PageModes(HTMLParser):
+    """Each named field of a page and the modes it is shown in, read from the ``data-modes`` around it.
+
+    Attributes:
+        modes: Per field, per mode field, the values the page shows it for: ``{name: [{"format": {"csv"}}]}``,
+            one entry per element of that name.
+        mode_fields: The fields named by ``data-mode-field``.
+
+    A ``data-modes`` with no ``data-mode-field`` around it is the page's own, as it is the runtime's.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, dict[str, str]]] = []
+        self.modes: dict[str, list[dict[str, set[str]]]] = {}
+        self.mode_fields: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._element(tag, {key: value or "" for key, value in attrs}, closed=tag in _VOID_TAGS)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._element(tag, {key: value or "" for key, value in attrs}, closed=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+    def _element(self, tag: str, attrs: dict[str, str], *, closed: bool) -> None:
+        chain = [*self.stack, (tag, attrs)]
+        if "data-mode-field" in attrs:
+            self.mode_fields.add(attrs["data-mode-field"])
+        if tag in {"input", "select", "textarea", "tlc-table-field", "tlc-table-list"} and attrs.get("name"):
+            shown: dict[str, set[str]] = {}
+            for index, (_, at) in enumerate(chain):
+                holder = next((h for _, h in reversed(chain[: index + 1]) if "data-mode-field" in h), None)
+                if "data-modes" not in at or holder is None:
+                    continue
+                key, values = holder["data-mode-field"], set(at["data-modes"].split())
+                shown[key] = shown[key] & values if key in shown else values
+            self.modes.setdefault(attrs["name"], []).append(shown)
+        if not closed:
+            self.stack.append((tag, attrs))
+
+
+def _mode_problems(html: str, model: type[RunRequest]) -> list[str]:
+    """Where the page shows a field in other modes than its model's ``when`` uses it in."""
+    import typing
+
+    from tlc_plugin_sdk.request import _or, _when
+
+    page = _PageModes()
+    page.feed(html)
+    problems = [
+        f"data-mode-field names {key}, which the request model doesn't have"
+        for key in sorted(page.mode_fields - set(model.model_fields))
+    ]
+
+    def choices(key: str) -> set[str] | None:
+        info = model.model_fields.get(key)
+        annotation = info.annotation if info else None
+        return (
+            {str(choice) for choice in typing.get_args(annotation)}
+            if typing.get_origin(annotation) is typing.Literal
+            else None
+        )
+
+    for name, info in model.model_fields.items():
+        used = {key: {str(value) for value in values} for key, values in _when(info).items()}
+        for shown in page.modes.get(name, []):
+            for key in sorted(set(shown) | set(used)):
+                every = choices(key)
+                on_page, in_model = shown.get(key, every), used.get(key, every)
+                if on_page == in_model:
+                    continue
+
+                def where(values: set[str] | None, key: str = key, every: set[str] | None = every) -> str:
+                    return (
+                        f"for every {key}"
+                        if values is None or values == every
+                        else f"when {key} is {_or(sorted(values))}"
+                    )
+
+                problem = f"The page shows {name} {where(on_page)}; the request model uses it {where(in_model)}"
+                if problem not in problems:
+                    problems.append(problem)
+    return problems
+
+
+_FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field|tlc-table-list)\b[^>]*>", re.IGNORECASE | re.DOTALL)
+_STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)(?=\s*=|\s|/?>)", re.IGNORECASE)
+
+
+def request_page_problems(plugin_dir: str | Path) -> list[str]:
+    """Where a plugin's page, its request model and its tool file disagree; empty when they are one.
+
+    A plugin with a ``request_model`` keeps one test on this::
+
+        assert request_page_problems(PLUGIN_DIR) == []
+
+    It reads the ``ui.html`` beside the manifest and reports
+
+    - a named field the model doesn't have, and a model field the page has no field for; a field named as a
+      host key (``_config_id``) is the page's to send and the job's to read from ``ctx.params``, never the
+      model's;
+    - a field that sets its own start (``value``, ``min``, ``max``, ``maxlength``, ``checked``, a
+      ``selected`` option; a radio's or a checkbox's ``value`` is its choice): the runtime gives it the model's;
+    - a ``<select>`` whose options, or a group of radios whose values, are not the values of its
+      field's ``Literal``, in order;
+    - a start button whose ``data-start-each`` names no list field of the model;
+    - a field the page shows in other modes (``data-modes`` under a ``data-mode-field``) than its
+      model's ``when`` uses it in, and a ``data-mode-field`` the model doesn't have;
+    - a tool file (``[mcp] tools``) that is not what the model writes.
+
+    Args:
+        plugin_dir: The directory holding the plugin's manifest and ``ui.html``.
+
+    Returns:
+        One sentence per disagreement.
+
+    Raises:
+        ValueError: When the plugin has no request model.
+    """
+    import typing
+
+    from tlc_plugin_sdk.request import is_host_key
+
+    manifest = read_manifest(plugin_dir)
+    model = getattr(type(PluginHarness.from_manifest(plugin_dir).plugin), "request_model", None)
+    if model is None:
+        msg = f"{manifest.id} has no request model"
+        raise ValueError(msg)
+    html = (manifest.source_dir / "ui.html").read_text(encoding="utf-8")
+    problems: list[str] = []
+    named: set[str] = set()
+    radios: dict[str, list[str]] = {}
+    for tag in _FIELD_TAG.finditer(html):
+        name = re.search(r'\sname\s*=\s*"([^"]*)"', tag.group())
+        if name is None:
+            continue
+        named.add(name.group(1))
+        kind = re.search(r'\stype\s*=\s*"(radio|checkbox)"', tag.group(), re.IGNORECASE)
+        starts = _STARTS_ITSELF.findall(tag.group())
+        if kind:
+            starts = [attribute for attribute in starts if attribute.lower() != "value"]
+            choice = re.search(r'\svalue\s*=\s*"([^"]*)"', tag.group())
+            if kind.group(1).lower() == "radio" and choice:
+                radios.setdefault(name.group(1), []).append(choice.group(1))
+        if starts:
+            problems.append(
+                f"The field {name.group(1)} sets its own start; the model's default and range are the page's"
+            )
+        if tag.group(1).lower() == "select" and name.group(1) in model.model_fields:
+            end = html.find("</select>", tag.end())
+            options = html[tag.end() : end]
+            if re.search(r"<option\b[^>]*\sselected\b", options, re.IGNORECASE):
+                problems.append(
+                    f"An option of {name.group(1)} is selected in the markup; the model's default is the page's"
+                )
+            annotation = model.model_fields[name.group(1)].annotation
+            choices = typing.get_args(annotation) if typing.get_origin(annotation) is typing.Literal else ()
+            values = re.findall(r'<option\b[^>]*\svalue\s*=\s*"([^"]*)"', options, re.IGNORECASE)
+            if choices and values != [str(choice) for choice in choices]:
+                problems.append(f"The options of {name.group(1)} are {values}; the model's are {list(choices)}")
+    for group, values in radios.items():
+        annotation = model.model_fields[group].annotation if group in model.model_fields else None
+        choices = typing.get_args(annotation) if typing.get_origin(annotation) is typing.Literal else ()
+        if choices and values != [str(choice) for choice in choices]:
+            problems.append(f"The choices of {group} are {values}; the model's are {list(choices)}")
+    each = re.search(r'\sdata-start-each\s*=\s*"([^"]*)"', html)
+    if each:
+        field = each.group(1)
+        schema = model.model_json_schema().get("properties", {}).get(field)
+        named_by = f"The start button's data-start-each names {field}"
+        if schema is None:
+            problems.append(f"{named_by}, which the request model doesn't have")
+        elif "array" not in {schema.get("type"), *(part.get("type") for part in schema.get("anyOf", []))}:
+            problems.append(f"{named_by}, which is not a list in the request model")
+    problems += _mode_problems(html, model)
+    problems += [
+        f"The page has a field {name} the request model doesn't"
+        for name in sorted(named - set(model.model_fields))
+        if not is_host_key(name)
+    ]
+    problems += [
+        f"The request model's {name} has no field on the page" for name in sorted(set(model.model_fields) - named)
+    ]
+    if model.tool:
+        from tlc_plugin_sdk.mcp import stale_tools
+
+        stale = stale_tools(manifest.source_dir)
+        if stale:
+            problems.append(stale)
+    return problems
 
 
 Forward = Callable[..., Awaitable[tuple[int, dict[str, str], bytes]]]

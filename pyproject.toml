@@ -54,6 +54,9 @@ dependencies = [
     "multidict!=7.2.0",
     # The floor names the line; the release job writes the release floor (scripts/release_floors.py).
     "3lc[pandas]>=3.5.0.dev0,<4.0.0",
+    # Request models (tlc_plugin_sdk.request) are pydantic models. 3lc requires pydantic 2 already, so this
+    # installs nothing new; it is named because the SDK imports it itself.
+    "pydantic>=2",
 ]
 
 [project.urls]

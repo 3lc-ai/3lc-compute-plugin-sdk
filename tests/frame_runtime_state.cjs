@@ -73,15 +73,26 @@ function makeDom() {
     get value() { return this._value; }
     set value(text) { this.writes++; this._value = String(text); }
   }
-  return {El, Input, Select, Valued, rootListeners};
+  // A list of tables (<tlc-table-list>), holding the tables the page gave it: its value is a list of strings, a
+  // copy; it takes only a list, trimmed, without blanks or repeats. Counts writes.
+  class Listed extends El {
+    constructor(tag, attrs, urls) { super(tag, attrs); this._urls = urls.slice(); this.writes = 0; }
+    get value() { return this._urls.slice(); }
+    set value(list) {
+      this.writes++;
+      this._urls = Array.isArray(list) ? [...new Set(list.map(url => String(url).trim()).filter(Boolean))] : [];
+    }
+  }
+  return {El, Input, Select, Valued, Listed, rootListeners};
 }
 
-async function boot({capabilities = ['keep'], state, heading = true, resetAnswer = 'ok'} = {}) {
+async function boot({capabilities = ['keep'], state, heading = true, resetAnswer = 'ok', tables = []} = {}) {
   const dom = makeDom();
-  const {El, Input, Select, Valued, rootListeners} = dom;
+  const {El, Input, Select, Valued, Listed, rootListeners} = dom;
   const head = new El('header', {class: 'plugin-page-heading'});
   const fields = {
     table: new Valued('tlc-table-field', {name: 'table_url'}),
+    tables: new Listed('tlc-table-list', {name: 'table_urls'}, tables),
     strategy: new Select({name: 'strategy'}, ['random', 'stratified'], ['random']),
     model: new Select({name: 'model'}, ['m1', 'm2'], ['m1']),
     train: new Input({type: 'range', name: 'train_pct', min: '0', max: '100', value: '70'}),
@@ -125,7 +136,7 @@ async function boot({capabilities = ['keep'], state, heading = true, resetAnswer
   const context = {console: {...console, error() {}}, URL, URLSearchParams, Headers, Response, FormData, AbortController, Event,
     document: doc, location: {search: '?hub=https://hub.test', href: 'https://compute.test/api/plugin-frame/', pathname: '/api/plugin-frame/'},
     history: {replaceState() {}}, parent, addEventListener: (name, fn) => { events[name] = fn; },
-    customElements: {get: tag => (tag === 'tlc-table-field' ? {formAssociated: true} : tag === 'x-chart' ? {} : undefined)},
+    customElements: {get: tag => (/^tlc-table-(field|list)$/.test(tag) ? {formAssociated: true} : tag === 'x-chart' ? {} : undefined)},
     ResizeObserver: class {observe() {} disconnect() {}},
     setTimeout: (fn, ms) => { timers.set(++nextTimer, {fn, ms}); return nextTimer; }, clearTimeout: id => timers.delete(id)};
   context.window = context; vm.createContext(context); vm.runInContext(source, context);
@@ -152,12 +163,14 @@ async function main() {
   // Any page: the named fields as a run body, typed; what is never a value a person chose is left out.
   let page = await boot({capabilities: []});
   assert.deepEqual(plain(page.API.state.values()), {
-    table_url: '', strategy: 'random', model: 'm1', train_pct: 70, seed: 42, shuffle: true, mode: 'a', tags: ['y'],
+    table_url: '', table_urls: [], strategy: 'random', model: 'm1', train_pct: 70, seed: 42, shuffle: true, mode: 'a', tags: ['y'],
     cols: ['c1'], note: '',
   });
+  page.fields.tables.value = ['s3://a', 's3://b'];
+  assert.deepEqual(plain(page.API.state.values().table_urls), ['s3://a', 's3://b'], 'a list of tables is one list');
   page.fields.seed.value = '';
   page.fields.modeA.checked = false;
-  assert.equal(page.API.state.values().seed, null, 'an empty number is null');
+  assert.equal('seed' in page.API.state.values(), false, "an empty number is left out: the model's default applies");
   assert.equal(page.API.state.values().mode, null, 'a radio group with none chosen is null');
   // A page that is not kept: no Reset, and the Hub keeps nothing.
   assert.equal(page.head.children.length, 0);
@@ -183,7 +196,7 @@ async function main() {
   page.edit(page.fields.seed, '8');
   page.settle();
   assert.deepEqual(page.saved(), [{v: 1, type: 'state', search: 'table=a', fields: {
-    table_url: '', strategy: 'random', model: 'm1', train_pct: '70', seed: '8', limit: '', shuffle: true, mode: 'a',
+    table_url: '', table_urls: [], strategy: 'random', model: 'm1', train_pct: '70', seed: '8', limit: '', shuffle: true, mode: 'a',
     tags: ['y'], cols: ['c1'], note: '',
   }}], 'one message, kept by name or id, without secrets, hidden inputs, buttons or autocomplete="off"');
   // Back as it started: Reset hides again.
@@ -205,11 +218,12 @@ async function main() {
   // A kept page that loads again: the fields that still take their value get it, and each one that changed fires
   // input and change, in the form's order.
   page = await boot({state: {fields: {
-    table_url: 'tlc://t', strategy: 'stratified', model: 'm9', train_pct: '150', seed: '42', limit: '5', shuffle: false,
+    table_url: 'tlc://t', table_urls: ['s3://a', 's3://b'], strategy: 'stratified', model: 'm9', train_pct: '150', seed: '42', limit: '5', shuffle: false,
     mode: 'b', tags: ['x'], cols: ['c2', 'c3'], note: 'hi', secret: 'pw', token: 'zzz', otp: '123', gone: 'x',
   }}});
   const f = page.fields;
   assert.equal(f.table.value, 'tlc://t');
+  assert.deepEqual(f.tables.value, ['s3://a', 's3://b'], 'a list of tables comes back as a list');
   assert.equal(f.strategy.value, 'stratified');
   assert.equal(f.model.value, 'm1', 'an option that is gone leaves the page\'s own');
   assert.equal(f.train.value, '70', 'a number past its range leaves the page\'s own');
@@ -221,7 +235,7 @@ async function main() {
   assert.deepEqual(f.cols.options.filter(o => o.selected).map(o => o.value), ['c2', 'c3']);
   assert.equal(f.note.value, 'hi');
   assert.deepEqual([f.secret.value, f.token.value, f.otp.value], ['', 'abc', ''], 'what is never kept is never written');
-  assert.deepEqual(page.heard, ['table', 'strategy', 'limit', 'shuffle', 'modeB', 'tagX', 'tagY', 'cols', 'note']
+  assert.deepEqual(page.heard, ['table', 'tables', 'strategy', 'limit', 'shuffle', 'modeB', 'tagX', 'tagY', 'cols', 'note']
     .flatMap(key => ['input:' + key, 'change:' + key]));
   assert.equal(page.saved().length, 0, 'giving the form back sends nothing');
   assert.equal(page.reset().style.visibility, '', 'Reset shows: the form differs from how the page started');
@@ -239,16 +253,28 @@ async function main() {
   // Given back as it already is: nothing is written, nothing fires, and Reset stays hidden. A null for a text area
   // is left alone.
   page = await boot({state: {fields: {
-    table_url: '', strategy: 'random', model: 'm1', train_pct: '70', seed: '42', limit: '', shuffle: true, mode: 'a',
-    tags: ['y'], cols: ['c1'], note: null,
+    table_url: '', table_urls: [], strategy: 'random', model: 'm1', train_pct: '70', seed: '42', limit: '', shuffle: true,
+    mode: 'a', tags: ['y'], cols: ['c1'], note: null,
   }}});
   assert.deepEqual(page.heard, []);
-  assert.deepEqual([page.fields.table.writes, page.fields.note.writes], [0, 0]);
+  assert.deepEqual([page.fields.table.writes, page.fields.tables.writes, page.fields.note.writes], [0, 0, 0]);
   assert.equal(page.reset().style.visibility, 'hidden');
-  // A multiple select given anything but a list keeps its own.
-  page = await boot({state: {fields: {cols: null}}});
+  // A multiple select or a list of tables given anything but a list keeps its own; a list it cleans to what it
+  // holds changes nothing.
+  page = await boot({state: {fields: {cols: null, table_urls: 's3://a'}}, tables: ['s3://p']});
   assert.deepEqual(page.fields.cols.options.filter(o => o.selected).map(o => o.value), ['c1']);
+  assert.deepEqual([page.fields.tables.value, page.fields.tables.writes], [['s3://p'], 0]);
   assert.deepEqual(page.heard, []);
+  const cleaned = await boot({state: {fields: {table_urls: ['s3://p', ' s3://p ', '']}}, tables: ['s3://p']});
+  assert.deepEqual([cleaned.fields.tables.value, cleaned.heard], [['s3://p'], []]);
+  const repeats = await boot({state: {fields: {table_urls: ['s3://a', 's3://a']}}});
+  assert.deepEqual(repeats.fields.tables.value, ['s3://a']);
+  assert.deepEqual(repeats.heard, ['input:tables', 'change:tables']);
+  // An edit to the list shows Reset; the same list again hides it.
+  repeats.edit(repeats.fields.tables, []);
+  assert.equal(repeats.reset().style.visibility, 'hidden');
+  repeats.edit(repeats.fields.tables, ['s3://c']);
+  assert.equal(repeats.reset().style.visibility, '');
   assert(page.reset(), 'and the page is kept all the same');
 
   // Left for the back/forward cache: the form goes first. An edit while the page is away waits for its return.
