@@ -22,16 +22,20 @@ rules every one of them follows:
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 __all__ = [
+    "AGENT_TLS_MODES",
     "FACETS",
     "FACET_CATALOG",
     "FACET_LEGACY_OWNER_CREDENTIALS",
     "FACET_STORAGE",
     "FACET_WORKSPACES",
+    "AgentTls",
+    "AgentTlsMode",
     "BundleRequest",
     "CapabilitiesResponse",
     "ConnectionCheckRequest",
@@ -191,6 +195,13 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 
 # ── Core ───────────────────────────────────────────────────────────────────────
+
+#: Where TLS to a node agent ends. ``agent``: the agent serves TLS itself, with a certificate and key
+#: the host minted for the node and pins. ``provider``: the provider's platform ends TLS in front of
+#: the agent (an HTTPS proxy with a publicly trusted certificate for a DNS name), and the agent serves
+#: plain HTTP behind it.
+AgentTlsMode = Literal["agent", "provider"]
+AGENT_TLS_MODES: tuple[AgentTlsMode, ...] = ("agent", "provider")
 
 
 @dataclass
@@ -372,6 +383,54 @@ class WorkspaceRequest:
         }
 
 
+def _agent_tls_mode(value: Any) -> AgentTlsMode:
+    """A declared ``agent_tls`` mode: ``provider`` when it says so, else ``agent``."""
+    return "provider" if _stripped(value) == "provider" else "agent"
+
+
+#: Base64 on one line: what ``AgentTls.certificate`` and ``AgentTls.key`` carry in the ``agent`` mode.
+_BASE64_LINE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+
+
+@dataclass
+class AgentTls:
+    """How a node's agent serves TLS, as the host decided before the node exists.
+
+    Attributes:
+        mode: ``agent`` or ``provider`` (:data:`AgentTlsMode`), as the provider's
+            ``capabilities.agent_tls`` declares.
+        certificate: ``agent`` only: the agent's certificate, DER in base64 on one line. The host pins
+            exactly this certificate.
+        key: ``agent`` only: the certificate's private key, PKCS #8 DER in base64 on one line. Scrubbed
+            from error answers and never in a repr. It reaches the node only through the agent's
+            environment, as the token does (:mod:`~tlc_plugin_sdk.infrastructure.agent_tls`).
+    """
+
+    mode: AgentTlsMode
+    certificate: str = ""
+    key: str = field(default="", repr=False)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> AgentTls | None:
+        """Parse the request's ``agent_tls``; ``None`` for a value without a mode the contract defines.
+
+        The create route has refused a malformed ``agent_tls`` before a provider reads the request.
+        """
+        d = _mapping(data)
+        mode = _stripped(d.get("mode"))
+        if mode == "provider":
+            return cls(mode="provider")
+        if mode == "agent":
+            return cls(mode="agent", certificate=_stripped(d.get("certificate")), key=_stripped(d.get("key")))
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        """``mode`` always; ``certificate`` and ``key`` for the ``agent`` mode."""
+        if self.mode != "agent":
+            return {"mode": self.mode}
+        return {"mode": self.mode, "certificate": self.certificate, "key": self.key}
+
+
 def _idle_ttl(value: Any) -> float:
     """An idle TTL in seconds: ``0`` and negatives kept (never auto-off).
 
@@ -406,6 +465,12 @@ class CreateNodeRequest:
     provider's default or none). ``workspace`` is filled for ``flavor == "workspace"`` and empty
     for a GPU node. ``pricing`` is ``""`` when the host leaves the choice to the provider's
     configured default.
+
+    ``agent_tls`` is how the node agent serves TLS (:class:`AgentTls`), in the mode
+    ``capabilities.agent_tls`` declares. The SDK refuses a GPU node's create without it, or in
+    another mode; a workspace has no agent and needs none.
+    :func:`~tlc_plugin_sdk.infrastructure.agent_tls.agent_tls_environment` puts it in the agent's
+    environment, beside the token.
     """
 
     node_id: str
@@ -422,6 +487,7 @@ class CreateNodeRequest:
     project_storage: ProjectStorage = field(default_factory=ProjectStorage)
     storage_id: str = ""
     workspace: WorkspaceRequest = field(default_factory=WorkspaceRequest)
+    agent_tls: AgentTls | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CreateNodeRequest:
@@ -441,10 +507,11 @@ class CreateNodeRequest:
             project_storage=ProjectStorage.from_dict(data.get("project_storage")),
             storage_id=_str(data.get("storage_id")),
             workspace=WorkspaceRequest.from_dict(data.get("workspace")),
+            agent_tls=AgentTls.from_dict(data.get("agent_tls")),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to the body the host sends: ``node_type`` and its ``gpu_type`` alias; ``pricing`` only when set."""
+        """The body the host sends: ``node_type`` and its ``gpu_type`` alias; ``pricing``, ``agent_tls`` when set."""
         d: dict[str, Any] = {
             "node_id": self.node_id,
             "node_type": self.node_type,
@@ -463,6 +530,8 @@ class CreateNodeRequest:
         }
         if self.pricing:
             d["pricing"] = self.pricing
+        if self.agent_tls is not None:
+            d["agent_tls"] = self.agent_tls.to_dict()
         return d
 
 
@@ -471,7 +540,9 @@ class CreateNodeResponse:
     """What a provider returns after successfully creating a node.
 
     ``agent_url`` is the one address the host needs for a GPU node: it talks to the node agent
-    there and reaches the node's workers through the agent's proxy. A workspace has no agent:
+    there and reaches the node's workers through the agent's proxy. It is an ``https://`` URL:
+    the agent serves TLS itself, or the provider's platform ends TLS in front of it
+    (``capabilities.agent_tls``). A workspace has no agent:
     it answers ``services`` (``object_service_url``, ``compute_service_url``) instead.
     ``managed_by`` is ``"owner"`` when the node lives in the requester's own account (only the
     keys that created it can terminate it); ``""`` reads as ``"creator"`` to the host.
@@ -895,6 +966,12 @@ class CapabilitiesResponse:
     their own (a machine and its ssh key). The host creates and preflights a node of that type on
     the named Connection when the request names none, under a grant for the person asking: naming
     a Connection lends nobody its use. A node type left out acts on the request's Connection.
+
+    ``agent_tls`` says where TLS to a node agent ends (:data:`AgentTlsMode`). ``agent``, the
+    default: the host sends each node a certificate and key of its own and the agent serves TLS
+    with them. ``provider``: the platform ends TLS in front of the agent, and ``agent_url`` is an
+    ``https`` URL on a DNS name whose certificate is publicly trusted. The host decides a node's
+    mode from this before the node exists.
     """
 
     provider: str
@@ -912,6 +989,7 @@ class CapabilitiesResponse:
     lists_workspaces: bool = False
     requires_connection: bool = False
     node_type_connections: dict[str, str] = field(default_factory=dict)
+    agent_tls: AgentTlsMode = "agent"
     extra: dict[str, Any] = field(default_factory=dict)
     #: Whether the answer carried a ``facets`` key at all (``from_dict`` sets it): a host tells
     #: "no facets" from "a provider that predates facets" by this.
@@ -940,6 +1018,7 @@ class CapabilitiesResponse:
             lists_workspaces=_bool(data.get("lists_workspaces")),
             requires_connection=_bool(data.get("requires_connection")),
             node_type_connections=_str_map(data.get("node_type_connections")),
+            agent_tls=_agent_tls_mode(data.get("agent_tls")),
             facets_reported="facets" in data,
         )
 
@@ -949,7 +1028,7 @@ class CapabilitiesResponse:
         ``extra`` first, typed keys over it; ``facets`` always (``[]`` for none); ``pricing``,
         ``node_type_label``, ``region``, ``workspace_fields``, ``storage`` only when set;
         ``lists_workspaces`` and ``requires_connection`` only when true; ``node_type_connections``
-        only when it names one.
+        only when it names one; ``agent_tls`` only for ``provider`` (a missing key reads ``agent``).
         """
         d: dict[str, Any] = dict(self.extra)
         d.update({
@@ -978,6 +1057,10 @@ class CapabilitiesResponse:
             d["requires_connection"] = True
         if self.node_type_connections:
             d["node_type_connections"] = dict(self.node_type_connections)
+        if self.agent_tls != "agent":
+            d["agent_tls"] = self.agent_tls
+        else:
+            d.pop("agent_tls", None)
         return d
 
 

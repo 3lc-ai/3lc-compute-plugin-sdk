@@ -47,6 +47,7 @@ from tlc_plugin_sdk.infrastructure.facets import (
 )
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin
 from tlc_plugin_sdk.infrastructure.types import (
+    AgentTls,
     CapabilitiesResponse,
     CpuCatalog,
     CreateNodeRequest,
@@ -103,6 +104,10 @@ GROUPS: tuple[str, ...] = (
 )
 
 _MADE_UP_ID = "deadbeef0000"
+#: The agent certificate and key the node checks send, base64 on one line as a host sends them. Not a real key:
+#: the SDK and a provider only carry it.
+_CONFORMANCE_TLS_CERT = "Y29uZm9ybWFuY2UtYWdlbnQtY2VydGlmaWNhdGU="
+_CONFORMANCE_TLS_KEY = "Y29uZm9ybWFuY2UtYWdlbnQtcHJpdmF0ZS1rZXk="
 
 
 # ── The report ─────────────────────────────────────────────────────────────────
@@ -245,7 +250,30 @@ class _Run:
             r.status_code == 400,
             self.status_detail(r),
         )
-        body = CreateNodeRequest(node_id="conformance-1", node_type=node_type, token="conformance-token").to_dict()
+        mode = "provider" if self.caps.get("agent_tls") == "provider" else "agent"
+        tls = (
+            AgentTls(mode="provider")
+            if mode == "provider"
+            else AgentTls(mode="agent", certificate=_CONFORMANCE_TLS_CERT, key=_CONFORMANCE_TLS_KEY)
+        )
+        body = CreateNodeRequest(
+            node_id="conformance-1", node_type=node_type, token="conformance-token", agent_tls=tls
+        ).to_dict()
+        r = self.call("POST", "/infra/nodes", json_body={k: v for k, v in body.items() if k != "agent_tls"})
+        self.check(
+            "lifecycle: POST /infra/nodes without agent_tls answers 400",
+            r.status_code == 400,
+            self.status_detail(r),
+        )
+        other = AgentTls(mode="agent" if mode == "provider" else "provider")
+        if other.mode == "agent":
+            other.certificate, other.key = _CONFORMANCE_TLS_CERT, _CONFORMANCE_TLS_KEY
+        r = self.call("POST", "/infra/nodes", json_body={**body, "agent_tls": other.to_dict()})
+        self.check(
+            "lifecycle: POST /infra/nodes with agent_tls in another mode than declared answers 400",
+            r.status_code == 400,
+            self.status_detail(r),
+        )
         r = self.call("POST", "/infra/nodes", json_body=body)
         created = CreateNodeResponse.from_dict(self.body(r))
         if not self.check(
@@ -258,6 +286,12 @@ class _Run:
             bool(created.agent_url or created.services),
             r.text[:200],
         )
+        if created.agent_url:
+            self.check(
+                "lifecycle: the agent_url is https",
+                created.agent_url.startswith("https://"),
+                created.agent_url[:120],
+            )
         pid = created.provider_id
         r = self.call("GET", f"/infra/nodes/{pid}")
         state = NodeStateResponse.from_dict(self.body(r))
@@ -792,7 +826,7 @@ class FakeProvider(InfrastructurePlugin, StorageFacet, CatalogFacet, WorkspaceFa
             )
         self.nodes[provider_id] = node
         return CreateNodeResponse(
-            provider_id=provider_id, agent_url=f"http://fake:{request.agent_port}", hourly_rate=1.5
+            provider_id=provider_id, agent_url=f"https://fake:{request.agent_port}", hourly_rate=1.5
         )
 
     def node_state(self, provider_id: str) -> NodeStateResponse:

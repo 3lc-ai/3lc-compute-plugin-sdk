@@ -396,6 +396,7 @@ class TestDefaultRouteHandlers:
                 "node_id": "n1",
                 "node_type": "A100",
                 "token": "tok",
+                "agent_tls": {"mode": "agent", "certificate": "Y2VydA==", "key": "a2V5LXZhbHVl"},
             },
         )
         assert resp.status_code == 201
@@ -411,6 +412,7 @@ class TestDefaultRouteHandlers:
                 "node_id": "n1",
                 "gpu_type": "A100",
                 "token": "tok",
+                "agent_tls": {"mode": "agent", "certificate": "Y2VydA==", "key": "a2V5LXZhbHVl"},
             },
         )
         assert resp.status_code == 201

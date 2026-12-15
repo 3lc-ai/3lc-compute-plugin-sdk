@@ -13,6 +13,7 @@ from litestar.exceptions import HTTPException
 
 from tlc_plugin_sdk.harness import PluginHarness
 from tlc_plugin_sdk.infrastructure import (
+    AgentTls,
     CapabilitiesResponse,
     Conflict,
     CreateNodeRequest,
@@ -38,6 +39,9 @@ from tlc_plugin_sdk.infrastructure import (
 )
 from tlc_plugin_sdk.infrastructure.routes import scrub
 from tlc_plugin_sdk.infrastructure.testing import FakeProvider
+
+#: An ``agent``-mode ``agent_tls`` as a host sends it: the create route refuses a GPU node's create without one.
+_TLS = {"mode": "agent", "certificate": "Y2VydGlmaWNhdGU=", "key": "YWdlbnQta2V5LXZhbHVl"}
 
 
 def _paths(plugin: InfrastructurePlugin) -> set[tuple[str, str]]:
@@ -101,11 +105,13 @@ def test_an_author_set_facets_or_storage_is_overwritten(tmp_path: Path) -> None:
 
 
 def test_create_answers_201_and_diagnostics_are_a_query_flag(fake: PluginHarness) -> None:
-    body = CreateNodeRequest(node_id="n1", node_type="fake-gpu", token="tok").to_dict()
+    body = CreateNodeRequest(
+        node_id="n1", node_type="fake-gpu", token="tok", agent_tls=AgentTls.from_dict(_TLS)
+    ).to_dict()
     r = fake.post("/infra/nodes", json_body=body)
     assert r.status_code == 201, r.text
     created = CreateNodeResponse.from_dict(r.json())
-    assert created.agent_url == "http://fake:8800"
+    assert created.agent_url == "https://fake:8800"
     assert created.hourly_rate == 1.5
     plain = fake.get(f"/infra/nodes/{created.provider_id}").json()
     assert plain == {"state": "running"}
@@ -370,13 +376,74 @@ def test_a_plugins_own_http_exception_keeps_its_status_but_is_scrubbed() -> None
 
 def test_details_are_scrubbed_of_the_plugins_secrets_and_the_request_token() -> None:
     plugin = _Raising()
-    plugin.exc = RuntimeError("key hunter2 and token tok-123 rejected")
+    plugin.exc = RuntimeError(f"key hunter2 and token tok-123 with {_TLS['key']} rejected")
     with PluginHarness(plugin, plugin_id="raising") as h:
-        r = h.post("/infra/nodes", json_body={"node_id": "n", "node_type": "t", "token": "tok-123"})
+        r = h.post("/infra/nodes", json_body={"node_id": "n", "node_type": "t", "token": "tok-123", "agent_tls": _TLS})
     assert r.status_code == 502
-    assert r.json()["detail"] == "key *** and token *** rejected"
+    assert r.json()["detail"] == "key *** and token *** with *** rejected"
     assert scrub("a bbbb", ["", "bbbb"]) == "a ***"
     assert scrub("ghost t", ["t"]) == "ghost t", "a value too short to be a secret is left alone"
+
+
+class _Proxied(_Raising):
+    """A provider whose platform ends TLS in front of the node agent."""
+
+    created: list[CreateNodeRequest]
+
+    def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+        self.created = [*getattr(self, "created", []), request]
+        return super().create_node(request)
+
+    def capabilities(self) -> CapabilitiesResponse:
+        return CapabilitiesResponse(provider="raising", node_types=["t"], ready=True, agent_tls="provider")
+
+
+class _Declared(_Proxied):
+    """The default: the node agent serves TLS itself."""
+
+    def capabilities(self) -> CapabilitiesResponse:
+        return CapabilitiesResponse(provider="raising", node_types=["t"], ready=True)
+
+
+@pytest.mark.parametrize(
+    ("plugin", "tls", "says"),
+    [
+        (_Declared(), None, "needs agent_tls"),
+        (_Declared(), {"mode": "provider"}, "mode 'agent', not 'provider'"),
+        (_Proxied(), _TLS, "mode 'provider', not 'agent'"),
+        (_Declared(), {"mode": "plain"}, "is not one the contract defines"),
+        (_Declared(), "agent", "is not one the contract defines"),
+        (_Declared(), {**_TLS, "key": ""}, "key is not base64"),
+        (_Declared(), {**_TLS, "key": None}, "key is not base64"),
+        (_Declared(), {**_TLS, "certificate": "a\nb"}, "certificate is not base64"),
+        (_Declared(), {**_TLS, "certificate": "-----BEGIN CERTIFICATE-----"}, "certificate is not base64"),
+    ],
+)
+def test_a_node_is_created_only_with_the_agent_tls_the_provider_declares(plugin: _Proxied, tls: Any, says: str) -> None:
+    body: dict[str, Any] = {"node_id": "n", "node_type": "t", "token": "tok-123"}
+    if tls is not None:
+        body["agent_tls"] = tls
+    with PluginHarness(plugin, plugin_id="raising") as h:
+        r = h.post("/infra/nodes", json_body=body)
+    assert r.status_code == 400 and says in r.json()["detail"], r.text
+    assert "YWdlbnQta2V5" not in r.text
+    assert not getattr(plugin, "created", []), "the provider never sees a refused request"
+
+
+def test_a_node_is_created_with_the_declared_agent_tls() -> None:
+    seen: list[CreateNodeRequest] = []
+
+    class Seeing(_Proxied):
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            seen.append(request)
+            return super().create_node(request)
+
+    body = {"node_id": "n", "node_type": "t", "token": "tok-123", "agent_tls": {"mode": "provider", "key": "x"}}
+    with PluginHarness(Seeing(), plugin_id="raising") as h:
+        assert h.post("/infra/nodes", json_body=body).status_code == 201
+    assert seen[0].agent_tls is not None and seen[0].agent_tls.to_dict() == {"mode": "provider"}
+    with PluginHarness(_Raising(), plugin_id="raising") as h:
+        assert h.post("/infra/nodes", json_body={**body, "agent_tls": _TLS}).status_code == 201
 
 
 _ARN = "arn:aws:iam::123456789012:role/x"
@@ -697,7 +764,7 @@ def test_the_credential_descriptor_is_read_only_when_an_error_is_scrubbed() -> N
                 raise RuntimeError(msg)
             return CreateNodeResponse(provider_id="p", agent_url="http://x")
 
-    body = {"node_id": "n", "node_type": "t", "token": "tok"}
+    body = {"node_id": "n", "node_type": "t", "token": "tok", "agent_tls": _TLS}
     with PluginHarness(Counting(), plugin_id="legacy") as h:
         ok = {**body, "credentials": {"access": "AKIDVALUE", "region": "eu-1"}}
         assert h.post("/infra/nodes", json_body=ok).status_code == 201
@@ -721,7 +788,7 @@ def test_legacy_routes_are_mounted_only_for_overridden_methods() -> None:
 
 def test_an_empty_top_level_credentials_object_does_not_hide_the_workspace_one() -> None:
     plugin = _Legacy()
-    base = {"node_id": "n", "node_type": "t", "token": "tok"}
+    base = {"node_id": "n", "node_type": "t", "token": "tok", "agent_tls": _TLS}
     with PluginHarness(plugin, plugin_id="legacy") as h:
         body = {**base, "credentials": {}, "workspace": {"credentials": {"api_key": "k"}}}
         assert h.post("/infra/nodes", json_body=body).status_code == 201
@@ -744,11 +811,13 @@ def test_legacy_credentials_reach_the_plugin_through_the_context_and_never_the_r
             "node_id": "n",
             "node_type": "t",
             "token": "tok",
+            "agent_tls": _TLS,
             "owner": "me@x",
             "workspace": {"name": "w", "credentials": {"api_key": "sekrit"}, "provider_configs": {"aws": {"r": 1}}},
         }
         assert h.post("/infra/nodes", json_body=body).status_code == 201
-        assert h.post("/infra/nodes", json_body={"node_id": "n", "node_type": "t", "token": "tok"}).status_code == 201
+        plain = {"node_id": "n", "node_type": "t", "token": "tok", "agent_tls": _TLS}
+        assert h.post("/infra/nodes", json_body=plain).status_code == 201
         r = h.post("/infra/nodes/p/terminate", json_body={"credentials": {"api_key": "sekrit"}, "owner": "me"})
         assert r.status_code == 502
         assert r.json()["detail"] == "me used ***: the provider refused it", "request credentials are scrubbed"

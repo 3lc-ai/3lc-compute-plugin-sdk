@@ -600,6 +600,27 @@ provider needs the deployment's storage, the host passes it — `CreateNodeReque
 storage credential should at least cover, not a boundary) and `fallback_url` on
 `GET /infra/storage` (the root's bucket, for credentials that may not list buckets).
 
+**The node agent's TLS.** The `agent_url` is `https://`: a host talks to a node agent over verified
+HTTPS only, since the agent's token, the owner's 3LC credential and every job's traffic cross that
+connection. Declare where TLS ends in `CapabilitiesResponse.agent_tls`:
+
+- **`agent`** (the default). The host mints a certificate and key for each node, pins exactly that
+  certificate and sends both in `request.agent_tls` (`AgentTls`: `mode`, `certificate`, `key`, each
+  DER in base64 on one line). The agent serves TLS with them on its port. An address or port of
+  your own is fine, since the certificate, not the name, is what the host checks.
+- **`provider`**. Your platform ends TLS in front of the agent (an HTTPS proxy) and forwards plain
+  HTTP to it inside the platform. Answer an `agent_url` on a DNS name whose certificate is publicly
+  trusted; the host checks it as a browser would.
+
+The SDK refuses a create for a node without `agent_tls`, in another mode than you declare, or with a
+certificate or key that is not base64 on one line (a workspace has no agent and needs none), and
+scrubs the key from error answers like the token. Put the TLS in the agent's environment with
+`tlc_plugin_sdk.infrastructure.agent_tls`: `with_agent_tls(env, request)` sets `TLC_NODE_TLS_MODE`
+and, in the `agent` mode, `TLC_NODE_TLS_CERT` and `TLC_NODE_TLS_KEY` from `request.agent_tls` alone,
+beside `TLC_NODE_TOKEN`; an agent without a mode does not start. The key is a secret of the token's
+class: it travels only where the token does, and never reaches a worker or a copy tool. There is
+no switch that turns verification off, and no plain HTTP mode.
+
 ### The wire, typed
 
 Every message is a dataclass in `tlc_plugin_sdk.infrastructure`: read the host's fields, answer
@@ -615,9 +636,9 @@ an explicit `None` in it is emitted as `null`, and `from_dict` leaves it empty.
 
 | Route | Request | Answer |
 |---|---|---|
-| `GET /infra/capabilities` | — | `CapabilitiesResponse`: `provider`, `node_types`, `flavors` (`["gpu"]`, or `["gpu", "workspace"]`), `pricing` (`["on_demand", "spot"]`; the host assumes on-demand when absent), `ready`, `missing`, `missing_fields` (what to ask a person for), `node_type_label`, `region`, `workspace_fields`; `requires_connection` (true when a node acts on an external account the request must name: a host that takes its Connections from the Config Service then refuses a create without one); `storage` and `facets` are filled by the SDK from your class's facets — an author-set value of either is overwritten; `extra` passes provider-private keys through to your own fragment |
+| `GET /infra/capabilities` | — | `CapabilitiesResponse`: `provider`, `node_types`, `flavors` (`["gpu"]`, or `["gpu", "workspace"]`), `pricing` (`["on_demand", "spot"]`; the host assumes on-demand when absent), `ready`, `missing`, `missing_fields` (what to ask a person for), `node_type_label`, `region`, `workspace_fields`; `requires_connection` (true when a node acts on an external account the request must name: a host that takes its Connections from the Config Service then refuses a create without one); `agent_tls` (`agent`, the default, or `provider`: where TLS to the node agent ends); `storage` and `facets` are filled by the SDK from your class's facets — an author-set value of either is overwritten; `extra` passes provider-private keys through to your own fragment |
 | `GET /infra/preflight?node_type=&datacenter=` | — | `PreflightResponse`: `ok`, `checks[]` (`name`, `ok`, `level`, `detail`), `summary` |
-| `POST /infra/nodes` | `CreateNodeRequest`: `node_id`, `node_type`, `token`, `env`, `agent_port`, `ports`, `idle_ttl_s` (`0` or less = never turn off on idle; only a finite number is read — a missing or unreadable value, or `inf`, is 1800), `flavor`, `owner`, `pricing` (`""` = your configured default), `storage_id`, `compute_spec` (the agent's pip requirement: a pin or a range), `project_storage`, `workspace` (a `WorkspaceRequest`; empty for a GPU node) | `CreateNodeResponse`: `provider_id`, `agent_url` (a GPU node) or `services` (a workspace: `object_service_url`, `compute_service_url`), `hourly_rate`, `pricing`, `managed_by` (`"owner"` when the node lives in the requester's own account), `location` (where the node lives, in your words: a region, a zone, a site; the Hub shows it beside the type), `token`, `detail`. The SDK answers 201; the host accepts 200 and 201 |
+| `POST /infra/nodes` | `CreateNodeRequest`: `node_id`, `node_type`, `token`, `env`, `agent_port`, `ports`, `idle_ttl_s` (`0` or less = never turn off on idle; only a finite number is read — a missing or unreadable value, or `inf`, is 1800), `flavor`, `owner`, `pricing` (`""` = your configured default), `storage_id`, `compute_spec` (the agent's pip requirement: a pin or a range), `project_storage`, `workspace` (a `WorkspaceRequest`; empty for a GPU node), `agent_tls` (an `AgentTls` in the mode you declare; required for a GPU node, its `key` scrubbed from error answers) | `CreateNodeResponse`: `provider_id`, `agent_url` (a GPU node, `https://`) or `services` (a workspace: `object_service_url`, `compute_service_url`), `hourly_rate`, `pricing`, `managed_by` (`"owner"` when the node lives in the requester's own account), `location` (where the node lives, in your words: a region, a zone, a site; the Hub shows it beside the type), `token`, `detail`. The SDK answers 201; the host accepts 200 and 201 |
 | `GET /infra/nodes/{id}` | `?diagnostics=true` for `node_diagnostics` | `NodeStateResponse`: `state` (`pending`, `running`, `exited`, `terminated`, `gone`, `unknown`), `detail`, and with diagnostics `bootstrap_history`, `bootstrap_detail`, `bootstrap_failed` (`None` when the console could not be read) |
 | `DELETE /infra/nodes/{id}` | — | `NodeStateResponse`; idempotent: a repeated delete answers `terminated` or `gone` |
 | `GET /infra/connection/check` | a Connection in `x-3lc-connection` (400 without one), optional `project_root_url` query | `ConnectionCheckResponse`: `identity` (who the Connection acts as, `""` when not asked), `checked[]` (the verification steps that succeeded, in order; a step that fails raises instead of being listed), optional `checks[]` (`PreflightCheck` diagnostic samples, which may fail without failing the check). The default (`connection_check()`) answers `{"identity": "", "checked": ["resolve"]}`: reaching it means the binding resolved. Override to ask the provider who the credential is |
