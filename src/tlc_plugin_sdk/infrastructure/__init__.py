@@ -9,6 +9,8 @@ The public import path for everything a provider author needs:
   :class:`LegacyOwnerCredentialsFacet` (:mod:`~tlc_plugin_sdk.infrastructure.facets`).
 - The wire dataclasses (:mod:`~tlc_plugin_sdk.infrastructure.types`).
 - The error family (:mod:`~tlc_plugin_sdk.infrastructure.errors`).
+- The node agent's TLS environment and the shell lines that carry it
+  (:mod:`~tlc_plugin_sdk.infrastructure.agent_tls`).
 - The settings layer — :class:`PluginSettings`, :func:`secret`, :func:`option`
   (:mod:`tlc_plugin_sdk.shared.settings`).
 
@@ -36,11 +38,14 @@ from tlc_plugin_sdk.infrastructure.facets import (
 )
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin
 from tlc_plugin_sdk.infrastructure.types import (
+    AGENT_TLS_MODES,
     FACET_CATALOG,
     FACET_LEGACY_OWNER_CREDENTIALS,
     FACET_STORAGE,
     FACET_WORKSPACES,
     FACETS,
+    AgentTls,
+    AgentTlsMode,
     BundleRequest,
     CapabilitiesResponse,
     ConnectionCheckRequest,
@@ -81,11 +86,14 @@ from tlc_plugin_sdk.infrastructure.types import (
 from tlc_plugin_sdk.shared.settings import PluginSettings, SettingsUnreadable, option, secret
 
 __all__ = [
+    "AGENT_TLS_MODES",
     "FACETS",
     "FACET_CATALOG",
     "FACET_LEGACY_OWNER_CREDENTIALS",
     "FACET_STORAGE",
     "FACET_WORKSPACES",
+    "AgentTls",
+    "AgentTlsMode",
     "BundleRequest",
     "CapabilitiesResponse",
     "CatalogFacet",

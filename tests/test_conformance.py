@@ -216,3 +216,38 @@ def test_legacy_flags_a_descriptor_that_names_no_keys(tmp_path: Path) -> None:
     assert [c.name for c in report.failures()] == [
         "legacy: credential_descriptor() names the keys a request's credentials carry"
     ]
+
+
+# ── The node agent's TLS ─────────────────────────────────────────────────────
+
+
+def test_node_conformance_refuses_a_plain_http_agent_url(tmp_path: Path) -> None:
+    class Plain(FakeProvider):
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            answer = super().create_node(request)
+            answer.agent_url = answer.agent_url.replace("https://", "http://")
+            return answer
+
+    report = check_provider(Plain(), plugin_id="fake", config_root=tmp_path, create_nodes=True)
+    assert [check.name for check in report.failures()] == ["lifecycle: the agent_url is https"]
+
+
+def test_a_provider_whose_platform_ends_tls_is_created_in_that_mode(tmp_path: Path) -> None:
+    seen: list[CreateNodeRequest] = []
+
+    class Proxied(FakeProvider):
+        def capabilities(self) -> CapabilitiesResponse:
+            caps = super().capabilities()
+            caps.agent_tls = "provider"
+            return caps
+
+        def create_node(self, request: CreateNodeRequest) -> CreateNodeResponse:
+            seen.append(request)
+            return super().create_node(request)
+
+    report = check_provider(Proxied(), plugin_id="fake", config_root=tmp_path, create_nodes=True)
+    assert report.ok, report.text()
+    assert seen and all(r.agent_tls is not None and r.agent_tls.mode == "provider" for r in seen)
+    names = {check.name for check in report.checks}
+    assert "lifecycle: POST /infra/nodes without agent_tls answers 400" in names
+    assert "lifecycle: POST /infra/nodes with agent_tls in another mode than declared answers 400" in names

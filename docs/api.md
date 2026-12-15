@@ -44,7 +44,8 @@ and the `TlcData` helper — is declared in `plugin-api.d.ts`.
 ## Infrastructure plugins
 
 The typed provider contract: the base, the facets a provider opts into, the wire dataclasses,
-the error family, the legacy request-credential context, and the conformance kit.
+the error family, the legacy request-credential context, the node agent's TLS environment, and the
+conformance kit.
 
 ```{eval-rst}
 .. automodule:: tlc_plugin_sdk.infrastructure.plugin
@@ -60,6 +61,9 @@ the error family, the legacy request-credential context, and the conformance kit
    :members:
 
 .. automodule:: tlc_plugin_sdk.infrastructure.legacy
+   :members:
+
+.. automodule:: tlc_plugin_sdk.infrastructure.agent_tls
    :members:
 
 .. automodule:: tlc_plugin_sdk.infrastructure.testing

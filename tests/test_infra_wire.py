@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from tlc_plugin_sdk.infrastructure import (
+    AgentTls,
     BundleRequest,
     CapabilitiesResponse,
     CpuCatalog,
@@ -273,6 +274,31 @@ def test_a_gpu_create_body_sends_an_empty_workspace_and_no_pricing() -> None:
     assert d["workspace"] == {}
     assert d["gpu_type"] == "t"
     assert "pricing" not in d
+
+
+_AGENT_TLS = {"mode": "agent", "certificate": "Y2VydA==", "key": "a2V5LTE="}
+
+
+def test_agent_tls_rides_the_create_body_and_its_key_is_in_no_repr() -> None:
+    request = CreateNodeRequest.from_dict({"node_id": "n", "node_type": "t", "token": "tok", "agent_tls": _AGENT_TLS})
+    assert request.agent_tls == AgentTls(mode="agent", certificate="Y2VydA==", key="a2V5LTE=")
+    assert request.to_dict()["agent_tls"] == _AGENT_TLS
+    assert CreateNodeRequest.from_dict(request.to_dict()) == request
+    assert "a2V5LTE=" not in repr(request) and "a2V5LTE=" not in repr(request.agent_tls)
+    provider = CreateNodeRequest.from_dict({"agent_tls": {"mode": "provider", "certificate": "x", "key": "y"}})
+    assert provider.agent_tls is not None and provider.agent_tls.to_dict() == {"mode": "provider"}
+    assert CreateNodeRequest.from_dict({"agent_tls": {"mode": "plain"}}).agent_tls is None
+    assert "agent_tls" not in CreateNodeRequest(node_id="n", node_type="t", token="k").to_dict()
+
+
+def test_capabilities_declare_where_agent_tls_ends() -> None:
+    assert CapabilitiesResponse("p").agent_tls == "agent"
+    assert "agent_tls" not in CapabilitiesResponse("p").to_dict(), "a missing key reads agent"
+    assert "agent_tls" not in CapabilitiesResponse("p", extra={"agent_tls": "agent"}).to_dict()
+    proxied = CapabilitiesResponse("p", agent_tls="provider")
+    assert proxied.to_dict()["agent_tls"] == "provider"
+    assert CapabilitiesResponse.from_dict(proxied.to_dict()) == proxied
+    assert CapabilitiesResponse.from_dict({"provider": "p", "agent_tls": "bogus"}).agent_tls == "agent"
 
 
 # ── Aliases, coercion and tolerance ──────────────────────────────────────────

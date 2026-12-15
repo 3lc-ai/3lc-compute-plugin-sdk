@@ -38,6 +38,8 @@ from tlc_plugin_sdk.infrastructure.legacy import (
 )
 from tlc_plugin_sdk.infrastructure.plugin import InfrastructurePlugin
 from tlc_plugin_sdk.infrastructure.types import (
+    _BASE64_LINE,
+    AGENT_TLS_MODES,
     BundleRequest,
     ConnectionCheckRequest,
     CreateNodeRequest,
@@ -170,6 +172,34 @@ def _job_id(value: str, what: str) -> str:
     return text
 
 
+def _check_agent_tls(plugin: InfrastructurePlugin, flavor: str, sent: Any) -> None:
+    """Refuse a GPU node's create without ``agent_tls``, in another mode than the provider declares, or malformed.
+
+    A node agent never serves its token unencrypted: the ``agent`` mode behind a platform that ends TLS
+    would not answer, and the ``provider`` mode on a provider that does not end it would serve plain HTTP.
+    A workspace has no agent, so its create needs none.
+    """
+    if flavor == "workspace":
+        return
+    declared = plugin.capabilities().agent_tls
+    if sent is None:
+        msg = f"The create call needs agent_tls, in the mode this provider declares ({declared!r})"
+        raise InvalidRequest(msg)
+    mode = str(sent.get("mode") or "").strip() if isinstance(sent, dict) else ""
+    if mode not in AGENT_TLS_MODES:
+        msg = f"agent_tls.mode {mode[:20]!r} is not one the contract defines. Use 'agent' or 'provider'."
+        raise InvalidRequest(msg)
+    if mode != declared:
+        msg = f"This provider's node agents take agent_tls mode {declared!r}, not {mode!r}"
+        raise InvalidRequest(msg)
+    if mode == "agent":
+        for name in ("certificate", "key"):
+            value = sent.get(name)
+            if not isinstance(value, str) or not _BASE64_LINE.fullmatch(value.strip()):
+                msg = f"agent_tls.{name} is not base64 on one line. Send the agent's certificate and key as base64 DER."
+                raise InvalidRequest(msg)
+
+
 def _split_legacy(
     data: dict[str, Any], *, legacy: bool
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, dict[str, Any]]]:
@@ -258,16 +288,25 @@ def core_handlers(plugin: InfrastructurePlugin) -> list[Any]:
         req = CreateNodeRequest.from_dict(body)
         if not req.node_id or not req.token:
             raise HTTPException(status_code=400, detail="The create call needs both a node_id and a token")
+        sent_tls = body.get("agent_tls")
+        sent_key = sent_tls.get("key") if isinstance(sent_tls, dict) else None
+        # The node token, the agent's TLS key and a workspace's bootstrap token are the request's own
+        # secrets: a provider's error that quotes its request must not put any of them in the host's ledger.
+        secrets = _CredentialSecrets(
+            plugin,
+            credentials,
+            req.token,
+            sent_key if isinstance(sent_key, str) else "",
+            req.agent_tls.key if req.agent_tls is not None else "",
+            req.workspace.bootstrap_token,
+        )
+        answer(plugin, lambda: _check_agent_tls(plugin, req.flavor, sent_tls), secrets=secrets)
 
         def run() -> dict[str, Any]:
             with request_credentials(credentials, provider_configs, owner=req.owner):
                 return plugin.create_node(req).to_dict()
 
-        # The node token and a workspace's bootstrap token are the request's own secrets: a
-        # provider's error that quotes its request must not put either in the host's ledger.
-        return answer(
-            plugin, run, secrets=_CredentialSecrets(plugin, credentials, req.token, req.workspace.bootstrap_token)
-        )
+        return answer(plugin, run, secrets=secrets)
 
     @http_get("/infra/nodes/{provider_id:str}", sync_to_thread=True)
     def _node_state(provider_id: str, diagnostics: bool = False) -> dict[str, Any]:
