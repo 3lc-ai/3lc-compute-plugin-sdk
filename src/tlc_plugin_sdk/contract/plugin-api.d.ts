@@ -438,7 +438,7 @@ export interface PluginApi {
    * error answers `{status: 'not_applied', message}`. `call.current()` is false once the answer is no longer wanted
    * (the Hub's deadline, `timeoutMs`, at most 60 s, has passed): a command that takes longer is a job. Returns a
    * function that withdraws the tool. A tool is what a person could do on the page, never a way into its widgets.
-   * Framed hosts (SDK 0.8).
+   * Framed hosts (SDK 0.9).
    */
   tools?: {
     handle(
@@ -571,7 +571,7 @@ export interface PluginApi {
    * are shown as written, never loaded. A table opens in the Dashboard, a run or a Hub page in the Hub, a web page in a
    * new tab, and every address has a copy button.
    * </summary>
-   * Absent when the Hub sent no Markdown renderer: feature-detect. Framed hosts (SDK 0.8).
+   * Absent when the Hub sent no Markdown renderer: feature-detect. Framed hosts (SDK 0.9).
    */
   markdown?: { render(text: string, options?: { copyAll?: boolean }): HTMLElement };
   /**
