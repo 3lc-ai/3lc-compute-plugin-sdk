@@ -987,10 +987,21 @@ export interface TlcPickerOptions {
 }
 
 /**
- * `TlcPicker` — the list a dropdown opens in the Hub (value-picker.js). Every single-choice
- * `<select>` in a fragment opens it by itself; `open()` shows it for a menu that is not a
- * select. Focus stays on the anchor, which carries `aria-expanded`, `aria-controls` and
- * `aria-activedescendant` while the list is open. A Hub before 1.2 has no `TlcPicker`.
+ * `TlcPicker` — the list a dropdown opens in the Hub (value-picker.js), in a plugin page's frame as
+ * in the Hub's own pages. Every single-choice `<select>` in a fragment opens it by itself; `open()`
+ * shows it for a menu that is not a select. Focus stays on the anchor, which carries
+ * `aria-expanded`, `aria-controls` and `aria-activedescendant` while the list is open; in a list of
+ * more than 15 options, a filter box at the top takes the focus and the typing instead, and gives
+ * the focus back when the list closes. The list draws at most 200 rows, the selected one always
+ * among them, and says how many more there are. A Hub before 1.2 has no `TlcPicker`, and a plugin
+ * page's frame has it from Hub 1.4.
+ *
+ * A text field with suggestions (`<input list="models">` and `<datalist id="models">`) opens the
+ * same list on a click, ArrowDown or typing; what is typed narrows it, and the field takes any text.
+ * An option's `value` is the row and what a pick writes, its `label` the muted hint, and
+ * `data-group` its header, drawn where the group changes. `aria-busy="true"` on the datalist shows
+ * "Loading…" until the page removes it. The Hub moves the field's `list` to `data-tlc-list`, so the
+ * browser's own list never opens; a Hub before 1.4 leaves the field to the browser.
  *
  * A row has the ✓ on the left, then the label and the hint; in a list with removable rows, the
  * trash is in a column on the right, under the chevron. A select's own options can be such rows:

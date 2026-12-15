@@ -313,6 +313,12 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   with the tools its scripts offered. Framed hosts.
 - `ctx.request_host(operation, payload)` asks the host for a service through the job's own channel,
   for plugins the host grants `host_services`.
+- **A plugin page's dropdowns filter, and a text field can suggest.** In a plugin page's frame, a
+  `<select>` opens the Hub's list (`TlcPicker`, Hub 1.4), which has a filter box from 16 options and
+  draws at most 200 rows. A text input with a `<datalist>` opens the same list as suggestions: an
+  option's `label` is its hint and `data-group` its header, and `aria-busy` on the datalist says
+  "Loading…". The guide also documents a radio group in a `.segmented-control`, drawn as its buttons,
+  and `.plugin-license-note`, the card for a model's license.
 
 ### Removed
 

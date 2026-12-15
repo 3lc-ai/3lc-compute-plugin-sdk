@@ -122,7 +122,7 @@ name = "My Plugin"                  # Display name
 description = "Analyzes table data quality."
 version = "1.0.0"
 min_service_version = "1.2.0"       # Minimum compute service version: the one implementing the SDK line you pin (0.7 → 1.2, 0.8 → 1.3)
-# min_frontend_version = "1.2.0"    # Minimum Hub version, only when ui.html needs a Hub 1.2 feature (<tlc-table-field>, TlcPicker, showResult)
+# min_frontend_version = "1.2.0"    # Minimum Hub version, only when ui.html needs a Hub 1.2 feature (<tlc-table-field>, showResult)
 icon = "🔍"                         # Fallback emoji
 # 16x16 SVG, inline in the manifest:
 icon_svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5"/><path d="M12 12l3 3"/></svg>'
@@ -2393,7 +2393,7 @@ Wrap each field in `.form-group`; label it with `.form-label`; use `.form-contro
 - Placeholders render dimmed + italic automatically.
 - **Required-field cue — worth adopting:** put both `required` **and** a `placeholder` on a required text field. While the field is empty (its placeholder still showing) the host paints it with a muted red wash (`:required:placeholder-shown`), which clears the instant the user types. A free "you still need to fill this in" signal — no JS.
 
-**Dropdowns.** On a Hub 1.2 or later, a `<select>` opens the Hub's own list, in the theme's colours, instead of the operating system's menu. There is nothing to do for it: the `<select>` stays the control your code reads and sets, and a pick fires `input` and `change` as before. So don't build a dropdown of your own just to pick a value. Multi-select lists, `size > 1` and touch devices keep the native control. To keep the system menu for one select, put `data-native-select` on it or on an element around it.
+**Dropdowns.** On a Hub 1.2 or later (1.4 in a plugin page's frame), a `<select>` opens the Hub's own list, in the theme's colours, instead of the operating system's menu. There is nothing to do for it: the `<select>` stays the control your code reads and sets, and a pick fires `input` and `change` as before. So don't build a dropdown of your own just to pick a value. Multi-select lists, `size > 1` and touch devices keep the native control. To keep the system menu for one select, put `data-native-select` on it or on an element around it.
 
 In the list, the ✓ marks the selected row on the left. A select's options can show a muted hint at the row's end with `data-hint`, and be removable with `data-removable` once you say how to remove one:
 
@@ -2406,7 +2406,30 @@ if (typeof TlcPicker !== 'undefined' && TlcPicker.onRemove) {
 
 The trash sits in a column under the chevron and removes the row at once, with no question. The list stays open, so several can go in a row. Your function deletes the thing and rebuilds the options; the list follows them. A rejected promise shows its message in the row. On a Hub without `onRemove`, `data-hint` and `data-removable` are ignored, so keep another way to delete.
 
-For a menu that is not a plain select, show the same list with `TlcPicker.open(anchor, {items, value, onPick})`. A Hub before 1.2 has no `TlcPicker`, so feature-detect it and fall back to a `<select>`:
+On a Hub 1.4 or later, a list of more than 15 options has a filter box at its top, which narrows it to the options whose label or hint holds what is typed, and the list draws at most 200 rows, so a select of thousands opens at once and asks for a few letters.
+
+**Fields with suggestions.** For a field that takes any text but has values to suggest, such as a model name, give a text input a `<datalist>`. On a Hub 1.4 or later it opens the same list on a click, ArrowDown or typing, and what is typed narrows it. A pick writes the option's value and fires `input` and `change`; the field still takes any text.
+
+```html
+<input type="text" class="form-control" id="model" name="model_name" list="models">
+<datalist id="models" aria-busy="true"></datalist>
+```
+
+```js
+const list = document.getElementById('models');
+for (const m of models) {
+  const option = document.createElement('option');
+  option.value = m.name;            // the row, and what a pick writes
+  option.label = m.hint;            // muted after it: '224px · ImageNet-1k'
+  option.dataset.group = m.family;  // a header where the group changes
+  list.append(option);
+}
+list.removeAttribute('aria-busy');  // the list says "Loading…" until then
+```
+
+Keep each group's options together: a header is drawn where `data-group` changes. The Hub moves the field's `list` to `data-tlc-list` when the field is first pressed or focused, so the browser's own list never opens over it. A Hub before 1.4, and a touch device, show the browser's own list.
+
+For a menu that is not a plain select, show the same list with `TlcPicker.open(anchor, {items, value, onPick})`. A Hub before 1.2 has no `TlcPicker`, nor a plugin page's frame before Hub 1.4, so feature-detect it and fall back to a `<select>`:
 
 ```js
 if (typeof TlcPicker !== 'undefined') {
@@ -2539,6 +2562,18 @@ Use `.btn` plus one variant. Never define your own button styles.
 | `.btn-plugin` | accent-styled plugin action |
 | `.btn-sm` / `.btn-lg` | size modifiers, combine with the above |
 
+**A choice of a few short options** is a `.segmented-control`: buttons, the chosen one `.active`, or a radio group, each radio inside its label. The radios look like the buttons and are the form's field: the runtime sends and keeps the checked one, and the `<legend>` labels the group. A Hub before 1.4 shows a radio group as plain radios.
+
+```html
+<fieldset class="form-group">
+  <legend class="form-label">Task</legend>
+  <div class="segmented-control">
+    <label><input type="radio" name="task" value="detect" checked>Detect</label>
+    <label><input type="radio" name="task" value="segment">Segment</label>
+  </div>
+</fieldset>
+```
+
 ### Page scaffolding (`plugin-common.css`)
 
 | Class | Purpose |
@@ -2556,6 +2591,7 @@ Use `.btn` plus one variant. Never define your own button styles.
 | `.plugin-log-area` | monospace log output |
 | `.plugin-two-col` / `.plugin-three-col` | sidebar + main (+ preview) layouts |
 | `.plugin-viewer-card` (+ `-header` / `-toolbar` / `-viewport` / `-footer`) | image viewer shell |
+| `.plugin-license-note` | a model's license under its field: an `<svg>` icon, the text and a link, on a quiet card (Hub 1.4) |
 | `.spinner` / `.spinner-lg` | loading spinner |
 
 ### Cards: interactive vs. informational — the one distinction to get right
@@ -2826,7 +2862,7 @@ All version fields live at the top level of the manifest (`plugin.toml`, or
 version = "1.0.0"               # Plugin's own version
 min_service_version = "1.2.0"   # Minimum compute service version: the one implementing your SDK line
 max_service_version = ""        # Maximum service version (empty = no upper bound)
-min_frontend_version = ""       # Minimum Hub version for this plugin's UI (empty = none; "1.2.0" for <tlc-table-field>, TlcPicker, showResult; "1.3.0" for <tlc-table-list>)
+min_frontend_version = ""       # Minimum Hub version for this plugin's UI (empty = none; "1.2.0" for <tlc-table-field>, showResult; "1.3.0" for <tlc-table-list>; "1.4.0" for TlcPicker)
 ```
 
 ### When to Bump Versions
