@@ -20,7 +20,8 @@ import pytest
 
 from tlc_plugin_sdk import worker as worker_mod
 from tlc_plugin_sdk.contract import ComputePlugin
-from tlc_plugin_sdk.worker import _cancel_grace_seconds, _Job, _Worker
+from tlc_plugin_sdk.job_context import JobFailed
+from tlc_plugin_sdk.worker import CAUSE_LINE_CHARS, _cancel_grace_seconds, _Job, _Worker
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -143,11 +144,15 @@ def test_cancel_grace_setting(monkeypatch: pytest.MonkeyPatch, raw: str, expecte
     assert _cancel_grace_seconds() == expected
 
 
-def _terminal(job: _Job) -> dict[str, Any]:
+def _events(job: _Job) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     while not job.events.empty():
         events.append(job.events.get_nowait())
-    return events[-1]
+    return events
+
+
+def _terminal(job: _Job) -> dict[str, Any]:
+    return _events(job)[-1]
 
 
 def _waits_on_the_host(ctx: JobContext) -> None:
@@ -190,3 +195,74 @@ def test_a_job_that_raises_unstopped_failed(tmp_path: Path, monkeypatch: pytest.
         "message": "RuntimeError: Job cancelled during host request",
         "job_id": "j6",
     }
+
+
+TRY_AGAIN = "Training failed: try again, and see the Compute Service's log if it fails again."
+
+
+@pytest.mark.parametrize(
+    ("raised", "line"),
+    [
+        (
+            RuntimeError(
+                "Error(s) in loading state_dict for ResNet:\n\tsize mismatch for head.weight: copying a param with"
+                " shape torch.Size([10, 512]) from checkpoint, the shape in current model is torch.Size([1000, 512])."
+            ),
+            "RuntimeError: Error(s) in loading state_dict for ResNet: size mismatch for head.weight: copying a param"
+            " with shape torch.Size([10, 512]) from checkpoint, the shape in current model is torch.Size([1000, 512]).",
+        ),
+        (ValueError("x" * 400), "ValueError: " + "x" * (CAUSE_LINE_CHARS - 1) + "…"),
+        (KeyError(), "KeyError"),
+    ],
+)
+def test_a_failure_worded_from_an_exception_logs_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: Exception, line: str
+) -> None:
+    """The person reads the job's log lines, not the service's log: the cause the sentence leaves out is there."""
+    monkeypatch.setenv("TLC_WORKER_CANCEL_GRACE_S", "0")
+
+    def work(ctx: JobContext) -> None:
+        try:
+            raise raised
+        except Exception:
+            ctx.fail(TRY_AGAIN)
+
+    worker = _Worker(_Plugin(work), "tiny", tmp_path / "state")
+    job = worker.start_job("j7", {})
+    assert job.wait(5)
+    assert _events(job)[-2:] == [
+        {"event": "log", "message": line, "job_id": "j7"},
+        {"event": "error", "message": TRY_AGAIN, "job_id": "j7"},
+    ]
+
+
+def _fails_of_its_own(ctx: JobContext) -> None:
+    ctx.fail("Choose a validation table to collect on it only.")
+
+
+def _fails_from_none(ctx: JobContext) -> None:
+    try:
+        int("x")
+    except ValueError:
+        msg = "Epochs must be a whole number."
+        raise JobFailed(msg) from None
+
+
+def _fails_from_a_failure(ctx: JobContext) -> None:
+    try:
+        ctx.fail("The table could not be read.")
+    except JobFailed:
+        ctx.fail("The table could not be read.")
+
+
+@pytest.mark.parametrize("work", [_fails_of_its_own, _fails_from_none, _fails_from_a_failure])
+def test_a_failure_not_worded_from_an_exception_logs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: Callable[[JobContext], None]
+) -> None:
+    monkeypatch.setenv("TLC_WORKER_CANCEL_GRACE_S", "0")
+    worker = _Worker(_Plugin(work), "tiny", tmp_path / "state")
+    job = worker.start_job("j8", {})
+    assert job.wait(5)
+    events = _events(job)
+    assert [e for e in events if e.get("event") == "log"] == []
+    assert events[-1]["event"] == "error"

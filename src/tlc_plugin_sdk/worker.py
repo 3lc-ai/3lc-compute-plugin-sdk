@@ -135,6 +135,9 @@ def release_gpu_memory() -> bool:
 
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
+# The most of an exception's message a failed job's log line carries; the Compute Service cuts a log line at 500.
+CAUSE_LINE_CHARS = 300
+
 
 class JobAlreadyRunning(RuntimeError):
     """A ``/jobs/{id}/run`` arrived for an id whose job is still live here."""
@@ -254,6 +257,29 @@ class _Worker:
             job.ctx.request_cancel()
             _escalate_cancel(job, self)
         return [j.job_id for j in jobs]
+
+
+def _cause(failure: JobFailed) -> BaseException | None:
+    """The exception a plugin worded its failure from: the one it was handling when it failed the job, if any."""
+    if failure.__cause__ is not None:
+        cause: BaseException | None = failure.__cause__
+    elif failure.__suppress_context__:
+        return None
+    else:
+        cause = failure.__context__
+    return None if isinstance(cause, JobFailed) else cause
+
+
+def _cause_line(exc: BaseException) -> str:
+    """``Type: its message`` on one line and cut to ``CAUSE_LINE_CHARS``, or the type alone.
+
+    The whole start of the message, not its first line: torch's ``load_state_dict`` and pydantic put a heading
+    ending in a colon on the first line and the cause on the next.
+    """
+    message = " ".join(str(exc).split())
+    if len(message) > CAUSE_LINE_CHARS:
+        message = message[: CAUSE_LINE_CHARS - 1].rstrip() + "…"
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
 
 
 def _cancel_grace_seconds() -> float:
@@ -500,10 +526,15 @@ class _Job:
             if self.ctx.cancelled:
                 # A stopped job was stopped, however it ended: its host requests are refused once it is cancelled,
                 # so one waiting on the host when the stop came ends by raising.
-                logger.info("run_job for job %s ended after it was stopped: %s", self.job_id, exc)
+                logger.info("run_job for job %s ended after it was stopped: %s", self.job_id, exc, exc_info=True)
                 terminal = {"event": "done", "status": "cancelled", "job_id": self.job_id}
             elif isinstance(exc, JobFailed):  # a clean, user-facing failure (ctx.fail / raise JobFailed)
-                logger.info("run_job for job %s failed: %s", self.job_id, exc)
+                cause = _cause(exc)
+                logger.info("run_job for job %s failed: %s", self.job_id, exc, exc_info=cause is not None)
+                if cause is not None:
+                    # A sentence worded from an exception may only say to try again; the exception's message,
+                    # among the job's log lines, is what the person can act on, also when the log is not theirs.
+                    self.ctx.log(_cause_line(cause))
                 terminal = {"event": "error", "message": str(exc), "job_id": self.job_id}
             else:  # any other exception: surfaced with its type prefix
                 logger.exception("run_job failed for job %s", self.job_id)
