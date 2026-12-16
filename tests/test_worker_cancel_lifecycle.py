@@ -21,7 +21,7 @@ import pytest
 from tlc_plugin_sdk import worker as worker_mod
 from tlc_plugin_sdk.contract import ComputePlugin
 from tlc_plugin_sdk.job_context import JobFailed
-from tlc_plugin_sdk.worker import _cancel_grace_seconds, _Job, _Worker
+from tlc_plugin_sdk.worker import CAUSE_LINE_CHARS, _cancel_grace_seconds, _Job, _Worker
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -204,13 +204,18 @@ TRY_AGAIN = "Training failed: try again, and see the Compute Service's log if it
     ("raised", "line"),
     [
         (
-            ValueError("size mismatch for head.weight\nThe checkpoint's shape is [10, 512]"),
-            "ValueError: size mismatch for head.weight",
+            RuntimeError(
+                "Error(s) in loading state_dict for ResNet:\n\tsize mismatch for head.weight: copying a param with"
+                " shape torch.Size([10, 512]) from checkpoint, the shape in current model is torch.Size([1000, 512])."
+            ),
+            "RuntimeError: Error(s) in loading state_dict for ResNet: size mismatch for head.weight: copying a param"
+            " with shape torch.Size([10, 512]) from checkpoint, the shape in current model is torch.Size([1000, 512]).",
         ),
+        (ValueError("x" * 400), "ValueError: " + "x" * (CAUSE_LINE_CHARS - 1) + "…"),
         (KeyError(), "KeyError"),
     ],
 )
-def test_a_failure_worded_from_an_exception_logs_its_first_line(
+def test_a_failure_worded_from_an_exception_logs_its_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: Exception, line: str
 ) -> None:
     """The person reads the job's log lines, not the service's log: the cause the sentence leaves out is there."""

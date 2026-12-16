@@ -147,8 +147,9 @@ version they need.
 - The guide: a hidden kept page lets go of heavy data and stops heavy work, and loads and draws
   them again when shown; a light heartbeat may go on (`docs/browser-runtime.md`, "Kept pages").
 - A job that fails with a sentence worded from an exception (`ctx.fail` while it handles one) keeps the
-  exception's type and first line among its log lines, which Details lists: a sentence that says only to
-  try again no longer hides a cause the person can act on. The service's log has the traceback.
+  exception's type and the start of its message, on one line, among its log lines, which Details lists: a
+  sentence that says only to try again no longer hides a cause the person can act on. The service's log has
+  the traceback.
 
 ### Fixed
 
