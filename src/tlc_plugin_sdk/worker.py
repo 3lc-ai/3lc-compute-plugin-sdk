@@ -256,6 +256,23 @@ class _Worker:
         return [j.job_id for j in jobs]
 
 
+def _cause(failure: JobFailed) -> BaseException | None:
+    """The exception a plugin worded its failure from: the one it was handling when it failed the job, if any."""
+    if failure.__cause__ is not None:
+        cause: BaseException | None = failure.__cause__
+    elif failure.__suppress_context__:
+        return None
+    else:
+        cause = failure.__context__
+    return None if isinstance(cause, JobFailed) else cause
+
+
+def _first_line(exc: BaseException) -> str:
+    """``Type: the first line of its message``, or the type alone."""
+    lines = str(exc).strip().splitlines()
+    return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
+
+
 def _cancel_grace_seconds() -> float:
     """How long a cooperative cancel may take before the worker ends itself: ``TLC_WORKER_CANCEL_GRACE_S``.
 
@@ -500,10 +517,15 @@ class _Job:
             if self.ctx.cancelled:
                 # A stopped job was stopped, however it ended: its host requests are refused once it is cancelled,
                 # so one waiting on the host when the stop came ends by raising.
-                logger.info("run_job for job %s ended after it was stopped: %s", self.job_id, exc)
+                logger.info("run_job for job %s ended after it was stopped: %s", self.job_id, exc, exc_info=True)
                 terminal = {"event": "done", "status": "cancelled", "job_id": self.job_id}
             elif isinstance(exc, JobFailed):  # a clean, user-facing failure (ctx.fail / raise JobFailed)
-                logger.info("run_job for job %s failed: %s", self.job_id, exc)
+                cause = _cause(exc)
+                logger.info("run_job for job %s failed: %s", self.job_id, exc, exc_info=cause is not None)
+                if cause is not None:
+                    # A sentence worded from an exception may only say to try again; the exception's first line,
+                    # among the job's log lines, is what the person can act on, also when the log is not theirs.
+                    self.ctx.log(_first_line(cause))
                 terminal = {"event": "error", "message": str(exc), "job_id": self.job_id}
             else:  # any other exception: surfaced with its type prefix
                 logger.exception("run_job failed for job %s", self.job_id)
