@@ -643,6 +643,8 @@ class _Run:
                 if found is not None:
                     self.check("connect: a verification says who the Connection is", bool(found.identity), r.text[:200])
                     declared = {f.key for f in (caps.account.fields if caps.account else [])}
+                    # A form that asks for no account gets it from the finished grant, pasted back.
+                    declared |= {f.key for method in caps.access_methods for f in method.paste_back}
                     self.check(
                         "connect: the verified account uses the declared account fields",
                         set(found.account) <= declared,

@@ -24,6 +24,7 @@ from tlc_plugin_sdk.infrastructure import (
     DeploymentResponse,
     DnsChange,
     DnsZone,
+    FormField,
     InfrastructurePlugin,
     NodeCapabilities,
     NodeProvider,
@@ -79,6 +80,23 @@ def test_the_reference_provider_is_conformant_with_everything_on(tmp_path: Path)
 )
 def test_the_kit_runs_under_the_connection_it_is_given(tmp_path: Path, headers: dict[str, str]) -> None:
     assert_conformant(FakeProvider(), plugin_id="fake", config_root=tmp_path, create_nodes=True, headers=headers)
+
+
+@pytest.mark.parametrize(("pasted", "ok"), [("account_id", True), ("client_id", False)])
+def test_a_verified_account_may_be_one_the_grant_pastes_back(tmp_path: Path, pasted: str, ok: bool) -> None:
+    class AsksForNoAccount(FakeProvider):
+        def capabilities(self) -> CapabilitiesResponse:
+            caps = super().capabilities()
+            assert caps.account is not None
+            caps.account.fields = []
+            granted = next(m for m in caps.access_methods if m.grants)
+            granted.paste_back = [FormField(key=pasted, label="Pasted")]
+            return caps
+
+    headers = connection_headers(ConnectionBinding("c1", "fake", "KEYLESS", access={pasted: "000000000000"}))
+    report = check_provider(AsksForNoAccount(), plugin_id="fake", config_root=tmp_path, headers=headers)
+    failed = [check.name for check in report.failures()]
+    assert failed == ([] if ok else ["connect: the verified account uses the declared account fields"]), report.text()
 
 
 def test_a_node_nobody_attends_to_must_end_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
