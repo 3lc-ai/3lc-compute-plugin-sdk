@@ -25,6 +25,7 @@ addEventListener('message', event => {
   channel.port1.onmessage = event => {
     if (event.data.type !== 'height') return;
     heights.push(event.data.value);
+    if (window.frozen) return;
     document.querySelector('iframe').style.height = Math.max(120, event.data.value) + 'px';
   };
   event.source.postMessage({v:1, type:'init', pluginId:'test', layout:LAYOUT,
@@ -42,6 +43,15 @@ html,body{margin:0;background:transparent}html body{display:block;min-height:0}
 def browser() -> Iterator[playwright.Browser]:
     with playwright.sync_playwright() as driver:
         browser = driver.chromium.launch()
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def browser_with_scrollbars() -> Iterator[playwright.Browser]:
+    """Scrollbars that take width, as with a mouse or "Show scroll bars: Always" on macOS."""
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch(ignore_default_args=["--hide-scrollbars"])
         yield browser
         browser.close()
 
@@ -89,6 +99,26 @@ def test_flow_grows_and_shrinks_including_margins_and_floats(browser: playwright
     frame.locator("#content").evaluate("el => el.hidden = false")
     _height(page, 200)
     assert frame.evaluate("document.documentElement.scrollHeight") == 200
+    page.close()
+
+
+def test_flow_frame_shows_no_scrollbar_before_the_hub_sizes_it(browser_with_scrollbars: playwright.Browser) -> None:
+    # The Hub sizes the frame a moment after the page grows. A scrollbar in that moment narrows the page and back.
+    page, frame = _mount(browser_with_scrollbars)
+    _height(page, 200)
+    page.evaluate("window.frozen = true")
+    frame.locator("#content").evaluate("el => el.style.height = '1400px'")
+    page.wait_for_function("heights.includes(1400)")
+    assert page.locator("iframe").evaluate("el => el.clientHeight") == 200
+    assert frame.evaluate("innerWidth - document.documentElement.clientWidth") == 0
+    page.close()
+
+
+def test_fill_frame_scrolls_inside_itself(browser_with_scrollbars: playwright.Browser) -> None:
+    page, frame = _mount(browser_with_scrollbars, "fill")
+    frame.locator("#content").evaluate("el => el.style.height = '1400px'")
+    frame.evaluate("scrollTo(0, 1000)")
+    assert frame.evaluate("scrollY") == 1000
     page.close()
 
 
