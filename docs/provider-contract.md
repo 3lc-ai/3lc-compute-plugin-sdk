@@ -454,7 +454,8 @@ it.
 | `default` | `str` | |
 
 `AccountSchema`: `noun` ("AWS account"), `fields` (the identity fields; empty when the secret is
-the account), `defaults` (fields that are not identity, such as a default location) and `help`.
+the account, or when a person pastes the account back with the finished grant), `defaults` (fields
+that are not identity, such as a default location) and `help`.
 
 `AccessMethod`:
 
@@ -621,7 +622,7 @@ the credential is and which account it is in, and read back the installed grant 
 | Field | Type | Meaning |
 |---|---|---|
 | `identity` | `str` | Who the Connection acts as, in the provider's words. |
-| `account` | `dict[str, str]` | The account the cloud says the credential is in, keyed as `AccountSchema.fields`, so it can be compared with what was stored without knowing the provider's grammar. |
+| `account` | `dict[str, str]` | The account the cloud says the credential is in, keyed as `AccountSchema.fields`, or as the `paste_back` fields that carry the account when the form asks for none, so it can be compared with what was stored without knowing the provider's grammar. |
 | `account_label` | `str` | |
 | `checked` | list of `str` | The steps that ran; default `["resolve"]`. |
 | `checks` | list of `PreflightCheck` | |

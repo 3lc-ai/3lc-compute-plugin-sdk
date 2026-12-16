@@ -428,7 +428,8 @@ class AccountSchema(Wire):
     Attributes:
         noun: What an account is called (``"AWS account"``).
         fields: The identity of the account: compared, key for key, with what the cloud says
-            when the Connection is verified. Empty when the secret is the account.
+            when the Connection is verified. Empty when the secret is the account, or when the
+            account is pasted back with a grant (:attr:`AccessMethod.paste_back`).
         defaults: What is not identity: a default location.
         help: A sentence shown with the form.
     """
@@ -1004,7 +1005,8 @@ class ConnectionVerification(Wire):
 
     Attributes:
         identity: Who the Connection acts as, in the provider's words.
-        account: The account the provider's API says the credential is in, as account fields.
+        account: The account the provider's API says the credential is in, keyed as the declared
+            account fields, or as the ``paste_back`` fields that carry the account.
         account_label: What a person calls that account.
         checked: The verification steps that succeeded, in order.
         checks: Diagnostic samples.
