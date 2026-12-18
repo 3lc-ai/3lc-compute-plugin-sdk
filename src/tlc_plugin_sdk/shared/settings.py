@@ -285,7 +285,8 @@ class PluginSettings(Generic[S]):
     Args:
         settings_cls: The settings dataclass (with ``id``, ``created``, ``last_run``).
         plugin_id: The plugin's manifest id (the store's directory).
-        record_id: The record's id (``"default"``: one record per plugin).
+        record_id: The record's id (``"default"``: one record per plugin), a plain name: letters, digits,
+            ``_`` and ``-`` (see :class:`~tlc_plugin_sdk.shared.config_store.PluginConfigStore`).
 
     Raises:
         TypeError: When ``settings_cls`` is not a dataclass.
