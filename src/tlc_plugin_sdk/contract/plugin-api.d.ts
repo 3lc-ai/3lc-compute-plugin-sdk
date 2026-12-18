@@ -565,11 +565,11 @@ export interface PluginApi {
    * Markdown as page elements, as the Hub shows the Assistant's replies. `render(text)` returns a `div.tlc-md` to
    * put in the page (its styles come with the Hub's); `copyAll` adds a copy button for the whole text. No text is
    * ever read as HTML and nothing is fetched. A link to a run or a Hub page goes to the Hub like any Hub path on the
-   * page; a table, to the Dashboard when the Hub has one.
+   * page; a table, to the Hub's Lab, or to the Dashboard when the Hub has no Lab.
    * <summary>
    * Paragraphs, headings, lists, code blocks, quotes, tables and rules; bold, italic, struck and code. HTML and images
-   * are shown as written, never loaded. A table opens in the Dashboard, a run or a Hub page in the Hub, a web page in a
-   * new tab, and every address has a copy button.
+   * are shown as written, never loaded. A table opens in the Lab, or in the Dashboard where the Hub has no Lab; a run
+   * or a Hub page in the Hub; a web page in a new tab; and every address has a copy button.
    * </summary>
    * Absent when the Hub sent no Markdown renderer: feature-detect. Framed hosts (SDK 0.9).
    */
@@ -688,6 +688,14 @@ export interface PluginApi {
    * plugin that wants to run on them should feature-detect.
    */
   dashboardUrl(params: { table?: string; project?: string; run?: string }): string;
+
+  /**
+   * The Hub's Lab for a table or a run: a path of the Hub (`/lab?…`), for a link's `href` (the runtime takes the
+   * click to the Hub, as for any Hub path) or `nav.go`. '' when the Hub has no Lab, or is one that sends none.
+   *
+   * Optional: a runtime before SDK 0.9 does not define it; fall back to `dashboardUrl`.
+   */
+  labUrl?(params: { table?: string; project?: string; run?: string }): string;
 
   /**
    * Host-mediated `fetch`; credentials stay in the Hub. Adds a default

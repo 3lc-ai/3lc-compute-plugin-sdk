@@ -115,6 +115,11 @@ version they need.
 - **`PLUGIN_API.markdown.render(text, {copyAll})`**: Markdown as page elements, rendered by the Hub's
   own renderer, which comes with its libraries; what it supports is in `plugin-api.d.ts`. Optional:
   absent with a Hub that sends none.
+- **A table a person follows as a link opens in the Hub's Lab.** `PLUGIN_API.labUrl(params)` is a
+  table's or a run's address in the Lab, a Hub path (`/lab?…`) the runtime takes to the Hub like any
+  other; '' from a Hub without a Lab or one that sends none, where a page falls back to
+  `dashboardUrl`. `PLUGIN_API.markdown.render` links a table there, and to the Dashboard where the
+  Hub has no Lab. Optional: feature-detect.
 - **A refusal can carry what the check found.** `RequestProblems.one(message, field, facts={...})`;
   `/check` answers them as `facts` beside the problems, for the page to show.
 - **A plugin can offer its operations as MCP tools.** `[mcp] tools` names a generated JSON document

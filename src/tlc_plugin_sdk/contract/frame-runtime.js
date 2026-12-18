@@ -364,8 +364,9 @@
 
   // ── Helpers that run here, so they stay synchronous ──
 
-  // The Hub's Dashboard link: the given parameters, then the Hub's object_service (in init.dashboardBase).
-  function dashboardLink(base, params) {
+  // A link on a base the Hub sends, its Dashboard's (init.dashboardBase) or its Lab's (init.labBase): the given
+  // parameters, then the base's own query (the Dashboard's object_service).
+  function linkOn(base, params) {
     var cut = base.indexOf('?');
     var pairs = [];
     function add(key, value) {
@@ -1044,7 +1045,9 @@
       getRunTarget: function () { return runTarget; },
       onRunTargetChange: function (callback) { return subscribe('runTarget', callback); },
       getIcon: function (id) { return (!id || id === init.pluginId) ? (init.icon || '') : ''; },
-      dashboardUrl: function (params) { return dashboardLink(init.dashboardBase || '', params); },
+      dashboardUrl: function (params) { return linkOn(init.dashboardBase || '', params); },
+      // The Hub's Lab for a table or a run, a Hub path; '' from a Hub without a Lab or one that sends none.
+      labUrl: function (params) { return isHubPath(init.labBase || '') ? linkOn(init.labBase, params) : ''; },
       nodeHourlyCost: function (node) { return nodeListApi(init).nodeHourlyCost(node || {}); },
     };
     if (has('history')) {
@@ -1054,14 +1057,16 @@
       };
     }
     if (has('identity:name')) api.identity = { name: function () { return call('identity.name', []); } };
-    // The Hub's Markdown (its markdown.js, sent with its libraries), with this frame's Hub and Dashboard: a Hub link
-    // in it goes through this runtime's link handling, a table to the Dashboard when the Hub has one.
+    // The Hub's Markdown (its markdown.js, sent with its libraries), with this frame's Hub, Lab and Dashboard: a Hub
+    // link in it goes through this runtime's link handling, and a table to the Hub's Lab (a Hub link too), or where
+    // the Hub has no Lab, to its Dashboard when it has one.
     if (window.TlcMarkdown && typeof window.TlcMarkdown.render === 'function') {
       var dashboard = /^https?:\/\//i.test(init.dashboardBase || '');
+      var lab = isHubPath(init.labBase || '');
       api.markdown = {
         render: function (text, options) {
           return window.TlcMarkdown.render(text, { copyAll: !!(options && options.copyAll), hubOrigin: hubOrigin,
-            dashboardUrl: dashboard ? api.dashboardUrl : null });
+            labUrl: lab ? api.labUrl : null, dashboardUrl: dashboard ? api.dashboardUrl : null });
         },
       };
     }
@@ -1332,6 +1337,11 @@
       + (address.search ? '&' + address.search : '') + (address.hash ? '#' + address.hash : ''));
   }
 
+  // A path of the Hub's: one '/', not '//' or '/\', which a browser reads as another host.
+  function isHubPath(text) {
+    return text.charAt(0) === '/' && text.charAt(1) !== '/' && text.charAt(1) !== '\\';
+  }
+
   // A link written as a Hub path ("/projects/p?…#datasets") resolves against the frame's own address,
   // the compute service, which has no such page: it answered 404 where the page had meant the Hub. Such
   // a click goes to the Hub instead, with nav.go, or nav.open where the person asked for a new tab. A
@@ -1339,7 +1349,7 @@
   // links, `/api/` paths and `download` links, which mean the compute service, and fragments.
   function hubLinkPath(link) {
     var href = link.getAttribute('href') || '';
-    if (href.charAt(0) !== '/' || href.charAt(1) === '/' || href.charAt(1) === '\\') return '';
+    if (!isHubPath(href)) return '';
     if (/^\/api(\/|$|\?|#)/.test(href) || link.hasAttribute('download')) return '';
     return href;
   }

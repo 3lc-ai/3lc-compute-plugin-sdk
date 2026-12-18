@@ -79,9 +79,10 @@ Capture `const API = window.PLUGIN_API` inside your fragment. Prefer these names
 | `layout.mode` | `flow` (the frame grows with the page) or `fill` (`[ui] layout = "fill"`: the Hub sizes the frame, the page scrolls inside it) |
 | `identity.name` | Optional display name; requires `identity:name` capability |
 | `data` | Frame-local snapshot of the host's data catalog; load before synchronous getters |
-| `ui.toast`, `format.date`, `format.tableName`, `dashboardUrl` | Presentation helpers; `format.tableName(url)` is a table's own name, the last part of its URL (Python: `shared.tables.table_name`) |
+| `ui.toast`, `format.date`, `format.tableName` | Presentation helpers; `format.tableName(url)` is a table's own name, the last part of its URL (Python: `shared.tables.table_name`) |
+| `labUrl(params)`, `dashboardUrl(params)` | A table's or a run's address. `labUrl`: the Hub's Lab, a Hub path (`/lab?…`), for a link a person follows in the Hub; '' when the Hub has no Lab. Optional (SDK 0.9): feature-detect and fall back to `dashboardUrl`. `dashboardUrl`: the Dashboard, for an "Open in Dashboard" button |
 | `ui.confirm` | The Hub's yes/no question, over the whole window; `busy` while another Hub dialog is open, `timeout` after 10 minutes (treat as Cancel) |
-| `markdown.render(text, {copyAll})` | Markdown as a `div.tlc-md` to put in the page, as the Hub shows the Assistant's replies: never read as HTML; runs and Hub pages open in the Hub, tables in the Dashboard, and each address has a copy button. Optional: feature-detect |
+| `markdown.render(text, {copyAll})` | Markdown as a `div.tlc-md` to put in the page, as the Hub shows the Assistant's replies: never read as HTML; runs and Hub pages open in the Hub, tables in the Lab (in the Dashboard where the Hub has no Lab), and each address has a copy button. Optional: feature-detect |
 | `libs` | Available shared libraries; check for null before using |
 | `getRunTarget/onRunTargetChange` | Selected execution target and changes |
 | `lifecycle.onDispose(fn)` | Register cleanup; returns unregister function |
