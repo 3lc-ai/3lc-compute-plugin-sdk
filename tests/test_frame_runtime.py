@@ -118,8 +118,11 @@ def test_a_page_form_is_a_run_body_and_a_kept_page_form_comes_back(tmp_path: Pat
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_markdown_is_the_hubs_renderer_with_this_frames_hub_and_dashboard(tmp_path: Path) -> None:
-    """PLUGIN_API.markdown wraps the renderer the Hub sends with its libraries; a Hub that sends none leaves it out."""
+def test_markdown_is_the_hubs_renderer_with_this_frames_hub_lab_and_dashboard(tmp_path: Path) -> None:
+    """PLUGIN_API.markdown wraps the renderer the Hub sends with its libraries; a Hub that sends none leaves it out.
+
+    PLUGIN_API.labUrl is the Hub's Lab address when the Hub sends a Lab path, and '' otherwise.
+    """
     script = tmp_path / "frame.js"
     script.write_text(frame_runtime_script(), encoding="utf-8")
     subprocess.run(

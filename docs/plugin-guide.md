@@ -451,6 +451,9 @@ Prefer `API.http.request`, `API.jobs`, `API.pickers`, `API.credentials`,
 `getConfig`, `getRunTarget`, `onRunTargetChange`, `dashboardUrl`, `data`, `libs`,
 `getIcon`, `container` and `showResult` remain available. Feature-detect optional
 members and libraries. `guide` and `location` are unavailable in the frame.
+A link a person follows to a table or a run goes to the Hub's Lab: `labUrl(params)` gives
+its address, a Hub path, or '' where the Hub has no Lab (optional, SDK 0.9: fall back to
+`dashboardUrl`). An "Open in Dashboard" button uses `dashboardUrl`.
 
 `http.request` forwards allowed requests to the Hub; it never exposes credentials.
 Requests reject on refusal, timeout or transport failure. Handle errors in the UI.
@@ -1749,7 +1752,9 @@ cloud SDKs.
 the new table selected) and **Open in Dashboard** (built by the host via
 `PLUGIN_API.dashboardUrl`, so it carries this deployment's object service; a plain
 `dashboard_url + '?table='` concatenation works on a laptop and points at the wrong endpoint
-anywhere else). The shared alias widget takes the root a new table goes to from the host — its configured
+anywhere else). A table's name shown as a link goes to the Hub's Lab instead, with
+`PLUGIN_API.labUrl({table: tableUrl})`, and to the Dashboard where that is absent or gives ''.
+The shared alias widget takes the root a new table goes to from the host — its configured
 default (`GET /api/deployment/storage`) and the deployment's other locations through
 `PLUGIN_API.data.getLocations()` — and never asks the worker; the value it sends travels as
 `project_root_url` and comes back to your `run_job` as `ctx.project_root_url`.

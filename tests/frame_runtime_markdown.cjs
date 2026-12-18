@@ -1,7 +1,8 @@
 // Copyright 2026 3LC Inc.
 // SPDX-License-Identifier: Apache-2.0
-// PLUGIN_API.markdown is the Hub's renderer (window.TlcMarkdown, sent with its libraries) with this frame's Hub and
-// Dashboard; without the renderer there is none.
+// PLUGIN_API.markdown is the Hub's renderer (window.TlcMarkdown, sent with its libraries) with this frame's Hub, Lab
+// and Dashboard; without the renderer there is none. PLUGIN_API.labUrl is the Lab's address when the Hub sends a Lab
+// path, and '' otherwise.
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
@@ -34,8 +35,10 @@ async function start(init) {
 }
 
 async function main() {
-  // With the renderer and a Dashboard: the Hub's origin, the frame's Dashboard link and copyAll pass through.
-  let frame = await start({scripts: [{js: RENDERER}], dashboardBase: 'https://dash.test/?object_service=os'});
+  // With the renderer, a Lab and a Dashboard: the Hub's origin, the frame's Lab and Dashboard links and copyAll pass
+  // through. The Lab's link is a Hub path.
+  let frame = await start({scripts: [{js: RENDERER}], dashboardBase: 'https://dash.test/?object_service=os',
+    labBase: '/lab'});
   const element = frame.PLUGIN_API.markdown.render('**hi**', {copyAll: true});
   assert.equal(element.tag, 'div');
   const {text, options} = frame.rendered;
@@ -44,8 +47,19 @@ async function main() {
   assert.equal(options.hubOrigin, 'https://hub.test');
   assert.equal(options.dashboardUrl({project: 'p', table: 's3://b/t'}),
     'https://dash.test/?project=p&table=s3%3A%2F%2Fb%2Ft&object_service=os');
+  assert.equal(frame.PLUGIN_API.labUrl({project: 'p', table: 's3://b/t'}), '/lab?project=p&table=s3%3A%2F%2Fb%2Ft');
+  assert.equal(options.labUrl, frame.PLUGIN_API.labUrl);
   frame.PLUGIN_API.markdown.render('plain');
   assert.equal(frame.rendered.options.copyAll, false);
+
+  // A Hub without a Lab, one that sends none, or a Lab base that is not a Hub path: no Lab links, the Dashboard's stay.
+  for (const labBase of [undefined, '', 'https://x/lab', '//x/lab']) {
+    frame = await start({scripts: [{js: RENDERER}], dashboardBase: 'https://dash.test/', labBase});
+    assert.equal(frame.PLUGIN_API.labUrl({project: 'p', table: 's3://b/t'}), '', String(labBase));
+    frame.PLUGIN_API.markdown.render('x');
+    assert.equal(frame.rendered.options.labUrl, null, String(labBase));
+    assert.equal(frame.rendered.options.dashboardUrl({table: 't'}), 'https://dash.test/?table=t', String(labBase));
+  }
 
   // A Hub with no Dashboard gives a relative base, which in the frame would mean the compute service: no table links.
   frame = await start({scripts: [{js: RENDERER}], dashboardBase: '/?object_service=os'});
