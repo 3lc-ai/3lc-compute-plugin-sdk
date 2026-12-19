@@ -779,13 +779,14 @@ the Connection's default location). `Catalog`: `offers` (at most 500), `location
 **A provider's own columns.** Every offer has the typed fields below, which a size picker sorts
 and filters on. A provider may add at most 6 columns of its own: `Catalog.columns` is a list of
 `CatalogColumn`, `{key, label, type}`, with `key` matching the field-key pattern and unique,
-`label` of 1 to 40 printable characters, and `type` `text` (the default; searched) or `num` (sorted
-as a number). Each offer fills them in `cells`, by column key: a string of at most 120 printable
-characters for a `text` column, a finite number for a `num` one. A column an offer leaves out
-shows blank. A catalog that breaks these bounds, or has a cell no column declares, is served
-without the provider's own columns and cells; an offer priced without an ISO 4217 `currency` is
-served without its prices. The offers and their typed fields stay, the SDK logs what it left out
-as an error, and the conformance kit fails the provider (`catalog_problems`).
+`label` of 1 to 40 printable characters, and `type` `string` (the default: text, which a size
+picker searches) or `float` (a number, which it sorts), the column types of `hub.query` (Hub and
+Compute Service 1.4). Each offer fills them in `cells`, by column key: a string of at most 120
+printable characters for a `string` column, a finite number for a `float` one. A column an offer
+leaves out shows blank. A catalog that breaks these bounds, or has a cell no column declares, is
+served without the provider's own columns and cells; an offer priced without an ISO 4217
+`currency` is served without its prices. The offers and their typed fields stay, the SDK logs what
+it left out as an error, and the conformance kit fails the provider (`catalog_problems`).
 
 `Offer`:
 
@@ -1293,7 +1294,7 @@ characters, 20 per Connection; `list_deployments` 500 items, `storage_candidates
 `truncated`, `catalog` 500 offers, all unpaged; a DNS listing paged at 300; a DNS change 100
 records; an error `detail` 500 characters; a node's detail rows 12, a row's label 40 characters and
 its value 120, which also bounds a node's `location`, `location_id` and `size.gpu_name`; a
-catalog's own columns 6, a column's label 40 characters and a text cell 120.
+catalog's own columns 6, a column's label 40 characters and a `string` column's cell 120.
 
 The time a host allows each call, which a provider's method finishes within:
 
