@@ -84,7 +84,7 @@ def test_sizes_show_typed_facts_prices_in_their_currency_and_provider_text_as_te
     assert _cells(page, "NC24ads_A10_v4")[-1] == "Low stock"
 
 
-def test_a_num_column_sorts_and_a_text_column_is_searched(page: Any) -> None:
+def test_a_float_column_sorts_and_a_string_column_is_searched(page: Any) -> None:
     page.evaluate(_MOUNT_BOTH)
     _settled(page)
     disk = page.locator("#sizes th", has_text="Disk (GB)")

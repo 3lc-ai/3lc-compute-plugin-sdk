@@ -945,7 +945,8 @@ export interface PluginNodeCatalog {
   location?: string;
   /** Why the list is short. */
   error?: string;
-  columns?: { key: string; label: string; type?: 'text' | 'num' }[];
+  /** The provider's own columns: a `string` one holds text, a `float` one a number. */
+  columns?: { key: string; label: string; type?: 'string' | 'float' }[];
 }
 
 export interface PluginNodeLocation {

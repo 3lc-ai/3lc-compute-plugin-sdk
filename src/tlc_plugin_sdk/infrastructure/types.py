@@ -232,8 +232,10 @@ MAX_CATALOG_COLUMNS = 6
 #: node (``like_node``), and a node for a plugin that is waiting to run on it (``for_plugin``).
 NodeCreateIntent = Literal["like_node", "for_plugin"]
 NODE_CREATE_INTENTS: tuple[NodeCreateIntent, ...] = ("like_node", "for_plugin")
-#: How a catalog's extra column reads: ``text`` is searched, ``num`` is sorted as a number.
-ColumnType = Literal["text", "num"]
+#: What a catalog's extra column holds, as ``hub.query`` types a list's columns (Hub and Compute Service 1.4): a
+#: ``string`` column holds text, which a query matches by value or by word and the size picker searches; a ``float``
+#: column holds a number, which a query bounds by a least and a highest value and the size picker sorts.
+ColumnType = Literal["string", "float"]
 #: Where TLS to a node agent ends. ``agent``: the agent serves TLS itself, with a certificate and key
 #: the host minted for the node and pins. ``provider``: the provider's platform ends TLS in front of
 #: the agent (an HTTPS proxy with a publicly trusted certificate for a DNS name), and the agent serves
@@ -1925,7 +1927,7 @@ class Offer(Wire):
         capacity: The provider's words for stock, ``""`` when unknown.
         recommended: Whether the provider suggests it.
         cells: The offer's values for the catalog's extra ``columns``, by column key: a string
-            for a ``text`` column, a number for a ``num`` one. A column left out shows blank.
+            for a ``string`` column, a number for a ``float`` one. A column left out shows blank.
     """
 
     id: str
@@ -1970,13 +1972,13 @@ class CatalogColumn(Wire):
     Attributes:
         key: The key offers fill in ``cells`` (:data:`FIELD_KEY_PATTERN`), unique in the catalog.
         label: The column's heading, 1 to :data:`MAX_ROW_LABEL` printable characters.
-        type: ``text`` (searched; a cell is at most :data:`MAX_ROW_VALUE` printable characters) or
-            ``num`` (sorted as a number).
+        type: ``string`` (text, searched; a cell is at most :data:`MAX_ROW_VALUE` printable
+            characters) or ``float`` (a number, sorted as one). See :data:`ColumnType`.
     """
 
     key: str
     label: str
-    type: ColumnType = "text"
+    type: ColumnType = "string"
 
 
 @dataclass
@@ -2011,7 +2013,7 @@ class Catalog(Wire):
 
 
 def _cell_problem(column: CatalogColumn, value: str | float) -> str:
-    if column.type == "num":
+    if column.type == "float":
         number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         return "" if number else "is not a finite number"
     if not isinstance(value, str):
@@ -2035,8 +2037,8 @@ def _column_problems(catalog: Catalog) -> list[str]:
         columns[column.key] = column
         if not column.label.strip() or len(column.label) > MAX_ROW_LABEL or not _printable(column.label):
             problems.append(f"{where}: the label is not 1 to {MAX_ROW_LABEL} printable characters")
-        if column.type not in ("text", "num"):
-            problems.append(f"{where}: the type is not text or num")
+        if column.type not in ("string", "float"):
+            problems.append(f"{where}: the type is not string or float")
     for offer in catalog.offers:
         for key, value in offer.cells.items():
             declared = columns.get(key)
@@ -2062,10 +2064,10 @@ def catalog_problems(catalog: Catalog) -> list[str]:
     Returns:
         The problems: more than :data:`MAX_CATALOG_COLUMNS` columns; a column key that does not
         match :data:`FIELD_KEY_PATTERN` or is listed twice; a label that is blank, over
-        :data:`MAX_ROW_LABEL` characters or not printable; a type that is not ``text`` or ``num``;
-        a cell under a key no column declares, or of the wrong type for its column, or a text cell
-        over :data:`MAX_ROW_VALUE` characters or not printable; a priced offer whose ``currency``
-        does not match :data:`CURRENCY_PATTERN`.
+        :data:`MAX_ROW_LABEL` characters or not printable; a type that is not ``string`` or
+        ``float``; a cell under a key no column declares, or of the wrong type for its column, or a
+        ``string`` column's cell over :data:`MAX_ROW_VALUE` characters or not printable; a priced
+        offer whose ``currency`` does not match :data:`CURRENCY_PATTERN`.
     """
     return [*_column_problems(catalog), *(problem for offer in catalog.offers for problem in _price_problems(offer))]
 
