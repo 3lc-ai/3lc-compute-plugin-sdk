@@ -207,7 +207,10 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   provider exposes besides `agent_port`. `NodeStateResponse` carries bootstrap diagnostics, and the
   `pending` and `exited` states; `node_diagnostics` answers `GET /infra/nodes/{id}?diagnostics=true`.
   `check_node` (`POST /infra/nodes/check`) checks a node before it is created. One typed `catalog`
-  (`Offer`) and `locations` describe what can be started where.
+  (`Offer`) and `locations` describe what can be started where. A catalog may add up to six columns
+  of its own (`Catalog.columns`), each `string` or `float` as `hub.query` types a list's columns,
+  which its offers fill in `Offer.cells`; `TlcNodePickers.sizes` searches a `string` one and sorts a
+  `float` one.
 - A node nobody attends to ends itself. The `MACHINE` node layout always writes a terminate script:
   the provider's `terminate_command`, tried three times, then a power-off, so set your cloud's
   shutdown behaviour to remove a machine that powers off. A `CONTAINER` node's script runs your

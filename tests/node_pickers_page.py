@@ -59,7 +59,7 @@ window.PLUGIN_API = { nodes: {
       return o;
     });
     return answer('catalog', { offers: offers, location: where, columns: [
-      { key: 'disk', label: 'Disk (GB)', type: 'num' }, { key: 'family', label: 'Family', type: 'text' }] });
+      { key: 'disk', label: 'Disk (GB)', type: 'float' }, { key: 'family', label: 'Family', type: 'string' }] });
   },
   locations: function(q) {
     window.calls.push(['locations', q.connection_id, q.node_type]);
