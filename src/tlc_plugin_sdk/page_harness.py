@@ -301,7 +301,11 @@ def open_page(
         page.route(
             f"{_COMPUTE}/**",
             lambda route: route.fulfill(
-                content_type="text/javascript" if route.request.url.endswith("frame.js") else "text/html",
+                content_type=(
+                    "text/javascript; charset=utf-8"
+                    if route.request.url.endswith("frame.js")
+                    else "text/html; charset=utf-8"
+                ),
                 body=frame_runtime_script() if route.request.url.endswith("frame.js") else _FRAME,
             ),
         )

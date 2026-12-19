@@ -637,6 +637,31 @@ def _mode_problems(html: str, model: type[RunRequest]) -> list[str]:
     return problems
 
 
+def _check_list_problems(html: str, named: set[str], properties: set[str], is_list: Callable[[str], bool]) -> list[str]:
+    """Where a field drawn as a check list (``data-check-list``) can't be one: the runtime keeps its ticks by its
+    ``id`` and ``name``, in a list field of the model, for the fields its ``data-check-list-for`` names."""
+    problems: list[str] = []
+    for tag in _FIELD_TAG.finditer(html):
+        if not re.search(r'\sdata-check-list\s*=\s*"', tag.group()):
+            continue
+        name = re.search(r'\sname\s*=\s*"([^"]*)"', tag.group())
+        listed = f"The check list {name.group(1)}" if name else "A check list"
+        if name is None or not re.search(r'\sid\s*=\s*"[^"]+"', tag.group()):
+            problems.append(f"{listed} has no name or no id: the runtime keeps its ticks by both")
+        elif name.group(1) in properties and not is_list(name.group(1)):
+            problems.append(f"{listed} is not a list in the request model")
+        sources = re.search(r'\sdata-check-list-for\s*=\s*"([^"]*)"', tag.group())
+        if sources is None or not sources.group(1).split():
+            problems.append(f"{listed} names no source in data-check-list-for: the fields its ticks belong to")
+            continue
+        problems += [
+            f"{listed} names {source} in data-check-list-for, which the page has no field for"
+            for source in sources.group(1).split()
+            if source not in named
+        ]
+    return problems
+
+
 _FIELD_TAG = re.compile(r"<(input|select|textarea|tlc-table-field|tlc-table-list)\b[^>]*>", re.IGNORECASE | re.DOTALL)
 _STARTS_ITSELF = re.compile(r"\s(value|min|max|minlength|maxlength|checked)(?=\s*=|\s|/?>)", re.IGNORECASE)
 
@@ -658,6 +683,8 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
     - a ``<select>`` whose options, or a group of radios whose values, are not the values of its
       field's ``Literal``, in order;
     - a start button whose ``data-start-each`` names no list field of the model;
+    - a field drawn as a check list (``data-check-list``) that is not a list field of the model, has no ``id``, or
+      names no field of the page as its source (``data-check-list-for``);
     - a field the page shows in other modes (``data-modes`` under a ``data-mode-field``) than its
       model's ``when`` uses it in, and a ``data-mode-field`` the model doesn't have;
     - a tool file (``[mcp] tools``) that is not what the model writes.
@@ -717,15 +744,21 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
         choices = typing.get_args(annotation) if typing.get_origin(annotation) is typing.Literal else ()
         if choices and values != [str(choice) for choice in choices]:
             problems.append(f"The choices of {group} are {values}; the model's are {list(choices)}")
+    properties = model.model_json_schema().get("properties", {})
+
+    def is_list(field: str) -> bool:
+        schema = properties.get(field, {})
+        return "array" in {schema.get("type"), *(part.get("type") for part in schema.get("anyOf", []))}
+
     each = re.search(r'\sdata-start-each\s*=\s*"([^"]*)"', html)
     if each:
         field = each.group(1)
-        schema = model.model_json_schema().get("properties", {}).get(field)
         named_by = f"The start button's data-start-each names {field}"
-        if schema is None:
+        if field not in properties:
             problems.append(f"{named_by}, which the request model doesn't have")
-        elif "array" not in {schema.get("type"), *(part.get("type") for part in schema.get("anyOf", []))}:
+        elif not is_list(field):
             problems.append(f"{named_by}, which is not a list in the request model")
+    problems += _check_list_problems(html, named, set(properties), is_list)
     problems += _mode_problems(html, model)
     problems += [
         f"The page has a field {name} the request model doesn't"

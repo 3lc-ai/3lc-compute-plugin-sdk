@@ -420,6 +420,32 @@ def test_a_start_marked_each_names_a_list_of_the_model(each_dir: Path) -> None:
     ]
 
 
+def test_a_check_list_is_a_list_of_the_model_for_fields_of_the_page(each_dir: Path) -> None:
+    page = each_dir / "ui.html"
+    listed = 'id="imp-splits" name="splits" data-check-list="splits" data-check-list-for="dataset"'
+    page.write_text(_EACH_PAGE.replace('id="imp-splits" name="splits"', listed), encoding="utf-8")
+    assert request_page_problems(each_dir) == []
+    for marked, problem in [
+        (
+            listed.replace('data-check-list-for="dataset"', ""),
+            "The check list splits names no source in data-check-list-for: the fields its ticks belong to",
+        ),
+        (
+            listed.replace('"dataset"', '"dataset project"'),
+            "The check list splits names project in data-check-list-for, which the page has no field for",
+        ),
+        (
+            listed.replace('id="imp-splits" ', ""),
+            "The check list splits has no name or no id: the runtime keeps its ticks by both",
+        ),
+    ]:
+        page.write_text(_EACH_PAGE.replace('id="imp-splits" name="splits"', marked), encoding="utf-8")
+        assert request_page_problems(each_dir) == [problem]
+    on_dataset = 'id="imp-dataset" name="dataset" data-check-list="splits" data-check-list-for="splits"'
+    page.write_text(_EACH_PAGE.replace('id="imp-dataset" name="dataset"', on_dataset), encoding="utf-8")
+    assert request_page_problems(each_dir) == ["The check list dataset is not a list in the request model"]
+
+
 def _start(page: PluginPage) -> None:
     page.frame.wait_for_function("() => !document.querySelector('[data-start]').disabled")
     page.frame.click("[data-start]")
