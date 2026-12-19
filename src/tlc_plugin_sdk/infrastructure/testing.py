@@ -1793,7 +1793,7 @@ def _fake_offers() -> dict[str, list[Offer]]:
 def _fake_columns() -> list[CatalogColumn]:
     return [
         CatalogColumn(key="family", label="Family"),
-        CatalogColumn(key="disk_gb", label="Disk (GB)", type="num"),
+        CatalogColumn(key="disk_gb", label="Disk (GB)", type="float"),
     ]
 
 

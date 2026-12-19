@@ -46,11 +46,21 @@ size can start now. A click on a row, or its radio button, chooses it; a size th
 now (``available`` false) is listed with the provider's reason and cannot be chosen. A
 ``value`` that names one stays wanted, unchosen, and is chosen when a later catalog (another
 location, a reload) offers it. Every column sorts except a
-provider's ``text`` column, which the search box reads instead; a ``num`` column sorts as a
-number. Above the table are the search box and the filters: least GPUs, GPU memory, vCPUs and
-RAM, a highest price and "Available only", each shown when the offers carry that fact. A size
-whose fact is unknown does not pass a filter on it; the chosen size stays listed whatever the
-filters say.
+provider's ``string`` column, which the search box reads instead; a ``float`` column sorts as a
+number. Above the table are the search box and the filters, each shown when the offers carry that
+fact, and the chosen size stays listed whatever they say.
+
+The filters "Min GPUs", "Min GPU memory", "Min vCPUs", "Min RAM" and "Max price per hour" are the
+conditions ``hub.query`` (Hub and Compute Service 1.4) puts on a list's columns, on these
+``Offer`` fields: ``gpu_count``, ``gpu_memory_gb``, ``vcpus`` and ``memory_gb`` at least the
+number given, and ``hourly`` at most (``hourly_spot`` while the picker shows spot prices), each
+bound included. A size without the fact does not pass a filter on it: for the picker a size
+without GPUs has no GPU count, and a price it shows as unknown (also one that rounds to zero) is
+no price. Two controls are the picker's own, never sent as a query, and mean something else:
+"Available only" hides only the sizes known not to start, while a query for ``available`` true
+also leaves out those the provider cannot tell; and the search box keeps a size when every word
+typed is somewhere in its text, while a query's ``text`` keeps a value holding any of its words,
+in one column.
 
 Prices print in the size's own currency and are never converted: an unknown price is "—", a
 catalog in several currencies sorts each currency apart, and the price filter is offered only
@@ -264,10 +274,10 @@ NODE_PICKERS_JS = (
   // ── Sizes ──
 
   var FILTERS = [
-    { key: 'gpus', label: 'Min GPUs', gpu: true, value: function(o) { return o.gpu_count > 0 ? o.gpu_count : null; }, pass: function(v, n) { return v >= n; } },
-    { key: 'gpu_memory', label: 'Min GPU memory (GB)', gpu: true, value: function(o) { return o.gpu_memory_gb; }, pass: function(v, n) { return v >= n; } },
+    { key: 'gpu_count', label: 'Min GPUs', gpu: true, value: function(o) { return o.gpu_count > 0 ? o.gpu_count : null; }, pass: function(v, n) { return v >= n; } },
+    { key: 'gpu_memory_gb', label: 'Min GPU memory (GB)', gpu: true, value: function(o) { return o.gpu_memory_gb; }, pass: function(v, n) { return v >= n; } },
     { key: 'vcpus', label: 'Min vCPUs', value: function(o) { return o.vcpus; }, pass: function(v, n) { return v >= n; } },
-    { key: 'ram', label: 'Min RAM (GB)', value: function(o) { return o.memory_gb; }, pass: function(v, n) { return v >= n; } },
+    { key: 'memory_gb', label: 'Min RAM (GB)', value: function(o) { return o.memory_gb; }, pass: function(v, n) { return v >= n; } },
   ];
 
   function sizes(container, opts) {
@@ -376,10 +386,10 @@ NODE_PICKERS_JS = (
       }
       columns.push({ key: 'vcpus', label: 'vCPUs', type: 'num' });
       columns.push({ key: 'memory_gb', label: 'RAM', type: 'num', unit: 'GB' });
-      // The provider's own columns: a number sorts, text is searched.
+      // The provider's own columns: a `float` one sorts, a `string` one is searched.
       (Array.isArray(catalog.columns) ? catalog.columns : []).slice(0, MAX_COLUMNS).forEach(function(c) {
         if (!c || typeof c.key !== 'string' || !c.key) return;
-        var num = c.type === 'num';
+        var num = c.type === 'float';
         columns.push({ key: 'cell ' + c.key, label: text(c.label) || c.key, type: num ? 'num' : undefined, sortable: num, priority: 3,
           value: function(o) { var v = o.cells && typeof o.cells === 'object' ? o.cells[c.key] : undefined; return num ? (isNum(v) ? v : null) : text(v); } });
       });
