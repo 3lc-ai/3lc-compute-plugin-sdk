@@ -361,6 +361,133 @@ def test_stale_tools_reads_the_manifest_and_compares(tmp_path: Path, monkeypatch
     assert [tool["name"] for tool in tools] == ["probe"]
 
 
+_LISTED = """
+from tlc_plugin_sdk.contract import {base}
+from tlc_plugin_sdk.mcp import ListColumn, Operation, PluginList
+{request}
+
+class ListedPlugin({base}):
+    {body}
+
+    def get_ui_fragment(self):
+        return ""
+"""
+_ZOO = """PluginList(
+        "models", "Models", "The models it trains.", "name", ("name",),
+        (ListColumn("name", "Name", "string"),), Operation("route", "GET", "/models"),
+    )"""
+_PROBE_REQUEST = """
+from tlc_plugin_sdk.request import RunRequest
+
+class ProbeRequest(RunRequest):
+    \"\"\"Probe a table.\"\"\"
+
+    tool = "probe"
+    table_url: str
+"""
+
+
+def _listed_plugin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    *,
+    mcp: str,
+    lists: bool = True,
+    request_model: bool = False,
+    service: bool = False,
+    pyproject: bool = False,
+) -> Path:
+    """A plugin package declaring lists or not, with a request model or not, and the [mcp] table given."""
+    package = tmp_path / name
+    package.mkdir()
+    body = "\n    ".join([
+        *(["request_model = ProbeRequest"] if request_model else []),
+        *([f"lists = ({_ZOO},)"] if lists else []),
+    ])
+    (package / "__init__.py").write_text(
+        _LISTED.format(
+            base="HubPlugin" if service else "ComputePlugin",
+            request=_PROBE_REQUEST if request_model else "",
+            body=body or "pass",
+        ),
+        encoding="utf-8",
+    )
+    kind = 'kind = "service"' if service else ""
+    table = f'id = "{name}"\n{kind}\n[runtime]\nentrypoint = "{name}:ListedPlugin"\n'
+    if pyproject:
+        (package / "pyproject.toml").write_text(
+            '[project]\nname = "x"\n[tool.tlc-compute]\n'
+            + table.replace("[runtime]", "[tool.tlc-compute.runtime]")
+            + mcp.replace("[mcp]", "[tool.tlc-compute.mcp]"),
+            encoding="utf-8",
+        )
+    else:
+        (package / "plugin.toml").write_text(table + mcp, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return package
+
+
+def test_stale_lists_reads_the_manifest_and_compares(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlc_plugin_sdk.mcp import main, stale_lists
+
+    package = _listed_plugin(
+        tmp_path, monkeypatch, "tlc_plugin_zoo_lists", mcp='[mcp]\nlists = "mcp-lists.json"\n', service=True
+    )
+    assert "missing" in (stale_lists(package) or "")
+    (package / "mcp-lists.json").write_text("{}", encoding="utf-8")
+    assert "stale" in (stale_lists(package) or "")
+    assert main([str(package), "--check"]) == 1
+    assert main([str(package)]) == 0
+    assert stale_lists(package) is None
+    assert main([str(package), "--check"]) == 0
+    lists = json.loads((package / "mcp-lists.json").read_text(encoding="utf-8"))["lists"]
+    assert [declared["name"] for declared in lists] == ["models"]
+    assert not (package / "mcp-tools.json").exists()
+
+
+def test_the_generator_writes_tools_and_lists_and_leaves_hand_written_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tlc_plugin_sdk.mcp import main, stale_lists
+
+    both = '[mcp]\ntools = "mcp-tools.json"\nlists = "mcp-lists.json"\n'
+    package = _listed_plugin(tmp_path, monkeypatch, "tlc_plugin_zoo_both", mcp=both, request_model=True)
+    assert main([str(package)]) == 0
+    assert stale_tools(package) is None
+    assert stale_lists(package) is None
+    by_hand = _listed_plugin(tmp_path, monkeypatch, "tlc_plugin_zoo_by_hand", mcp=both, pyproject=True)
+    (by_hand / "mcp-tools.json").write_text('{"tools": []}\n', encoding="utf-8")
+    assert main([str(by_hand)]) == 0
+    assert (by_hand / "mcp-tools.json").read_text(encoding="utf-8") == '{"tools": []}\n', "a plugin's own tools stay"
+    assert stale_lists(by_hand) is None
+    assert main([str(by_hand), "--check"]) == 0
+
+
+def test_lists_and_the_manifest_must_go_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlc_plugin_sdk.mcp import main, request_tool, stale_lists, tools_document
+
+    unnamed = _listed_plugin(
+        tmp_path, monkeypatch, "tlc_plugin_zoo_unnamed", mcp='[mcp]\ntools = "mcp-tools.json"\n', request_model=True
+    )
+    import importlib
+
+    model = importlib.import_module("tlc_plugin_zoo_unnamed").ListedPlugin.request_model
+    (unnamed / "mcp-tools.json").write_text(tools_document([request_tool(model)]), encoding="utf-8")
+    assert "names no [mcp] lists file" in (stale_lists(unnamed) or "")
+    assert stale_tools(unnamed) is None, "the tool file's check is about the tools alone"
+    assert main([str(unnamed)]) == 1
+    unlisted = _listed_plugin(
+        tmp_path, monkeypatch, "tlc_plugin_zoo_unlisted", mcp='[mcp]\nlists = "mcp-lists.json"\n', lists=False
+    )
+    assert "declares no lists" in (stale_lists(unlisted) or "")
+    assert main([str(unlisted)]) == 1
+    assert not (unlisted / "mcp-lists.json").exists()
+    neither = _listed_plugin(tmp_path, monkeypatch, "tlc_plugin_zoo_neither", mcp="", lists=False)
+    assert stale_lists(neither) is None
+    assert main([str(neither)]) == 1
+
+
 class SaveRequest(RunRequest):
     """Save a table somewhere."""
 

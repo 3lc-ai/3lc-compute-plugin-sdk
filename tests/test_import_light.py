@@ -20,9 +20,10 @@ import pytest
 _HEAVY = ("litestar", "socketio", "uvicorn", "tlc")
 
 
-@pytest.mark.parametrize("module", ["tlc_plugin_sdk", "tlc_plugin_sdk.lint"])
+@pytest.mark.parametrize("module", ["tlc_plugin_sdk", "tlc_plugin_sdk.lint", "tlc_plugin_sdk.mcp"])
 def test_import_is_light(module: str) -> None:
-    # The UI lint runs in a plugin's CI and a pre-commit hook: it reads files and nothing else.
+    # The UI lint runs in a plugin's CI and a pre-commit hook: it reads files and nothing else. A plugin's module
+    # imports the MCP declarations to declare its lists, and the host reads them without starting a worker.
     code = (
         "import sys, importlib;"
         f"importlib.import_module({module!r});"

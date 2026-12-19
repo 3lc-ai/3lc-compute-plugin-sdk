@@ -234,7 +234,8 @@ NodeCreateIntent = Literal["like_node", "for_plugin"]
 NODE_CREATE_INTENTS: tuple[NodeCreateIntent, ...] = ("like_node", "for_plugin")
 #: What a catalog's extra column holds, as ``hub.query`` types a list's columns (Hub and Compute Service 1.4): a
 #: ``string`` column holds text, which a query matches by value or by word and the size picker searches; a ``float``
-#: column holds a number, which a query bounds by a least and a highest value and the size picker sorts.
+#: column holds a number, which a query bounds by a least and a highest value and the size picker sorts. Two of a
+#: list's column types (:data:`tlc_plugin_sdk.mcp.ListColumnType`): the ones the size picker draws.
 ColumnType = Literal["string", "float"]
 #: Where TLS to a node agent ends. ``agent``: the agent serves TLS itself, with a certificate and key
 #: the host minted for the node and pins. ``provider``: the provider's platform ends TLS in front of
