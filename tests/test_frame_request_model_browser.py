@@ -118,6 +118,8 @@ window.starts = [];
 window.runAnswer = {job_id: 'j1', status: 'queued'};
 window.checkDelay = 0;
 window.checkFails = false;
+window.answerCheck = null;
+window.kept = null;
 addEventListener('message', event => {
   if (event.origin !== 'https://compute.test' || event.data.type !== 'ready') return;
   const channel = new MessageChannel();
@@ -125,11 +127,13 @@ addEventListener('message', event => {
     const data = message.data;
     if (data.type === 'call' && data.method === 'ui.toast') toasts.push(data.args);
     if (data.type === 'start') starts.push([data.action, data.ready, data.reason]);
+    if (data.type === 'state') kept = data.fields;
     if (data.type !== 'call' || data.method !== 'compute.request') return;
     const [url, options] = data.args, body = options.body ? JSON.parse(options.body) : null;
     requests.push([url.replace(/^https:\\/\\/compute\\.test/, ''), body]);
     const checking = url.endsWith('/check');
     const answer = !checking ? runAnswer
+      : answerCheck ? answerCheck(body)
       : body.table_url === 's3://b/no-coco' && body.format === 'coco'
         ? {ok: false, problems: [{field: 'format', message: 'Not this one'}]}
       : body.share === 93 ? {ok: false, problems: [{field: 'share.1', message: 'Not a number'}]}
@@ -141,7 +145,7 @@ addEventListener('message', event => {
       checking ? checkDelay : 0);
   };
   event.source.postMessage({v: 1, type: 'init', pluginId: 'cut', html: HTML, context: CONTEXT,
-    components: {tableField: TABLE_FIELD, tableList: TABLE_LIST},
+    components: {tableField: TABLE_FIELD, tableList: TABLE_LIST}, ...KEPT_FORM,
     config: {compute_service_url: 'https://compute.test'}}, event.origin, [channel.port2]);
 });
 </script>"""
@@ -169,12 +173,19 @@ TABLE_LIST = """customElements.define('tlc-table-list', class extends HTMLElemen
 
 
 def _cut_frame(
-    page: Any, fragment: str, context: dict[str, Any] | None = None, model: type[RunRequest] = CutRequest
+    page: Any,
+    fragment: str,
+    context: dict[str, Any] | None = None,
+    model: type[RunRequest] = CutRequest,
+    kept: dict[str, Any] | None = None,
 ) -> Any:
-    """A plugin's page (Cut's, by default) in the packaged runtime, under a Hub that answers as Compute."""
+    """A plugin's page (Cut's, by default) in the packaged runtime, under a Hub that answers as Compute; a kept page,
+    given its form back, with ``kept``."""
     html = json.dumps(request_schema_block(model) + fragment).replace("</", "<\\/")
+    form = {"capabilities": ["keep"], "state": {"fields": kept}} if kept is not None else {}
     host = (
         CUT_HOST
+        .replace("KEPT_FORM", json.dumps(form))
         .replace("HTML", html)
         .replace("CONTEXT", json.dumps(context or {}))
         .replace("TABLE_FIELD", json.dumps(TABLE_FIELD))
@@ -663,5 +674,239 @@ def test_launched_tables_fill_the_table_fields_then_the_first_table_list(browser
     )
     page.wait_for_function("() => requests.length === 1")
     assert page.evaluate("requests[0][1]") == {"reference_url": "s3://b/ref", "table_urls": ["s3://b/a", "s3://b/b"]}
+    assert errors == []
+    page.close()
+
+
+class PickRequest(RunRequest):
+    """Write some columns of a table."""
+
+    tool: ClassVar[str] = "pick"
+    table_url: str = Field(min_length=1)
+    columns: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+PICK_PAGE = """<label for="cut-table">Table</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<label for="pick-columns">Columns</label>
+<textarea hidden id="pick-columns" name="columns" data-check-list="table columns" data-check-list-for="table_url"
+  data-check-list-item="column" placeholder="Choose a table to list its columns."></textarea>
+<label for="pick-note">Note</label><input id="pick-note" name="note">
+<button type="button" id="cut-go" data-start>Pick</button><div id="cut-why" data-start-why></div>
+<script>window.loaded = true;</script>"""
+
+# The plugin's check: the columns of the table asked about, in its page data; a table it lists none for answers
+# without them.
+PICK_CHECK = """window.columnsOf = {
+  's3://b/t': [{name: 'image', kind: 'image'}, {name: 'label', kind: 'number'},
+               {name: 'emb', kind: 'embedding', ticked: false}],
+  's3://b/u': ['a', 'b'],
+  's3://b/empty': [],
+};
+window.answerCheck = body => ({ok: true, title: 'Pick', facts: {},
+  page: columnsOf[body.table_url] ? {'table columns': columnsOf[body.table_url]} : {}});
+void 0;"""
+
+# The list as a person sees it: its rows (name, kind, ticked), the count, the note, the two buttons' reasons, the field.
+LIST = """() => {
+  const drawing = document.querySelector('.tlc-check-list');
+  const rows = [...drawing.querySelectorAll('.tlc-check-list-item')].filter(row => row.offsetParent);
+  return {
+    rows: rows.map(row => [row.querySelector('.tlc-check-list-name').textContent,
+      (row.querySelector('.tlc-check-list-kind') || {}).textContent || '', row.querySelector('input').checked]),
+    count: drawing.querySelector('.tlc-check-list-count').textContent,
+    note: drawing.querySelector('.tlc-check-list-note').offsetParent
+      ? drawing.querySelector('.tlc-check-list-note').textContent : '',
+    buttons: [...drawing.querySelectorAll('button')].map(button => [button.textContent, button.title]),
+    shown: !!drawing.offsetParent,
+    value: document.getElementById('pick-columns').value,
+  };
+}"""
+LISTED = "n => document.querySelectorAll('.tlc-check-list-item').length === n && !PLUGIN_API.state.checking()"
+TICK = "name => document.querySelector(`.tlc-check-list-item input[value='${name}']`).click()"
+CLICK = "text => [...document.querySelectorAll('.tlc-check-list button')].find(b => b.textContent === text).click()"
+
+
+def _pick(browser: Any, kept: dict[str, Any] | None = None) -> tuple[Any, Any, list[str]]:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, PICK_PAGE, model=PickRequest, kept=kept)
+    page.evaluate(PICK_CHECK)
+    frame.wait_for_function("() => window.loaded")
+    return page, frame, errors
+
+
+def _checked(page: Any) -> list[Any]:
+    return [body for url, body in page.evaluate("requests") if url.endswith("/check")]
+
+
+def test_a_list_the_check_finds_is_ticked_on_the_page(browser: Any) -> None:
+    page, frame, errors = _pick(browser)
+    assert frame.evaluate(LIST)["note"] == "Choose a table to list its columns.", "the placeholder, before a table"
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function(LISTED, arg=3)
+    shown = frame.evaluate(LIST)
+    assert shown["rows"] == [["image", "image", True], ["label", "number", True], ["emb", "embedding", False]], (
+        "each item's kind beside it, and those the check says start unticked unticked"
+    )
+    assert (shown["count"], shown["value"]) == ("2 / 3 columns selected", "image\nlabel")
+    assert shown["buttons"] == [["Select all", ""], ["Deselect all", ""]]
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    assert _checked(page)[-1] == {"table_url": "s3://b/t", "columns": "image\nlabel", "note": ""}, (
+        "the defaults are asked about"
+    )
+
+    frame.evaluate(CLICK, "Deselect all")
+    needs = "Tick at least one column to enable Pick."
+    frame.wait_for_function("why => document.getElementById('cut-go').title === why", arg=needs)
+    assert frame.evaluate(BUTTON) == [True, needs, needs]
+    assert frame.evaluate(LIST)["buttons"] == [
+        ["Select all", ""],
+        ["Deselect all", "Nothing to deselect: no column is ticked."],
+    ]
+    frame.evaluate(CLICK, "Select all")
+    assert frame.evaluate(LIST)["buttons"] == [
+        ["Select all", "Nothing to select: every column is already ticked."],
+        ["Deselect all", ""],
+    ]
+    frame.evaluate(TICK, "image")
+    shown = frame.evaluate(LIST)
+    assert (shown["count"], shown["value"]) == ("2 / 3 columns selected", "label\nemb")
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("requests.at(-1)[1]") == {
+        "table_url": "s3://b/t",
+        "columns": "label\nemb",
+        "note": "",
+        "title": "Pick",
+    }
+    assert errors == []
+    page.close()
+
+
+def test_the_ticks_belong_to_the_lists_source(browser: Any) -> None:
+    page, frame, errors = _pick(browser)
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function(LISTED, arg=3)
+    frame.evaluate(TICK, "label")
+    frame.evaluate(TICK, "emb")
+    frame.evaluate(SET, ["pick-note", "kept"])
+    frame.wait_for_function("() => !PLUGIN_API.state.checking()")
+    assert frame.evaluate(LIST)["value"] == "image\nemb", "an edit elsewhere keeps the ticks"
+
+    page.evaluate("columnsOf['s3://b/t'] = columnsOf['s3://b/t'].slice(0, 2)")
+    frame.evaluate(SET, ["pick-note", "again"])
+    frame.wait_for_function(LISTED, arg=2)
+    assert frame.evaluate(LIST)["value"] == "image", "a tick the list no longer has goes"
+
+    frame.evaluate(SET, ["cut-table", "s3://b/u"])
+    assert frame.evaluate(LIST)["value"] == "", "another source's ticks go at once"
+    frame.wait_for_function(LISTED, arg=2)
+    assert frame.evaluate(LIST)["rows"] == [["a", "", True], ["b", "", True]]
+    assert [body["columns"] for body in _checked(page)][-2:] == ["", "a\nb"], "never asked with the other's ticks"
+    frame.evaluate(TICK, "a")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function(LISTED, arg=2)
+    frame.evaluate(SET, ["cut-table", "s3://b/u"])
+    frame.wait_for_function(LISTED, arg=2)
+    assert frame.evaluate(LIST)["value"] == "a\nb", "a source chosen again starts over"
+    assert errors == []
+    page.close()
+
+
+def test_a_kept_page_comes_back_with_its_ticks(browser: Any) -> None:
+    page, frame, errors = _pick(browser)
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function(LISTED, arg=3)
+    page.close()
+
+    kept = {"table_url": "s3://b/t", "columns": "emb", "note": "", "pick-columns-for": json.dumps(["s3://b/t"])}
+    page, frame, errors = _pick(browser, kept=kept)
+    frame.wait_for_function(LISTED, arg=3)
+    assert frame.evaluate(LIST)["rows"] == [
+        ["image", "image", False],
+        ["label", "number", False],
+        ["emb", "embedding", True],
+    ]
+    frame.evaluate(SET, ["pick-note", "kept"])
+    page.wait_for_function("() => kept && kept.note === 'kept'")
+    assert page.evaluate("kept")["pick-columns-for"] == json.dumps(["s3://b/t"]), "the source is kept with the ticks"
+    assert "pick-columns-for" not in _checked(page)[-1], "and never sent"
+    assert errors == []
+    page.close()
+
+
+def test_the_list_says_what_it_waits_for_and_holds_still(browser: Any) -> None:
+    page, frame, errors = _pick(browser)
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function(LISTED, arg=3)
+    height = frame.evaluate("() => document.querySelector('.tlc-check-list').offsetHeight")
+    page.evaluate("checkDelay = 400")
+    frame.evaluate(SET, ["cut-table", "s3://b/u"])
+    shown = frame.evaluate(LIST)
+    assert (shown["rows"], shown["note"]) == ([], "Loading columns…")
+    assert frame.evaluate("() => document.querySelector('.tlc-check-list').offsetHeight") == height, (
+        "the list's room, while the other's is listed"
+    )
+    frame.wait_for_function(LISTED, arg=2)
+    page.evaluate("checkDelay = 0")
+
+    frame.evaluate(SET, ["cut-table", "s3://b/none"])
+    frame.wait_for_function("() => !PLUGIN_API.state.checking()")
+    assert not frame.evaluate(LIST)["shown"], "nothing listed takes no room"
+    page.evaluate("checkDelay = 400")
+    frame.evaluate(SET, ["pick-note", "elsewhere"])
+    assert frame.evaluate(LIST)["note"] == "", "an edit elsewhere of a source that listed nothing says nothing"
+    assert frame.evaluate("() => PLUGIN_API.state.checking()")
+    page.evaluate("checkDelay = 0")
+
+    frame.evaluate(SET, ["cut-table", "s3://b/empty"])
+    frame.wait_for_function("() => document.querySelector('.tlc-check-list-note').textContent === 'No columns found.'")
+    frame.evaluate(SET, ["cut-table", ""])
+    frame.wait_for_function(
+        "() => document.querySelector('.tlc-check-list-note').textContent === 'Choose a table to list its columns.'"
+    )
+    assert errors == []
+    page.close()
+
+
+class PickInRequest(RunRequest):
+    """Write a table in a format: some of its columns for csv."""
+
+    tool: ClassVar[str] = "pick_in"
+    table_url: str = Field(min_length=1)
+    format: Literal["csv", "yolo"] = "yolo"
+    columns: list[str] = Field(default_factory=list, json_schema_extra={"when": {"format": ["csv"]}})
+
+
+PICK_IN_PAGE = """<div data-mode-field="format">
+<label for="cut-table">Table</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<select id="pick-format" name="format"><option value="csv">CSV</option><option value="yolo">YOLO</option></select>
+<div data-modes="csv"><label for="pick-columns">Columns</label>
+<textarea hidden id="pick-columns" name="columns" data-check-list="table columns" data-check-list-for="table_url"
+  data-check-list-item="column"></textarea></div></div>
+<button type="button" id="cut-go" data-start>Pick</button><div id="cut-why" data-start-why></div>
+<script>window.loaded = true;</script>"""
+
+
+def test_a_list_says_it_is_listed_in_its_mode(browser: Any) -> None:
+    """An answer for another mode, which lists nothing, is no answer about the list: in its mode it is listed."""
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, PICK_IN_PAGE, model=PickInRequest)
+    page.evaluate(
+        PICK_CHECK.replace("columnsOf[body.table_url] ?", "body.format === 'csv' && columnsOf[body.table_url] ?")
+    )
+    frame.wait_for_function("() => window.loaded")
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function("() => !PLUGIN_API.state.checking() && !document.getElementById('cut-go').disabled")
+    page.evaluate("checkDelay = 400")
+    frame.select_option("#pick-format", "csv")
+    assert frame.evaluate(LIST)["note"] == "Loading columns…"
+    frame.wait_for_function(LISTED, arg=3)
+    assert frame.evaluate(LIST)["value"] == "image\nlabel"
     assert errors == []
     page.close()

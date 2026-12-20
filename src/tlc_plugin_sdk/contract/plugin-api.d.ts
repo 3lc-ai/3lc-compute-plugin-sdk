@@ -417,7 +417,9 @@ export interface PluginApi {
    * reads, `page` what only the page draws. Nothing is asked while a field the request model requires is empty,
    * unless only fields it marks start-only are.
    * While it is asked, an element marked `data-check-room` keeps its height until the check accepts the form or
-   * nothing is asked (`data-check-room="answer"`: until any answer). Returns a function that stops it.
+   * nothing is asked (`data-check-room="answer"`: until any answer). A field marked `data-check-list="<key>"` is drawn
+   * by the runtime as the list of `page[<key>]` to tick, its value the ticked names (see the browser runtime guide).
+   * Returns a function that stops it.
    * `checking()`: whether an answer is on its way. `start()`: the plugin's job with the form as its body; resolves the
    * service's answer (`{job_id, ...}`) or rejects with its reason as the error's message (`''` when it gave none).
    * `set(name, value)`: the named field set as a person sets it, then `input` and `change`, so the page's drawing, the

@@ -1902,8 +1902,8 @@ class SplitterPlugin(ComputePlugin):
 - **What only the page draws is not a fact.** A list to choose from or a name to suggest means
   nothing on an approval's card, and a wide table's columns would crowd it. Return
   `Checked(facts={...}, page={...})` (`tlc_plugin_sdk.request`) and the card shows only the facts;
-  a refusal takes `page={...}` the same way. Export: `page` holds every column with its type and the
-  name it suggests, `facts` the rows and what it writes.
+  a refusal takes `page={...}` the same way. Export: `page` holds its columns as a list to tick and
+  the name it suggests, `facts` the rows and what it writes.
   On the page a refusal reads as the field's label, a colon and the sentence ("Split: The table has
   no categorical label column to stratify by: choose random"), so write the sentence to follow a
   label. A problem on one item of a list field (`counts.1`) reads with the list's label.
@@ -1986,6 +1986,16 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   (or nothing is asked), so the page doesn't jump while a person types. A drawing that also shows a
   refusal's facts is `data-check-room="answer"`: it holds until any answer. The page draws nothing
   stale meanwhile: it hears `null`.
+- **A list the check finds, for a person to tick, needs no script.** Put it in the check's `page`
+  data, each item a name or `{"name": "image", "kind": "image", "ticked": True}` (`ticked: False`
+  starts it unticked; `kind` is shown beside the name), and mark the field that takes the ticked
+  names, one per line: `<textarea hidden id="export-columns" name="columns"
+  data-check-list="table columns" data-check-list-for="table_url" data-check-list-item="column"
+  placeholder="Choose a table to list its columns.">`. The runtime draws the list after it, with
+  Select all, Deselect all and the count, keeps the ticks while the fields `data-check-list-for`
+  names stay the same (a new source starts from the items' defaults), and holds the start until one
+  is ticked. The model's field is a list (`columns: list[str]`) with a `mode="before"` validator that
+  takes the text's lines, as Export's does.
 - **The job's body is the form** (`API.state.values()`, typed: a number field sends a number,
   and an empty one is left out, so the model's default applies). The job names itself
   (`title()`), and `<tlc-job-list>` shows it from the first second. A page that starts its job

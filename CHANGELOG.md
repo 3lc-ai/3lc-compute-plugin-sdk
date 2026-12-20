@@ -77,6 +77,14 @@ version they need.
   `data-start-why` line does. `PLUGIN_API.state.check` hears `asking` beside a `null` verdict while
   an answer is on its way, and `state.checking()` says so; the page harness's `page.set(..., answered=True)`
   waits for the check's answer.
+- **A list the check finds, ticked on the page.** A field marked `data-check-list="<key>"` (one name
+  per line, a hidden `<textarea>`) is drawn by the runtime as the list in the check's `page[<key>]`:
+  each item a name or `{"name", "kind", "ticked"}`, with Select all, Deselect all, the count, and its
+  `placeholder` or "Loading…" while nothing is listed. Its value is the ticked names. The ticks
+  belong to the fields `data-check-list-for` names: a new source starts from the items' defaults,
+  the same source keeps its ticks, another source clears them at once, and a kept page gets them
+  back. The start waits until one is ticked. `request_page_problems` reports a check list that is
+  not a list field of the model, has no `id`, or names no field of the page as its source.
 - **One job per item of a list: `data-start-each`.** A start button marked
   `data-start-each="<field>"` starts one job per item of that list field, in its order, each body
   holding that one item in the field's own shape (a list of one, or one line of a field that holds

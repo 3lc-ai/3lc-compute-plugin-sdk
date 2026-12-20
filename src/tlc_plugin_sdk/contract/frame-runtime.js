@@ -50,6 +50,32 @@
   var START_FAILED = 'The job could not start. Try again in a moment.';
   // A count in a sentence: a word up to ten, then digits (the Hub's <tlc-table-list> writes its counts the same way).
   var NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  // A list the check finds, ticked on the page (`data-check-list`): its words, `{item}` being the field's word for one
+  // item (`data-check-list-item`) and `{items}` that word and an "s".
+  var CHECK_LIST_ITEM = 'item';
+  var CHECK_LIST_ALL = 'Select all';
+  var CHECK_LIST_NONE = 'Deselect all';
+  var CHECK_LIST_COUNT = '{ticked} / {all} {items} selected';
+  var CHECK_LIST_LOADING = 'Loading {items}…';
+  var CHECK_LIST_EMPTY = 'No {items} found.';
+  var CHECK_LIST_ALL_TICKED = 'Nothing to select: every {item} is already ticked.';
+  var CHECK_LIST_NONE_TICKED = 'Nothing to deselect: no {item} is ticked.';
+  var CHECK_LIST_TICK_ONE = 'Tick at least one {item}';
+  // Its look, in the Hub's tokens. One class each, so they win over the Hub's resets of every element and lose to a
+  // page's rule scoped to its own id; an item's kind is drawn as a badge (`[data-kind]`) whose colours are the page's.
+  var CHECK_LIST_STYLE = '.tlc-check-list-actions{display:flex;align-items:center;gap:8px;margin-top:6px}'
+    + '.tlc-check-list-count{font-size:11px;color:var(--text-muted);margin-left:auto}'
+    + '.tlc-check-list-items{box-sizing:border-box;max-height:300px;overflow-y:auto;margin-top:6px;'
+    + 'padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius-sm)}'
+    + '.tlc-check-list-item{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;cursor:pointer;'
+    + 'border-bottom:1px solid var(--border-light,rgba(0,0,0,.05))}'
+    + '.tlc-check-list-item:last-child{border-bottom:none}'
+    + '.tlc-check-list-name{flex:1;min-width:0;overflow-wrap:anywhere}'
+    + '.tlc-check-list-kind{font-size:9px;font-weight:600;padding:1px 6px;border-radius:3px;'
+    + 'text-transform:uppercase;letter-spacing:.3px;white-space:nowrap;background:var(--bg-secondary,#f3f4f6);'
+    + 'color:var(--text-muted)}'
+    + '.tlc-check-list-note{margin-top:6px;font-size:12px;color:var(--text-muted)}'
+    + '.tlc-check-list [hidden]{display:none}';
 
   var hubOrigin = new URLSearchParams(location.search).get('hub') || '';
   var port = null;
@@ -66,8 +92,10 @@
   var startShown = null, startSaid = '';
   // The run's request model, as the page carries it (applyRequestModel); null when the plugin has none.
   var requestSchema = null;
-  // Wires the page's start button (buildApi sets it; start() calls it once the page's scripts ran).
+  // Wires the page's start button and its check lists (buildApi sets them; start() calls them once the page's scripts
+  // ran).
   var wireStart = function () {};
+  var wireCheckLists = function () {};
   function onDispose(callback) {
     if (disposed) { callback(); return function () {}; }
     disposers.push(callback);
@@ -729,12 +757,19 @@
     // While the check is asked, every element marked `data-check-room` keeps the height it had, so the page holds
     // still while a person edits it: until the check accepts the form, or nothing is asked; one marked
     // `data-check-room="answer"` until any answer, for a page that draws a refusal's facts too.
-    var check = { asked: 0, timer: null, verdict: null, asking: false, hearers: [], on: false, held: [], values: null };
+    //
+    // The page's check lists (`wireCheckLists`) take each answer before anyone hears it: one that changes the form (its
+    // ticks) asks again, and the answer, no longer the form's, goes no further.
+    var check = { asked: 0, timer: null, verdict: null, asking: false, hearers: [], lists: [], on: false, held: [], values: null };
     function say(mine, verdict, asking) {
       if (mine !== check.asked) return;
       check.verdict = verdict;
       check.asking = !!asking;
       keepRooms(verdict, check.asking);
+      for (var i = 0; i < check.lists.length; i++) {
+        check.lists[i].hear(verdict, check.asking);
+        if (mine !== check.asked) return;
+      }
       check.hearers.slice().forEach(function (hear) { hear(verdict, check.asking); });
     }
     function keepRooms(verdict, asking) {
@@ -775,23 +810,24 @@
     }
     function checkForm(onVerdict) {
       check.hearers.push(onVerdict);
-      if (check.on) {
-        onVerdict(check.verdict, check.asking);
-      } else {
-        check.on = true;
-        root.addEventListener('input', soon, true);
-        root.addEventListener('change', soon, true);
-        onDispose(function () {
-          clearTimeout(check.timer);
-          check.asked++;
-          check.hearers = [];
-          check.held = [];
-          root.removeEventListener('input', soon, true);
-          root.removeEventListener('change', soon, true);
-        });
-        ask();
-      }
+      if (check.on) onVerdict(check.verdict, check.asking);
+      else checkOn();
       return function () { check.hearers = check.hearers.filter(function (hear) { return hear !== onVerdict; }); };
+    }
+    function checkOn() {
+      check.on = true;
+      root.addEventListener('input', soon, true);
+      root.addEventListener('change', soon, true);
+      onDispose(function () {
+        clearTimeout(check.timer);
+        check.asked++;
+        check.hearers = [];
+        check.lists = [];
+        check.held = [];
+        root.removeEventListener('input', soon, true);
+        root.removeEventListener('change', soon, true);
+      });
+      ask();
     }
     // The first field a start waits for that is empty: one the model requires (in its modes, for a field of some
     // modes) or the markup marks `required`; for the check (`forCheck`), not one the model marks start-only. A field
@@ -881,6 +917,193 @@
       });
     }
 
+    // A list the check finds, ticked on the page: a field marked `data-check-list="<key>"` holds the ticked names, one
+    // per line, and the runtime draws after it the list of the check's `page[<key>]` (`checkList`). The ticks belong to
+    // the list's source, the fields its `data-check-list-for` names.
+    wireCheckLists = function () {
+      var fields = Array.prototype.filter.call(root.querySelectorAll('[data-check-list]'), function (el) {
+        return isField(el) && el.id && el.getAttribute('name');
+      });
+      if (!fields.length) return;
+      var style = document.createElement('style');
+      style.textContent = CHECK_LIST_STYLE;
+      document.head.insertBefore(style, document.head.firstChild);
+      var button = root.querySelector('[data-start]');
+      var action = button ? startAction(button) : '';
+      fields.forEach(function (field) {
+        var list = checkList(field, action);
+        check.lists.push(list);
+        if (check.on) list.hear(check.verdict, check.asking);
+      });
+      if (!check.on) checkOn();
+    };
+
+    // One check list. In memory: the list drawn and the source it was listed for, and the source the check last
+    // answered. Kept with the form, in a field of its own (`<id>-for`, no name, so never sent): the source the ticks
+    // were made for, set when a list is taken for it.
+    //
+    // An edit that changes the source clears the ticks and their source at once, before the runtime's own listeners
+    // and the check read the form: what was ticked for another source is not sent with this one, and a source chosen
+    // again starts over. An answer that lists the items (accept or refusal) is the list for the form's source: a new
+    // source takes the items' defaults, the same source keeps its ticks the list still has. An answer that lists
+    // nothing keeps the list while the source is the same. The field is not valid while a list is drawn and nothing
+    // in it is ticked. A kept form gets its ticks and their source back together, so it keeps its ticks.
+    function checkList(field, action) {
+      var key = field.getAttribute('data-check-list');
+      var name = field.getAttribute('name');
+      var sources = String(field.getAttribute('data-check-list-for') || '').split(/\s+/).filter(Boolean);
+      var word = field.getAttribute('data-check-list-item') || CHECK_LIST_ITEM;
+      var listed = null, answered = null, drawnItems = '';
+
+      var kept = document.createElement('input');
+      kept.type = 'text';
+      kept.hidden = true;
+      kept.id = field.id + '-for';
+      field.parentNode.insertBefore(kept, field.nextSibling);
+      var drawing = document.createElement('div');
+      drawing.className = 'tlc-check-list';
+      drawing.hidden = true;
+      var actions = drawing.appendChild(document.createElement('div'));
+      actions.className = 'tlc-check-list-actions';
+      var all = actions.appendChild(document.createElement('button'));
+      var none = actions.appendChild(document.createElement('button'));
+      [[all, CHECK_LIST_ALL], [none, CHECK_LIST_NONE]].forEach(function (pair) {
+        pair[0].type = 'button';
+        pair[0].className = 'btn btn-secondary btn-sm';
+        pair[0].textContent = pair[1];
+      });
+      var count = actions.appendChild(document.createElement('span'));
+      count.className = 'tlc-check-list-count';
+      var items = drawing.appendChild(document.createElement('div'));
+      items.className = 'tlc-check-list-items';
+      items.setAttribute('role', 'group');
+      items.setAttribute('aria-label', labelOf(field) || name);
+      var note = drawing.appendChild(document.createElement('div'));
+      note.className = 'tlc-check-list-note';
+      kept.parentNode.insertBefore(drawing, kept.nextSibling);
+
+      function words(text) { return text.split('{items}').join(word + 's').split('{item}').join(word); }
+      function sourceNow() {
+        return JSON.stringify(sources.map(function (source) {
+          var els = Array.prototype.filter.call(root.querySelectorAll('[name="' + CSS.escape(source) + '"]'), isField);
+          var value = els.length ? readGroup(els) : '';
+          return typeof value === 'string' ? value.trim() : value;
+        }));
+      }
+      function ticks() { return String(field.value || '').split('\n').map(function (line) { return line.trim(); }).filter(Boolean); }
+      function itemOf(raw) {
+        if (typeof raw === 'string') return { name: raw, kind: '', ticked: true };
+        if (!raw || typeof raw !== 'object' || raw.name === undefined || raw.name === null) return null;
+        return { name: String(raw.name), kind: raw.kind ? String(raw.kind) : '', ticked: raw.ticked !== false };
+      }
+      function shown() { return listed && listed.source === sourceNow() ? listed.items : null; }
+      function tick(names) {
+        if (names.join('\n') !== ticks().join('\n')) setField(root, name, names);
+        draw(check.asking);
+      }
+
+      function draw(asking, ticked) {
+        var source = sourceNow(), found = shown();
+        var text = '';
+        if (!found) {
+          if (asking && answered !== source) text = words(CHECK_LIST_LOADING);
+          else if (!asking && answered !== source) text = field.getAttribute('placeholder') || '';
+        } else if (!found.length) {
+          text = words(CHECK_LIST_EMPTY);
+        }
+        var listing = !!(found && found.length);
+        drawing.hidden = !listing && !text;
+        // Held by the runtime while the check is asked, until its answer (`keepRooms`); nothing drawn takes no room.
+        if (drawing.hidden) drawing.removeAttribute('data-check-room');
+        else drawing.setAttribute('data-check-room', 'answer');
+        actions.hidden = items.hidden = !listing;
+        note.hidden = !text;
+        note.textContent = text;
+        var names = listing ? found.map(function (item) { return item.name; }) : [];
+        var on = (ticked || ticks()).filter(function (one) { return names.indexOf(one) >= 0; });
+        // Rebuilt only when the list changes, so a tick keeps the list's scroll and focus.
+        var itemsKey = listing ? JSON.stringify(found) : '';
+        if (itemsKey !== drawnItems) {
+          items.textContent = '';
+          (listing ? found : []).forEach(function (item) {
+            var row = items.appendChild(document.createElement('label'));
+            row.className = 'tlc-check-list-item';
+            var box = row.appendChild(document.createElement('input'));
+            box.type = 'checkbox';
+            box.value = item.name;
+            box.setAttribute('autocomplete', 'off');
+            var label = row.appendChild(document.createElement('span'));
+            label.className = 'tlc-check-list-name';
+            label.textContent = item.name;
+            if (item.kind) {
+              var kind = row.appendChild(document.createElement('span'));
+              kind.className = 'tlc-check-list-kind';
+              kind.setAttribute('data-kind', item.kind);
+              kind.textContent = item.kind;
+            }
+          });
+          drawnItems = itemsKey;
+        }
+        Array.prototype.forEach.call(items.querySelectorAll('input'), function (box) { box.checked = on.indexOf(box.value) >= 0; });
+        count.textContent = listing
+          ? words(CHECK_LIST_COUNT.split('{ticked}').join(String(on.length)).split('{all}').join(String(names.length))) : '';
+        gate(all, on.length === names.length ? words(CHECK_LIST_ALL_TICKED) : '');
+        gate(none, !on.length ? words(CHECK_LIST_NONE_TICKED) : '');
+        field.setCustomValidity(listing && !on.length
+          ? words(CHECK_LIST_TICK_ONE) + (action ? ' to enable ' + action : '') + '.' : '');
+      }
+      function gate(button, reason) {
+        button.disabled = !!reason;
+        button.title = reason;
+      }
+
+      function hear(verdict, asking) {
+        var source = sourceNow();
+        var page = verdict && verdict.page;
+        var found = page && Array.isArray(page[key]) ? page[key].map(itemOf).filter(Boolean) : null;
+        // An answer for a form that doesn't use the field (another mode's) says nothing of its list. What was answered,
+        // and listed, for another source no longer holds: a source chosen again is listed anew.
+        if (verdict) { if (inModes(root)(field)) answered = source; } else if (answered !== source) answered = null;
+        if (found) listed = { source: source, items: found };
+        else if (listed && listed.source !== source) listed = null;
+        if (!found) { draw(asking); return; }
+        var names = found.map(function (item) { return item.name; });
+        var want;
+        if (kept.value !== source) {
+          kept.value = source;
+          want = found.filter(function (item) { return item.ticked; }).map(function (item) { return item.name; });
+        } else {
+          want = ticks().filter(function (one) { return names.indexOf(one) >= 0; });
+        }
+        draw(asking, want);
+        if (want.join('\n') !== ticks().join('\n')) setField(root, name, want);
+      }
+
+      function onEdit(event) {
+        var target = event.target;
+        if (target === field || drawing.contains(target)) return;
+        if ((kept.value || field.value) && kept.value !== sourceNow()) {
+          field.value = '';
+          kept.value = '';
+        }
+      }
+      document.addEventListener('input', onEdit, true);
+      document.addEventListener('change', onEdit, true);
+      onDispose(function () {
+        document.removeEventListener('input', onEdit, true);
+        document.removeEventListener('change', onEdit, true);
+      });
+      items.addEventListener('change', function () {
+        var on = [];
+        Array.prototype.forEach.call(items.querySelectorAll('input'), function (box) { if (box.checked) on.push(box.value); });
+        tick(on);
+      });
+      all.addEventListener('click', function () { tick((shown() || []).map(function (item) { return item.name; })); });
+      none.addEventListener('click', function () { tick([]); });
+      draw(false);
+      return { hear: hear };
+    }
+
     // The page's start button: the button marked `data-start` starts the plugin's job with the form. It waits,
     // disabled, with the reason as its title and in the element marked `data-start-why`, while a required field is
     // empty, a field is not valid, the plugin's check refuses the form, or a start is under way. A start the
@@ -891,7 +1114,7 @@
       if (!button) return;
       var why = root.querySelector('[data-start-why]');
       var each = button.getAttribute('data-start-each');
-      var action = button.textContent.replace(/^[^\w\s]\s*/, '').trim();
+      var action = startAction(button);
       var starting = false, verdict = null, asking = false, slow = false, slowTimer = null;
       // What an empty field asks for: its own `data-needs`, a table for a table field, tables for a table list (as
       // many as its `min`), for a group of choices its fieldset's `data-needs` or a choice of its legend, else its label
@@ -1272,6 +1495,8 @@
     });
   }
   function countWord(n) { return NUMBER_WORDS[n] || String(n); }
+  // What a start button does, as its sentences name it: its text without a leading symbol ("↓ Export": "Export").
+  function startAction(button) { return button.textContent.replace(/^[^\w\s]\s*/, '').trim(); }
   // `n` and `word`, in the plural unless n is 1: "1 row", "1,204 rows"; `plural` when it isn't the word and an "s".
   function countOf(n, word, plural) {
     return Number(n).toLocaleString() + ' ' + (n === 1 ? word : plural || word + 's');
@@ -1759,6 +1984,7 @@
           try { callback(); } catch (error) { console.error('[3LC] A page component failed to start:', error); }
         });
         showModes(root);
+        wireCheckLists();
         wireStart();
         keepForm(root, init);
         if (!toolsSaid) sayTools();

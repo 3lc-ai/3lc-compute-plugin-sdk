@@ -279,8 +279,8 @@ Name the fields after the run body's keys, and send the form as it is:
 await API.jobs.run('my-plugin', API.state.values(), {onUpdate: render});
 ```
 
-A page that sets a field from its own widget (a card that chooses a format, a list of ticks over a
-text field) calls `API.state.set(name, value)`: the field takes the value as a person's edit would
+A page that sets a field from its own widget (a card that chooses a format, a chooser of its own)
+calls `API.state.set(name, value)`: the field takes the value as a person's edit would
 (a list, in a field that holds text, as its lines), then fires `input` and `change`, so the page's
 drawing, the check and the start follow; it returns whether the value changed. `API.words.count(n, 'row')` says "1 row" and
 "1,204 rows" for the page's lines.
@@ -367,6 +367,35 @@ any answer. Empty, it and the `data-start-why` line keep one line's room. A page
 check holds still with no script of its own. `start` runs the plugin's job with `API.state.values()` as its
 body and resolves the service's answer (`{job_id, ...}`), or rejects with the reason the service
 gave as the error's message.
+
+A list the check finds, for a person to tick (a table's columns, a dataset's splits), is a field the
+runtime draws. The check puts the list in its `page` data; the field that holds the ticked names,
+one per line, names it:
+
+```html
+<label class="form-label" for="export-columns">Columns</label>
+<textarea hidden id="export-columns" name="columns" data-check-list="table columns"
+          data-check-list-for="table_url" data-check-list-item="column"
+          placeholder="Choose a table to list its columns."></textarea>
+```
+
+`data-check-list` is the key of the list in the check's `page` (accepting or refusing): an array of
+items, each a name or `{"name", "kind", "ticked"}`, `kind` a short word shown beside the name (a
+badge marked `data-kind`, whose colours are the page's) and `ticked: false` for an item that starts
+unticked. `data-check-list-for` names the fields the list is of, its source, and
+`data-check-list-item` the word for one item ("column": "4 / 5 columns selected"). After the field
+the runtime draws the items with their ticks, Select all, Deselect all and the count; the
+`placeholder` while the check has not answered for the source and is not asked, "Loading columns…"
+while it is asked, and "No columns found." for an empty list. The field's value is the ticked names.
+
+The ticks belong to the source. A list for a new source starts with its items' defaults; while the
+source stays the same, the ticks stay, less those the list no longer has, and an answer that lists
+nothing leaves the list drawn. Another source clears them at once, so they are never sent with it,
+and a source chosen again starts over. A kept page gets its ticks back with their source (kept in a
+field of their own, `<id>-for`, never sent). While a list is drawn and nothing in it is ticked, the
+field is not valid: "Tick at least one column to enable Export." Its drawing holds its height while
+the check is asked, as `data-check-room="answer"` does. `request_page_problems` reports a check list
+that is not a list field of the model, has no `id`, or names no field of the page as its source.
 
 ### Reset
 
