@@ -431,14 +431,14 @@ def test_conformance_creates_a_node_with_the_declared_defaults_or_the_options_gi
 
 def test_a_catalog_declares_its_own_columns_and_each_offer_fills_them() -> None:
     catalog = Catalog(
-        columns=[CatalogColumn(key="family", label="Family"), CatalogColumn(key="disk_gb", label="Disk", type="num")],
+        columns=[CatalogColumn(key="family", label="Family"), CatalogColumn(key="disk_gb", label="Disk", type="float")],
         offers=[Offer(id="a", hourly=1.0, cells={"family": "NC", "disk_gb": 128}), Offer(id="b", cells={})],
     )
     assert catalog_problems(catalog) == []
     assert Catalog.from_dict(catalog.to_dict()) == catalog
     read = Offer.from_dict({"id": "a", "cells": {"family": "NC", "disk_gb": 1.5, "x": None, "y": [1], "z": True}})
     assert read.cells == {"family": "NC", "disk_gb": 1.5}
-    assert CatalogColumn.from_dict({"key": "k", "label": "K", "type": "date"}).type == "text"
+    assert CatalogColumn.from_dict({"key": "k", "label": "K", "type": "date"}).type == "string"
 
 
 @pytest.mark.parametrize(
@@ -449,8 +449,9 @@ def test_a_catalog_declares_its_own_columns_and_each_offer_fills_them() -> None:
         Catalog(columns=[CatalogColumn(key="a", label="A"), CatalogColumn(key="a", label="A")]),
         Catalog(columns=[CatalogColumn(key="a", label="L" * (MAX_ROW_LABEL + 1))]),
         Catalog(columns=[CatalogColumn(key="a", label="")]),
+        Catalog(columns=[CatalogColumn(key="a", label="A", type="date")]),
         Catalog(offers=[Offer(id="o", cells={"a": "x"})]),
-        Catalog(columns=[CatalogColumn(key="a", label="A", type="num")], offers=[Offer(id="o", cells={"a": "1"})]),
+        Catalog(columns=[CatalogColumn(key="a", label="A", type="float")], offers=[Offer(id="o", cells={"a": "1"})]),
         Catalog(columns=[CatalogColumn(key="a", label="A")], offers=[Offer(id="o", cells={"a": 1})]),
         Catalog(columns=[CatalogColumn(key="a", label="A")], offers=[Offer(id="o", cells={"a": "x" * 121})]),
         Catalog(columns=[CatalogColumn(key="a", label="A")], offers=[Offer(id="o", cells={"a": "x\ty"})]),

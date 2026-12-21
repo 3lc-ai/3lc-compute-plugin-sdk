@@ -893,9 +893,13 @@ ready();
 ```
 
 - **`TlcNodePickers.sizes`** lists your `catalog` answer as the chosen Connection: the typed facts
-  of every offer, your own `columns` (a `num` column sorts, a `text` column is searched), the
+  of every offer, your own `columns` (a `float` column sorts, a `string` column is searched), the
   price per hour in the offer's own currency and whether it can start now, with a search box and
-  filters on the typed facts. An unknown price shows "—"; prices are never converted.
+  filters on the typed facts. An unknown price shows "—"; prices are never converted. The filters
+  are the conditions `hub.query` (Hub and Compute Service 1.4) puts on the same `Offer` fields
+  (`gpu_count`, `gpu_memory_gb`, `vcpus` and `memory_gb` at least, `hourly` or `hourly_spot` at
+  most), and a size without the fact never passes one; "Available only" and the search box are
+  the picker's own (`node_pickers.py` says how).
   `sizes.getSelected()` is the size a node can be started with now, and `onSelect(offer,
   {loading})` hears every change of it: the offer on a choice and when a new location reprices it,
   `null` while a new catalog is on its way (`loading` true) and when the size is no longer listed.
@@ -998,10 +1002,11 @@ At most 500 offers. A failed lookup is an empty list with `error` set, never an 
 `default`.
 
 For a column of your own beside the typed ones, declare it once in `Catalog.columns`
-(`CatalogColumn(key="family", label="Family")`, or `type="num"` for one that sorts as a number;
-at most 6) and fill it per offer in `Offer.cells` (`{"family": "NC"}`). A text cell follows the
-bounds of a node's row value: at most 120 printable characters. A catalog that breaks them is
-served without your columns.
+(`CatalogColumn(key="family", label="Family")`, a `string` column, or `type="float"` for one that
+holds a number and sorts as one; at most 6) and fill it per offer in `Offer.cells`
+(`{"family": "NC"}`). `string` and `float` are the column types of `hub.query` (Hub and Compute
+Service 1.4). A `string` column's cell follows the bounds of a node's row value: at most 120
+printable characters. A catalog that breaks them is served without your columns.
 
 Your own catalogue page reads these through your plugin's routes like any fragment; see *Listing
 what a provider offers* below for `TlcCatalog`.

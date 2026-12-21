@@ -4,6 +4,6 @@
   "example": {
     "key": "family",
     "label": "Family",
-    "type": "text"
+    "type": "string"
   }
 }
