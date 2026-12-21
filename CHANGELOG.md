@@ -215,6 +215,12 @@ provider contract. Jobs and service plugins are unchanged; plugin pages gain kep
   of <Connection> could not be listed." with the provider's reason.
 - A plugin page that grows no longer jumps sideways: its frame showed a scrollbar of its own until the
   Hub had sized it to the new height, which narrowed the whole page for a moment.
+- `PluginConfigStore` takes a config's id only as a plain name: letters, digits, `_` and `-`. An id
+  holding `../` read, wrote or deleted a `.json` file outside the plugin's folder, and a plugin's save,
+  open and delete routes take the id from the request. `get_config` and `exists` now find nothing for
+  such an id, `delete_config` and `update_last_run` change no file, and `save_config` refuses it with a
+  `ValueError`. The ids the store assigns are plain names; a plugin's own fixed ids, such as a
+  `PluginSettings` `record_id`, must be too.
 
 ## [0.7.0] - Unreleased
 
