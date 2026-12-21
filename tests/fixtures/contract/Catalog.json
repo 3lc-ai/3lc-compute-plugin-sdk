@@ -48,12 +48,12 @@
       {
         "key": "family",
         "label": "Family",
-        "type": "text"
+        "type": "string"
       },
       {
         "key": "disk_gb",
         "label": "Disk (GB)",
-        "type": "num"
+        "type": "float"
       }
     ]
   }
