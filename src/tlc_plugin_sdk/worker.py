@@ -75,7 +75,7 @@ from tlc_plugin_sdk.connections import (
     bound_credential,
     bound_credentials,
 )
-from tlc_plugin_sdk.job_context import IDENTITY_KEY, JobContext, JobFailed, JobIdentity
+from tlc_plugin_sdk.job_context import _TITLE_CHARS, IDENTITY_KEY, JobContext, JobFailed, JobIdentity
 
 if TYPE_CHECKING:
     from multiprocessing.connection import Connection
@@ -567,7 +567,7 @@ def _take_request(plugin: ComputePlugin, ctx: JobContext) -> None:
     ctx.request = request
     title = request.title()
     if title:
-        ctx.output("title", title[:200])
+        ctx.output("title", title[:_TITLE_CHARS])
     try:
         ctx.output("request", request)
     except ValueError:

@@ -143,6 +143,7 @@ def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteH
     (:class:`~tlc_plugin_sdk.request.Checked`). The page calls it as the person types, the host before
     an approval (whose card shows the title and the facts) and before it queues a run.
     """
+    from tlc_plugin_sdk.job_context import _TITLE_CHARS
     from tlc_plugin_sdk.request import Checked, RequestProblems, validate_request
 
     @post("/check", status_code=200, sync_to_thread=True)
@@ -163,7 +164,7 @@ def _check_handler(plugin: ComputePlugin, model: type[RunRequest]) -> BaseRouteH
             found = Checked(facts=found or {})
         if missing:
             return {"ok": False, "problems": missing, "facts": dict(found.facts), "page": dict(found.page)}
-        title = request.title()[:200]
+        title = request.title()[:_TITLE_CHARS]
         return {"ok": True, "title": title, "facts": dict(found.facts), "page": dict(found.page)}
 
     return check

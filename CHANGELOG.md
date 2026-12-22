@@ -24,7 +24,9 @@ version they need.
   and the host can ask before a job runs. `facts` are what a person reads, on the page and on an
   approval's card; `page` is what only the page draws (`Checked(facts=…, page=…)`, a list to choose
   from, a name to suggest). `/check` is the worker's own only for a plugin with a request model. When a job starts, its `title` output is
-  `request.title()` and its `request` output is the validated request. The plugin's page starts from
+  `request.title()` and its `request` output is the validated request. A request that names its run's
+  field (`RunRequest.run_field`, a trainer's `run`) gives the title again once the job reports its run
+  (`ctx.result`), with the run's name in that field, so the job is named after the run it made. The plugin's page starts from
   it too: a field named as one of the model's properties gets its default and range (`minimum`,
   `maximum`, `maxLength`) where the markup sets none, before the page's scripts run.
   `PLUGIN_API.state.check(onVerdict)` gives the page that check of its form as it is edited (the
