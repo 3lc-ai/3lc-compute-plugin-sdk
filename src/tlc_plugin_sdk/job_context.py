@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 IDENTITY_KEY = "_identity"
 #: The run-body key carrying the project root the job writes to; the host stamps it at submit.
 PROJECT_ROOT_KEY = "project_root_url"
+#: The most of a request's title a job reports as its ``title`` output; the host keeps no more.
+_TITLE_CHARS = 200
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,19 @@ class JobIdentity:
     def known(self) -> bool:
         """Whether the host stamped any identity at all."""
         return any((self.user_id, self.org_id, self.project_id))
+
+
+def _is_run_url(url: str) -> bool:
+    """Whether a result is a run: its URL ends ``<project>/runs/<run>``, as 3LC lays runs out.
+
+    A request's ``run_field`` says its job makes a run, not that every result it reports is one: a
+    job may report a table in one mode and its run in another, and a table's name must not take the
+    run's place in the title. Read from the text, so this module stays import-light.
+    """
+    from tlc_plugin_sdk.shared.url_utils import name_of, parent_of
+
+    text = url.strip().rstrip("/")
+    return bool(name_of(text)) and name_of(parent_of(text)) == "runs"
 
 
 def _str_or_none(value: object) -> str | None:
@@ -300,11 +315,27 @@ class JobContext:
         write wins). Pass the one canonical artifact the job produced — a run *or* a
         table URL. Richer per-plugin output still goes through :meth:`emit`.
 
+        A request whose model names its run's field (``RunRequest.run_field``) gives the job its
+        title again once the result is a run: ``title()`` with the run's name in that field, also
+        when that is the title it started with. The job is then named after the run it made, also
+        when the request left the run's name to the trainer.
+
         Args:
             url: The URL the Open button opens (a run or a table URL).
 
         """
         self._emit({"event": "result", "run_url": url})
+        field = getattr(type(self.request), "run_field", "")
+        if not field:
+            return
+        text = str(url).strip().rstrip("/")
+        if not _is_run_url(text):
+            return
+        from tlc_plugin_sdk.shared.url_utils import name_of
+
+        title = self.request.model_copy(update={field: name_of(text)}).title()
+        if title:
+            self.output("title", title[:_TITLE_CHARS])
 
     def fail(self, message: str) -> NoReturn:
         """Fail the job with a clean, user-facing message.

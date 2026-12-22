@@ -1626,7 +1626,7 @@ class MyGpuPlugin(ComputePlugin):
 | `ctx.progress(*, percent, label="", timing=None)` | Generic progress bar. `percent=-1` = indeterminate. `timing` = `{elapsed_s, eta_s, avg_step_s, step_label}`. |
 | `ctx.metric(label, value)` | Scalar metric card on the generic panel. |
 | `ctx.log(message)` | A line a person reads: the job card's latest line, until the next. The host keeps the job's newest 50 (each cut at 500 characters), and the card's Details lists them, also once the job has ended. For status lines ("Loading pretrained weights"), not per-batch progress, which is `ctx.progress`'s label. |
-| `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). |
+| `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). A run names the job again when its request names its run's field (`run_field`). |
 | `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended; `path`, the file or folder the job wrote, the card shows with Copy. |
 | `ctx.fail(message)` | Fail the job with a clean, user-facing message (raises `JobFailed`; reported verbatim, no type prefix). |
 | `ctx.emit(name, payload)` | A **custom** event for the plugin's OWN rich UI (see below). |
@@ -1850,7 +1850,11 @@ class SplitRequest(RunRequest):
   typed as text (`"100, 500 1000"`) and its validator splits them into numbers, so the page sends the
   field as it is and a tool call sends a list.
 - **`title()` names the job** on its card, in the Queue and on the approval card: what tells two
-  jobs apart at a glance. Empty leaves the plugin's name.
+  jobs apart at a glance. Empty leaves the plugin's name. A job whose result is the run it makes (a
+  trainer's) names the field that holds the run's name, `run_field = "run"`: once the job reports its
+  run (`ctx.result`), the title is `title()` again with the run's name in that field, so a job whose
+  request left the name to the trainer is named after the run it made. The host keeps the title a job
+  gives itself; a job with none is named after its run.
 - **`outputs` names what the job reports** with `ctx.output(name, value)`, and its type: the
   tool's `jobOutputs`, and the shape of the job's results.
 

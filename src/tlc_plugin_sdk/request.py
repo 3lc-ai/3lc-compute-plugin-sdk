@@ -7,7 +7,8 @@ A plugin declares a :class:`RunRequest` subclass as ``request_model`` on its
 
 - validates every run body before ``run_job`` and hands the result to it as ``ctx.request``;
 - serves the plugin's ``POST /check`` route: the same validation, then the plugin's ``check()``;
-- reports the job's ``title`` and ``request`` outputs when the job starts;
+- reports the job's ``title`` and ``request`` outputs when the job starts, and its title again once
+  its run is known (``RunRequest.run_field``);
 - writes the plugin's MCP tool (:func:`tlc_plugin_sdk.mcp.request_tool`).
 
 The run body also carries keys the host owns: who the job runs for, where it runs and writes,
@@ -163,6 +164,10 @@ class RunRequest(BaseModel):
         outputs: The job outputs other programs read, by name: each one's type, a model or any
             type pydantic describes (``list[Split]``). They are described with the tool, and a job
             reports them with ``ctx.output(name, value)``.
+        run_field: For a job whose result is the run it makes (a trainer's), the text field that
+            names that run, empty when the request leaves the name to the trainer. Once the job
+            reports its run (``ctx.result``), its title is ``title()`` again with the run's name
+            in that field, so the job is named after the run it made. Empty for none.
 
     """
 
@@ -174,6 +179,7 @@ class RunRequest(BaseModel):
     tool: ClassVar[str] = ""
     tool_title: ClassVar[str] = ""
     outputs: ClassVar[Mapping[str, Any]] = {}  # name -> a type form (a model, list[Model], ...)
+    run_field: ClassVar[str] = ""
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
@@ -189,6 +195,10 @@ class RunRequest(BaseModel):
             if not isinstance(when, dict) or not when or set(when) - set(cls.model_fields):
                 msg = f"{cls.__name__}.{name}'s {WHEN} names no field of the model: {when!r}"
                 raise TypeError(msg)
+        run = cls.model_fields.get(cls.run_field) if cls.run_field else None
+        if cls.run_field and (run is None or run.annotation is not str):
+            msg = f"{cls.__name__}.run_field names no text field of the model: {cls.run_field!r}"
+            raise TypeError(msg)
 
     @classmethod
     def _used(cls, name: str, value_of: Callable[[str], Any]) -> bool:

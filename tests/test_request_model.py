@@ -479,6 +479,75 @@ def test_a_mode_naming_no_field_of_the_model_is_refused_when_the_class_is_define
             columns: list[str] = Field(default_factory=list, json_schema_extra={"when": {"fromat": ["csv"]}})
 
 
+class TrainRequest(RunRequest):
+    """Train a model on a table."""
+
+    run_field: ClassVar[str] = "run"
+
+    table_url: str = ""
+    run: str = Field("", description="The run's name; empty: a new name")
+
+    def title(self) -> str:
+        return f"{self.run or self.table_url.rsplit('/', 1)[-1]} · resnet18"
+
+
+class TrainPlugin(ComputePlugin):
+    request_model = TrainRequest
+
+    def __init__(self, *results: Any) -> None:
+        self.results = results
+
+    def get_ui_fragment(self) -> str:
+        return "<div></div>"
+
+    def run_job(self, ctx: JobContext) -> None:
+        for url in self.results:
+            ctx.result(url)
+
+
+def _titles(events: list[dict[str, Any]]) -> list[str]:
+    return [e["value"] for e in events if e["event"] == "output" and e["name"] == "title"]
+
+
+def test_a_job_is_named_again_after_the_run_its_request_names_by_run_field(tmp_path: Path) -> None:
+    run = "s3://b/projects/Pets/runs/quantized-convolution-13/"
+    events = _run(tmp_path, TrainPlugin(run), {"table_url": "s3://b/projects/Pets/datasets/pets/tables/train"})
+    assert events[-1]["event"] == "done"
+    assert _titles(events) == ["train · resnet18", "quantized-convolution-13 · resnet18"]
+    assert [e["run_url"] for e in events if e["event"] == "result"] == [run]
+    # A run the request named is the job's run name too: the title is reported again all the same.
+    events = _run(tmp_path, TrainPlugin("/data/projects/Pets/runs/first"), {"run": "first"})
+    assert _titles(events) == ["first · resnet18"] * 2
+
+
+def test_a_table_result_or_a_request_without_run_field_names_the_job_once(tmp_path: Path) -> None:
+    table = "/data/runs/3LC/projects/Pets/datasets/pets/tables/train"  # a table under a folder named runs
+    results = TrainPlugin(table, "s3://b/projects/Pets/runs/first/metrics")  # and a table in a run's folder
+    assert _titles(_run(tmp_path, results, {"table_url": table})) == ["train · resnet18"]
+
+    class Plain(TrainRequest):
+        run_field: ClassVar[str] = ""
+
+    class PlainPlugin(TrainPlugin):
+        request_model = Plain
+
+    assert _titles(_run(tmp_path, PlainPlugin("s3://b/projects/Pets/runs/first"), {"run": "x"})) == ["x · resnet18"]
+
+
+def test_a_run_field_naming_no_text_field_is_refused_when_the_class_is_defined() -> None:
+    with pytest.raises(TypeError, match="run_field names no text field"):
+
+        class Missing(RunRequest):
+            run_field: ClassVar[str] = "rnu"
+            run: str = ""
+
+    with pytest.raises(TypeError, match="run_field names no text field"):
+
+        class NotText(RunRequest):
+            run_field: ClassVar[str] = "runs"
+            runs: int = 0
+
+
 class WriteRequest(RunRequest):
     output_path: Place = ""
 

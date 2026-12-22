@@ -123,6 +123,38 @@ def test_result_is_positional_and_emits_run_url() -> None:
     assert events == [{"event": "result", "run_url": "s3://bucket/run", "job_id": "job-1"}]
 
 
+def test_result_without_a_request_reports_only_the_result() -> None:
+    """A plugin without a request model has no ``ctx.request``: a run result is the result event alone."""
+
+    class Url:  # 3LC's Url, which plugins pass as they have it
+        def __str__(self) -> str:
+            return "s3://bucket/projects/p/runs/r1"
+
+    events: list[dict] = []
+    url = Url()
+    _ctx(events).result(url)  # type: ignore[arg-type]
+    assert events == [{"event": "result", "run_url": url, "job_id": "job-1"}]
+
+
+@pytest.mark.parametrize(
+    ("url", "is_run"),
+    [
+        ("s3://b/p/projects/FireAWS/runs/quantized-convolution-13", True),
+        ("/data/runs/3LC/projects/Fire/runs/train_0003/", True),
+        ("/data/runs/3LC/projects/Fire/datasets/fire/tables/split-train", False),  # a table under a folder named runs
+        ("s3://b/runs/projects/Fire/datasets/fire/tables/split-train", False),
+        ("s3://b/p/projects/Fire/runs/train_0003/metrics_0", False),  # a table in a run's folder
+        ("s3://b/p/projects/Fire/runs/", False),
+        ("train_0003", False),
+        ("", False),
+    ],
+)
+def test_a_run_url_ends_project_runs_run(url: str, is_run: bool) -> None:
+    from tlc_plugin_sdk.job_context import _is_run_url
+
+    assert _is_run_url(url) is is_run
+
+
 def test_result_rejects_run_url_keyword() -> None:
     with pytest.raises(TypeError):
         _ctx([]).result(run_url="s3://bucket/run")  # type: ignore[call-arg]
