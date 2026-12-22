@@ -1881,8 +1881,10 @@ class SplitterPlugin(ComputePlugin):
   routes, no job store. `open_table` (`tlc_plugin_sdk.shared.tables`) opens the table a request
   names or raises `RequestProblems` about its field; `table_label` there names a table for a
   `title()`, `table_name` is a table's own name (the last part of its URL; `PLUGIN_API.format.tableName`
-  on the page), `TableName` is the type of a field that names a new table (one name, never a
-  path), and `TableUrls` of a field that lists tables ("Every table needs a URL: remove the empty
+  on the page), `TableName` is the type of a field that names a new table or dataset (a name 3LC
+  takes: none of `< > / \ | , . : " ' ? *`, at most 255 bytes, with a sentence naming what it refuses),
+  `name_problem(name, "dataset")` says why 3LC would refuse a name that is no field (a split's, made a
+  dataset's), and `TableUrls` of a field that lists tables ("Every table needs a URL: remove the empty
   one" for a row left blank). `tlc_plugin_sdk.words.count(n, "row")` says "1 row" and "1,204 rows",
   as `PLUGIN_API.words.count` does on the page.
 - **One plan, two readers.** `plan_split` decides which rows go where; the check answers with the
@@ -1957,7 +1959,9 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   a moment the line says "Checking…". A field is required when the model requires it or its markup says
   `required`. An empty field asks for a table when it is a `<tlc-table-field>`, for "Add a table"
   when it is a `<tlc-table-list>` ("Add two or more tables" with a `min` of 2), else for its label
-  to be filled in; `data-needs="Choose a model"` on the field says it another way. The page writes
+  to be filled in; `data-needs="Choose a model"` on the field says it another way. A box marked
+  `required` is one a person ticks to start ("Tick" and its label while it is unticked, or its
+  `data-needs`); the check is asked with it unticked, so the page shows what it found before. The page writes
   no gate and no click handler. The job's body carries the check's `title` (a field named `title`
   on the page sends its own), so the Queue names the job from the moment it is queued.
 - **One job per item, when a person should see one job each.** `data-start-each="splits"` on the
@@ -2015,6 +2019,11 @@ That script is all of the page's life cycle; the rest of a page's script is its 
   those formats and sends it only then. `request_page_problems` reports a field the page shows in
   other modes than its `when`. A mode the check decides (a task found in the data) is the page's to
   draw.
+- **A field a caller's body may carry, which neither the page nor the tool offers, is kept out of
+  the schema**: `SkipJsonSchema[str] = Field("", exclude=True, repr=False)` (`SkipJsonSchema` from
+  `pydantic.json_schema`). The job reads it as any field; the page needs no field for it
+  (`request_page_problems` asks none), the tool has no argument for it, and the job's `request`
+  output and the request's `repr` leave it out.
 
 See the [browser runtime](browser-runtime.md) for `state.values`, `state.check` and `state.start`.
 
@@ -2069,7 +2078,7 @@ def test_the_page_shows_what_a_split_would_make_and_starts_it():
 ```
 
 - **`request_page_problems(plugin_dir)`** says where the page, the model and the tool file
-  disagree: a field of one the other lacks, a field that sets its own default or range, a select
+  disagree: a field of one the other lacks (a field kept out of the schema needs no page field), a field that sets its own default or range, a select
   whose options are not its `Literal`, a stale tool file. One test, and the three stay one.
 - **`harness.run_job(body)`** runs a job as a worker does, the model and `check()` first, and
   returns its events: a body the model refuses ends in an `error` event with its sentence, before

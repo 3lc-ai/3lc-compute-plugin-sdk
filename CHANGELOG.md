@@ -33,11 +33,12 @@ version they need.
   the job with the form. A request's text fields are taken without the spaces around them.
 - **A page's start button needs no script.** The button marked `data-start` starts the plugin's
   job with the form, and stays disabled, with the reason as its title and in the element marked
-  `data-start-why`, while a required field is empty, a field is not valid (the browser's own sentence
-  led by the field's label: "Seed: Value must be greater than or equal to 0."), the plugin's check
-  refuses the form, the check is being asked ("Checking…" when its answer takes more than a moment),
-  or a start is under way; a refused start is a toast. An empty number field is
-  left out of the body, so the model's default applies. The body carries the check's title, which
+  `data-start-why`, while a required field is empty (a box marked `required` while it is unticked:
+  "Tick" and its label, or its `data-needs`; the check is still asked), a field is not valid (the
+  browser's own sentence led by the field's label: "Seed: Value must be greater than or equal to
+  0."), the plugin's check refuses the form, the check is being asked ("Checking…" when its answer
+  takes more than a moment), or a start is under way; a refused start is a toast. An empty number
+  field is left out of the body, so the model's default applies. The body carries the check's title, which
   names the job in the Queue from the moment it is queued. The Assistant reads what the button shows:
   its text, whether it can be pressed, and the reason it cannot.
 - **A job says where it wrote.** `ctx.output("path", where)` reports the file or folder a job wrote
@@ -115,11 +116,15 @@ version they need.
   `PluginHarness.run_job(body)` runs a job as a worker does and returns its events;
   `harness.request_page_problems(plugin_dir)` says where a page, its request model and its tool file
   disagree; a page field named as a host key (`_config_id`) is the page's to send and the job's to
-  read from `ctx.params`, never the model's.
+  read from `ctx.params`, never the model's, and a field kept out of the schema (`SkipJsonSchema`)
+  needs no page field.
 - **`tlc_plugin_sdk.shared.tables`**: `open_table(url, field)` opens the table a request names or
   raises `RequestProblems` about that field; `table_label(url)` names a table for a job's title;
   `table_name(url)` is a table's own name, the last part of its URL, and `PLUGIN_API.format.tableName(url)`
-  the same on a page; `TableName` is the type of a request field that names a new table (one name, never a path).
+  the same on a page; `TableName` is the type of a request field that names a new table or dataset:
+  a name 3LC takes (none of `< > / \ | , . : " ' ? *`, at most 255 bytes), refused with a sentence
+  that names what it holds; `name_problem(name, what)` says why 3LC would refuse a name that is no
+  field.
 - **`PLUGIN_API.markdown.render(text, {copyAll})`**: Markdown as page elements, rendered by the Hub's
   own renderer, which comes with its libraries; what it supports is in `plugin-api.d.ts`. Optional:
   absent with a Hub that sends none.

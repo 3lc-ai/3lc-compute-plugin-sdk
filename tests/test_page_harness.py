@@ -309,6 +309,27 @@ def test_a_field_named_as_a_host_key_is_the_pages_to_send_not_the_models(plugin_
     assert request_page_problems(plugin_dir) == []
 
 
+def test_a_field_kept_out_of_the_schema_needs_no_field_on_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a caller's body may carry and no page or tool shows: not in the schema, the job's request output or repr.
+    source = _PLUGIN.replace(
+        "from pydantic import Field", "from pydantic import Field\nfrom pydantic.json_schema import SkipJsonSchema"
+    ).replace(
+        '    rows: int = Field(10, ge=1, le=50, description="How many rows")',
+        '    rows: int = Field(10, ge=1, le=50, description="How many rows")\n'
+        '    token: SkipJsonSchema[str] = Field("", exclude=True, repr=False)',
+    )
+    plugin_dir = _write_plugin(tmp_path, monkeypatch, "tlc_plugin_pick_kept_out", ("PickPlugin", source), _PAGE)
+    assert request_page_problems(plugin_dir) == []
+    assert "token" not in (plugin_dir / "mcp-tools.json").read_text(encoding="utf-8")
+    with PluginHarness.from_manifest(plugin_dir) as harness:
+        events = harness.run_job({"table_url": "s3://b/t", "token": "secret"})
+    outputs = {event["name"]: event["value"] for event in events if event["event"] == "output"}
+    assert outputs["request"] == {"table_url": "s3://b/t", "mode": "first", "rows": 10}
+    assert "secret" not in repr(events)
+
+
 def test_the_page_runs_on_the_runtime_and_its_plugin_answers_it(plugin_dir: Path) -> None:
     with PluginHarness.from_manifest(plugin_dir) as harness, open_page(harness) as page:
         page.frame.wait_for_function("() => document.querySelector('[data-start]').disabled")

@@ -15,20 +15,54 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The longest name a request may give a new table.
-MAX_NAME_LENGTH = 100
+#: The characters 3LC refuses in the name of a project, a dataset, a table or a run.
+NOT_IN_NAMES = "<>/\\|,.:\"'?*"
+#: The longest name, in bytes of UTF-8: a name is a folder's, and a file system takes no longer one.
+LONGEST_NAME = 255
 
 
-def _one_name(value: str) -> str:
-    if value in {".", ".."} or any(character in value for character in "/\\%"):
-        msg = "Give one name, not a path"
-        raise ValueError(msg)
+def name_problem(name: str, what: str = "") -> str:
+    """Why 3LC would refuse ``name`` for a project, a dataset, a table or a run; ``""`` when it takes it.
+
+    For a name that is not a request field (a split's, which becomes a dataset's); a field types itself
+    :data:`TableName`. An empty name is the caller's to judge: a field's default may stand for one the job makes up.
+
+    Args:
+        name: The name.
+        what: What the name is for ("dataset"), so the sentence can say "give the dataset a shorter name"; empty,
+            "give a shorter name".
+
+    Returns:
+        In lower case, to go inside a sentence: why, a semicolon, then what to do: "a 3LC name cannot hold “.”; give
+        the dataset a name without it". A caller may take the part before the semicolon as the reason alone.
+    """
+    the = f"the {what} " if what else ""
+    if len(name) > LONGEST_NAME:
+        return f"a 3LC name is at most {LONGEST_NAME} characters long; give {the}a shorter name"
+    if len(name.encode()) > LONGEST_NAME:
+        return (
+            f"a 3LC name is at most {LONGEST_NAME} bytes long, and a letter outside A to Z takes two or more; "
+            f"give {the}a shorter name"
+        )
+    refused = [character for character in NOT_IN_NAMES if character in name]
+    if refused:
+        quoted = [f"“{character}”" for character in refused]
+        listed = quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} or {quoted[-1]}"
+        return f"a 3LC name cannot hold {listed}; give {the}a name without {'it' if len(refused) == 1 else 'them'}"
+    return ""
+
+
+def _a_3lc_name(value: str) -> str:
+    problem = name_problem(value)
+    if problem:
+        raise ValueError(problem[:1].upper() + problem[1:])
     return value
 
 
-#: A request field that names something a job makes (a table, a dataset): one name, never a path.
-#: Empty is a name too; give the field ``""`` as its default when the job can make one up.
-TableName = Annotated[str, Field(max_length=MAX_NAME_LENGTH), AfterValidator(_one_name)]
+#: A request field that names something a job makes (a table, a dataset): a name 3LC takes, none of the characters
+#: of :data:`NOT_IN_NAMES` and at most :data:`LONGEST_NAME` bytes. Empty is a name too; give the field ``""`` as its
+#: default when the job can make one up.
+TableName = Annotated[str, Field(max_length=LONGEST_NAME), AfterValidator(_a_3lc_name)]
 
 
 def _every_url(value: list[str]) -> list[str]:

@@ -675,9 +675,9 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
 
     It reads the ``ui.html`` beside the manifest and reports
 
-    - a named field the model doesn't have, and a model field the page has no field for; a field named as a
-      host key (``_config_id``) is the page's to send and the job's to read from ``ctx.params``, never the
-      model's;
+    - a named field the model doesn't have, and a property of the model's schema the page has no field for (a
+      field kept out of the schema, ``SkipJsonSchema``, needs none); a field named as a host key
+      (``_config_id``) is the page's to send and the job's to read from ``ctx.params``, never the model's;
     - a field that sets its own start (``value``, ``min``, ``max``, ``maxlength``, ``checked``, a
       ``selected`` option; a radio's or a checkbox's ``value`` is its choice): the runtime gives it the model's;
     - a ``<select>`` whose options, or a group of radios whose values, are not the values of its
@@ -765,9 +765,7 @@ def request_page_problems(plugin_dir: str | Path) -> list[str]:
         for name in sorted(named - set(model.model_fields))
         if not is_host_key(name)
     ]
-    problems += [
-        f"The request model's {name} has no field on the page" for name in sorted(set(model.model_fields) - named)
-    ]
+    problems += [f"The request model's {name} has no field on the page" for name in sorted(set(properties) - named)]
     if model.tool:
         from tlc_plugin_sdk.mcp import stale_tools
 

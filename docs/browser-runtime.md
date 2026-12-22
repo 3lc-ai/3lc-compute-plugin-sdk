@@ -307,8 +307,10 @@ component set itself as it is), the check refuses the form, or a start is under 
 service refuses is a toast. The body carries the title of the check's verdict as `title`, unless the
 form has a field of that name, so the Queue names the job from the moment it is queued. An empty table field asks for "a table", an empty table list to "Add a
 table" ("Add two or more tables" when its `min` is 2), a group of radios in a `<fieldset>` for a
-choice of its `<legend>` ("Choose Format", or the fieldset's `data-needs`), any other field for its
-label to be filled in; `data-needs` on the field words it otherwise. A refusal names a radio group
+choice of its `<legend>` ("Choose Format", or the fieldset's `data-needs`), a box marked `required` to
+be ticked ("Tick" and its label, the `<label>` around it, while it is unticked: the check is still
+asked with it unticked), any other field for its label to be filled in; `data-needs` on the field
+words it otherwise. A refusal names a radio group
 by its legend too. A table list shorter than its `min`, or naming a
 table that no longer exists, is not valid.
 
