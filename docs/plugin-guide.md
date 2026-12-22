@@ -1627,7 +1627,7 @@ class MyGpuPlugin(ComputePlugin):
 | `ctx.metric(label, value)` | Scalar metric card on the generic panel. |
 | `ctx.log(message)` | A line a person reads: the job card's latest line, until the next. The host keeps the job's newest 50 (each cut at 500 characters), and the card's Details lists them, also once the job has ended. For status lines ("Loading pretrained weights"), not per-batch progress, which is `ctx.progress`'s label. |
 | `ctx.result(url)` | The canonical result link the Open button opens — a run *or* a table URL (last write wins). |
-| `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended; `path`, the file or folder the job wrote, the card shows with Copy. |
+| `ctx.output(name, value)` | A small, named JSON result (at most 64 KiB) the host keeps on the job record as `outputs[name]` (last write wins). `summary` is the one the card shows when the job has ended; `path`, the file or folder the job wrote, the card shows with Copy. Whatever its name but `request`, an object whose `url` is a table's URL, or a list of them, is a table the job made, which Open offers beside a table result (Hub 1.4; see "Report each table the job made"). |
 | `ctx.fail(message)` | Fail the job with a clean, user-facing message (raises `JobFailed`; reported verbatim, no type prefix). |
 | `ctx.emit(name, payload)` | A **custom** event for the plugin's OWN rich UI (see below). |
 
@@ -1890,7 +1890,8 @@ class SplitterPlugin(ComputePlugin):
   words, and neither repeats the other's logic.
 - **A job that makes several tables says what it made, however it ends.** Split's `make` writes them
   one by one: it reports `splits` after each, the first as the result as soon as it exists (so a split
-  stopped or failed after it still has Open), and wraps each write, so a failure is a sentence
+  stopped or failed after it still has Open, which on Hub 1.4 offers each table in `splits`: "Report
+  each table the job made", below), and wraps each write, so a failure is a sentence
   (`ctx.fail`) after the summary of what was made before it. A stop ends it between two tables, and
   the summary says which were made ("Made 1 of 3 tables: train (74 rows). The split was stopped.");
   one stopped before its first table reports nothing.
@@ -2319,6 +2320,18 @@ so one that fails after making its run or table still opens it. Report failures 
 `ctx.fail("message")` for a clean, user-facing message — it lands on the card's `error`, without a
 `TypeError:`-style prefix). A failure that is not the person's to fix says what failed and ends in
 `tlc_plugin_sdk.request.TRY_AGAIN`: `ctx.fail(f"{name} could not be written: {TRY_AGAIN}")`.
+
+**Report each table the job made.** A job that makes several tables reports the first as its result
+and each of them as an output: an object whose `url` is the table's URL, or a list of them, as
+Split's `splits` ("A job that makes several tables says what it made, however it ends"). From
+Hub 1.4, when the result is a table, Open offers it and each other table among the job's outputs, in
+the order they were reported, each once: one table it opens, several it lists, and each opens its project
+with that table selected. The card reads only `url`, and names a table by the last part of its URL,
+with its dataset when the tables are in more than one; the `request` output is not read. A job whose
+result is a run, or that reported none, offers no tables. The Hub tells these tables by their shape,
+whatever the output is called, so a table the job only read is never reported so: give its URL as a
+string, or in an object under a property other than `url`, or Open offers it as a table the job
+made. An older Hub opens the result alone.
 
 **Say what the job did.** When it has done its work, report a summary. Once the job has ended, its card
 shows the message in place of its progress bar, and Details opens the rest: each detail as

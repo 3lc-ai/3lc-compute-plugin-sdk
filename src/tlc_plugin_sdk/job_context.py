@@ -271,6 +271,13 @@ class JobContext:
         ``path``, the file or folder the job wrote (a path or a bucket URL), which the card
         shows with Copy in place of an Open to the project.
 
+        One shape has a meaning too, whatever the output's name but ``request``: an object whose
+        ``url`` is a table's URL, or a list of such objects, is a table the job made. From Hub 1.4,
+        when the job's result (:meth:`result`) is a table, the card's Open offers each of them
+        beside it, in the order reported; with a run as the result, or none, it offers no tables,
+        and an older Hub opens the result alone. A table the job only read is reported as its URL
+        alone (a string), never in that shape, or Open offers it as a table the job made.
+
         Args:
             name: A letter, then letters, digits or underscores; at most 64 characters.
             value: Any JSON value, at most 64 KiB encoded; a pydantic model (or a list of them) is

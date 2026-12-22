@@ -159,6 +159,10 @@ version they need.
   its jobs.
 - The guide: a hidden kept page lets go of heavy data and stops heavy work, and loads and draws
   them again when shown; a light heartbeat may go on (`docs/browser-runtime.md`, "Kept pages").
+- The guide: a job reports each table it made as an output, an object whose `url` is the table's
+  URL, or a list of them, whatever the output's name; on Hub 1.4 its card's Open offers them beside
+  a table result (one it opens, several it lists). A table the job only read is reported as its URL
+  alone. `TlcJobListElement` and `JobContext.output` say the same.
 - A job that fails with a sentence worded from an exception (`ctx.fail` while it handles one) keeps the
   exception's type and the start of its message, on one line, among its log lines, which Details lists: a
   sentence that says only to try again no longer hides a cause the person can act on. The service's log has

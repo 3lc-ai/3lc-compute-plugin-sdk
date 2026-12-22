@@ -825,7 +825,8 @@ export interface PluginJobUpdate {
   metrics?: Array<{ label?: string; value?: any }>;
   /**
    * The job's named results (`ctx.output(name, value)`), on a host that keeps them. `summary`,
-   * `{message, details}`, is what the card shows when the job has ended.
+   * `{message, details}`, is what the card shows when the job has ended; the tables among them are what its Open
+   * offers (`TlcJobListElement`).
    */
   outputs?: Record<string, unknown>;
   run_url?: string;
@@ -1302,7 +1303,12 @@ export interface TlcTableListElement extends HTMLElement {
  * `<tlc-job-list heading="Split table jobs"></tlc-job-list>`.
  *
  * Open opens the job's result (`ctx.result`); a job that failed or was cancelled has Open only when it
- * reported one, so report the result as soon as it exists.
+ * reported one, so report the result as soon as it exists. From Hub 1.4, when the result is a table, Open also
+ * offers each table the job reported as an output (`ctx.output`), whatever the output's name except `request`: an
+ * object whose `url` is a table's URL, or a list of them. They follow the result in the order reported, each once;
+ * one table Open opens, several it lists, each opening its project with that table selected. A job whose result is
+ * a run, or that reported none, offers no tables. A table the job only read is reported as its URL alone (a string),
+ * never as such an object, or Open offers it as a table the job made. An older Hub opens the result alone.
  *
  * A Hub before 1.3 does not define it: a plugin that uses it sets `min_frontend_version = "1.3.0"`.
  */
