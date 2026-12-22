@@ -543,6 +543,59 @@ def test_a_group_of_choices_is_asked_for_and_named_by_its_legend(browser: Any) -
     page.close()
 
 
+class AgreeRequest(RunRequest):
+    """Use a table under its terms."""
+
+    tool: ClassVar[str] = "agree"
+    table_url: str = Field(min_length=1)
+    kinds: list[str]
+    agree: bool = False
+
+
+# A box the person must tick, in the <label> around it, after a list drawn as boxes of one name.
+AGREE_PAGE = """<label for="cut-table">Source</label><tlc-table-field id="cut-table" name="table_url"></tlc-table-field>
+<label><input type="checkbox" name="kinds" value="a"> Kind A</label>
+<label><input type="checkbox" name="kinds" value="b"> Kind B</label>
+<label><input type="checkbox" id="agree" name="agree" required> I agree to the
+  terms</label>
+<button type="button" id="cut-go" data-start>Agree</button><div id="cut-why" data-start-why></div>
+<script>window.loaded = true;</script>"""
+
+
+def test_an_unticked_required_box_is_asked_for_to_start_and_the_check_runs_without_it(browser: Any) -> None:
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    frame = _cut_frame(page, AGREE_PAGE, model=AgreeRequest)
+    frame.wait_for_function("() => window.loaded")
+    why = "why => document.getElementById('cut-why').textContent === why"
+    frame.evaluate(SET, ["cut-table", "s3://b/t"])
+    frame.wait_for_function(why, arg="Fill in kinds to enable Agree.")
+    assert page.evaluate("requests") == [], "a list of boxes is still a field to fill in, not a box to tick"
+
+    frame.check('input[value="a"]')
+    needs = "Tick I agree to the terms to enable Agree."
+    frame.wait_for_function(why, arg=needs)
+    page.wait_for_function("() => requests.length === 1")
+    asked = {"table_url": "s3://b/t", "kinds": ["a"], "agree": False}
+    assert page.evaluate("requests") == [["/api/plugins/cut/check", asked]], "the check runs with the box unticked"
+    frame.wait_for_function("() => !PLUGIN_API.state.checking()")
+    assert frame.evaluate(BUTTON) == [True, needs, needs], "the box's label, never the browser's sentence"
+
+    frame.evaluate(
+        "() => { document.getElementById('agree').setAttribute('data-needs', 'Confirm the terms');"
+        " document.getElementById('cut-table').dispatchEvent(new Event('input', {bubbles: true})); }"
+    )
+    frame.wait_for_function(why, arg="Confirm the terms to enable Agree.")
+    frame.check("#agree")
+    frame.wait_for_function("() => !document.getElementById('cut-go').disabled")
+    frame.click("#cut-go")
+    page.wait_for_function("() => requests.at(-1)[0].endsWith('/run')")
+    assert page.evaluate("requests.at(-1)[1]") == {**asked, "agree": True, "title": "Cut"}
+    assert errors == []
+    page.close()
+
+
 def test_a_page_opened_for_a_table_starts_with_it(browser: Any) -> None:
     page = browser.new_page()
     errors: list[str] = []

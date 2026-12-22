@@ -10,7 +10,7 @@ import types
 import pytest
 
 from tlc_plugin_sdk.request import RequestProblems, RunRequest, validate_request
-from tlc_plugin_sdk.shared.tables import TableName, TableUrls, open_table, table_label, table_name
+from tlc_plugin_sdk.shared.tables import TableName, TableUrls, name_problem, open_table, table_label, table_name
 
 
 def test_a_table_is_named_by_its_dataset_and_table() -> None:
@@ -50,20 +50,56 @@ def test_a_table_that_cant_be_opened_is_the_fields_problem(monkeypatch: pytest.M
     ]
 
 
-def test_a_table_name_is_one_name() -> None:
-    class NameRequest(RunRequest):
-        """Name a table."""
+class _Named(RunRequest):
+    """Name a table."""
 
-        table_name: TableName = ""
+    table_name: TableName = ""
 
-    assert validate_request(NameRequest, {}).table_name == ""
-    assert validate_request(NameRequest, {"table_name": " parts "}).table_name == "parts"
-    for path in ("a/b", "..", "a%b", "a\\b"):
-        with pytest.raises(RequestProblems) as caught:
-            validate_request(NameRequest, {"table_name": path})
-        assert caught.value.problems == [{"field": "table_name", "message": "Give one name, not a path"}]
-    with pytest.raises(RequestProblems, match="at most 100 characters"):
-        validate_request(NameRequest, {"table_name": "n" * 101})
+
+def test_a_table_name_is_one_3lc_takes() -> None:
+    assert validate_request(_Named, {}).table_name == ""
+    assert validate_request(_Named, {"table_name": " parts "}).table_name == "parts"
+    for name in ("50%", "50%41", "a#b", "a b", "n" * 255, "é" * 127):
+        assert validate_request(_Named, {"table_name": name}).table_name == name
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("a/b", "A 3LC name cannot hold “/”; give a name without it"),
+        ("..", "A 3LC name cannot hold “.”; give a name without it"),
+        ("a\\b", "A 3LC name cannot hold “\\”; give a name without it"),
+        ('a:b,"c"', 'A 3LC name cannot hold “,”, “:” or “"”; give a name without them'),
+        (
+            "é" * 128,
+            "A 3LC name is at most 255 bytes long, and a letter outside A to Z takes two or more; give a shorter name",
+        ),
+    ],
+)
+def test_a_table_name_3lc_refuses_says_why(name: str, message: str) -> None:
+    with pytest.raises(RequestProblems) as caught:
+        validate_request(_Named, {"table_name": name})
+    assert caught.value.problems == [{"field": "table_name", "message": message}]
+
+
+def test_a_table_name_says_its_longest_in_the_schema() -> None:
+    assert _Named.model_json_schema()["properties"]["table_name"]["maxLength"] == 255
+    with pytest.raises(RequestProblems, match="at most 255 characters"):
+        validate_request(_Named, {"table_name": "n" * 256})
+
+
+def test_a_name_problem_is_a_reason_then_what_to_do_in_lower_case() -> None:
+    # The shape is the function's contract: a caller builds its own sentence around it, or around its reason.
+    assert name_problem("train") == ""
+    assert name_problem("") == ""
+    assert name_problem("50%") == ""
+    assert name_problem("train.clean", "dataset") == "a 3LC name cannot hold “.”; give the dataset a name without it"
+    assert name_problem("a<b>", "project") == "a 3LC name cannot hold “<” or “>”; give the project a name without them"
+    assert (
+        name_problem("x" * 256, "table") == "a 3LC name is at most 255 characters long; give the table a shorter name"
+    )
+    reason, then = name_problem("a.b").split("; ")
+    assert (reason, then) == ("a 3LC name cannot hold “.”", "give a name without it")
 
 
 class _Listed(RunRequest):

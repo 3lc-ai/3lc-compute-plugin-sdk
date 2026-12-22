@@ -829,9 +829,11 @@
       });
       ask();
     }
-    // The first field a start waits for that is empty: one the model requires (in its modes, for a field of some
-    // modes) or the markup marks `required`; for the check (`forCheck`), not one the model marks start-only. A field
-    // outside the form's modes waits for nothing.
+    // The elements of the first field a start waits for that is empty: one the model requires (in its modes, for a
+    // field of some modes) or the markup marks `required`; for the check (`forCheck`), not one the model marks
+    // start-only. A field outside the form's modes waits for nothing. A box the markup marks `required` is empty to
+    // the start while it is unticked; the check is asked with it unticked, as it is a condition of the start, not
+    // something the check reads. A box the model requires is answered by either state.
     function emptyRequired(values, forCheck) {
       var required = (requestSchema && requestSchema.required) || [];
       var props = (requestSchema && requestSchema.properties) || {};
@@ -839,9 +841,11 @@
         var prop = props[group.key] || {};
         if (forCheck && prop.start_only) return false;
         var marked = group.els.some(function (el) { return el.hasAttribute('required'); });
-        return (marked || prop.required_in_mode || required.indexOf(group.key) >= 0) && empty(values[group.key]);
+        var unticked = !forCheck && marked && oneBox(group.els) && values[group.key] === false;
+        return (marked || prop.required_in_mode || required.indexOf(group.key) >= 0)
+          && (empty(values[group.key]) || unticked);
       })[0];
-      return waiting ? waiting.els[0] : null;
+      return waiting ? waiting.els : null;
     }
     function empty(value) {
       return value === null || value === undefined || (typeof value === 'string' && !value.trim())
@@ -1116,16 +1120,22 @@
       var each = button.getAttribute('data-start-each');
       var action = startAction(button);
       var starting = false, verdict = null, asking = false, slow = false, slowTimer = null;
-      // What an empty field asks for: its own `data-needs`, a table for a table field, tables for a table list (as
-      // many as its `min`), for a group of choices its fieldset's `data-needs` or a choice of its legend, else its label
-      // filled in.
-      function needOf(field) {
-        var min = Number(field.getAttribute('min')), set = choiceSet(field);
+      // What an empty field (its elements) asks for: its own `data-needs`, a table for a table field, tables for a
+      // table list (as many as its `min`), for a group of choices its fieldset's `data-needs` or a choice of its
+      // legend, a box to be ticked, else its label filled in.
+      function needOf(els) {
+        var field = els[0], min = Number(field.getAttribute('min')), set = choiceSet(field);
         if (set) return set.getAttribute('data-needs') || 'Choose ' + labelOf(field);
         return field.getAttribute('data-needs')
           || (field.tagName === 'TLC-TABLE-FIELD' ? 'Choose a table'
             : field.tagName === 'TLC-TABLE-LIST' ? (min > 1 ? 'Add ' + countWord(min) + ' or more tables' : 'Add a table')
-              : 'Fill in ' + (labelOf(field) || field.getAttribute('name')));
+              : oneBox(els) ? 'Tick ' + (labelOf(field) || labelAround(field) || field.getAttribute('name'))
+                : 'Fill in ' + (labelOf(field) || field.getAttribute('name')));
+      }
+      // The text of the <label> a box sits in, its usual label.
+      function labelAround(field) {
+        var label = field.closest ? field.closest('label') : null;
+        return label && root.contains(label) ? label.textContent.replace(/\s+/g, ' ').trim() : '';
       }
       // Why the job cannot start yet, as what to do; '' when it can.
       function blocker() {
@@ -1721,6 +1731,9 @@
   function selectedValues(el) {
     return Array.prototype.filter.call(el.options || [], function (o) { return o.selected; }).map(function (o) { return String(o.value); });
   }
+
+  // A field that is one checkbox: its value is whether it is ticked.
+  function oneBox(els) { return els.length === 1 && fieldKind(els[0]) === 'checkbox'; }
 
   // A radio group: the checked one's value, or null. A checkbox: whether it is checked; several of one name: the
   // checked ones' values. A multiple select: its selected values. A field whose value is a list (a
