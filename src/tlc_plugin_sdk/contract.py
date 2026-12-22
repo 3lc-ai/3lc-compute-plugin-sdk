@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from tlc_plugin_sdk.job_context import JobContext
+    from tlc_plugin_sdk.mcp import PluginList
     from tlc_plugin_sdk.request import Checked, RunRequest
 
 
@@ -54,10 +55,15 @@ class HubPlugin(ABC):
     Attributes:
         id: Unique slug (e.g. ``config-service``).  Hydrated onto the instance
             from the manifest by the host.
+        lists: The lists the plugin's routes answer, for the Assistant to query
+            (:class:`~tlc_plugin_sdk.mcp.PluginList`).  ``python -m tlc_plugin_sdk.mcp``
+            writes them to the document the manifest names as ``[mcp] lists``, which
+            the host reads without importing the plugin.  Empty by default.
 
     """
 
     id: str
+    lists: ClassVar[tuple[PluginList, ...]] = ()
 
     def get_ui_fragment(self) -> str:
         """Return a self-contained HTML+JS+CSS fragment for the plugin UI.

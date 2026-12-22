@@ -134,8 +134,20 @@ version they need.
   of `tlc_plugin_sdk.mcp.Tool`s; an `Operation` is the host's job or a plugin route. A request model
   with `tool` set is its plugin's job tool: `python -m tlc_plugin_sdk.mcp <plugin dir>` writes it
   (fields, the docstring as the description, and `jobOutputs`, the schemas of the outputs it names
-  in `outputs`), and `stale_tools(plugin_dir)` keeps a test watching it. Needs a Compute Service
-  with MCP.
+  in `outputs`), and `stale_tools(plugin_dir)` keeps a test watching it; a plugin without a request
+  model writes its tools document itself, and the generator leaves it as it is. Needs a Compute
+  Service with MCP.
+- **A plugin's lists, for the Assistant to query.** A plugin declares the lists its routes answer
+  (`HubPlugin.lists`, of `tlc_plugin_sdk.mcp.PluginList`s and `ListColumn`s): each with its identity,
+  its default columns, typed columns (`string`, `category`, `int`, `float`, `money` with its currency
+  column, `bool`, `date`, as `hub.query` types a list's), the plugin's own `GET` route that answers
+  its records, and scope columns, which the route takes as query fields. `python -m tlc_plugin_sdk.mcp`
+  writes them to the document the manifest names as `[mcp] lists`, beside the tools document;
+  `stale_lists(plugin_dir)` keeps a test watching it, and `load_lists` reads it without importing the
+  plugin. A declaration that breaks a rule is refused with the rule. The route answers the records,
+  a window of them with why (`partial`), or that it isn't ready or refuses the scope it was asked for
+  (`docs/mcp.md`, "Lists"). A Compute Service that reads lists queries them; one that doesn't ignores
+  the key and keeps the plugin's tools.
 - **A page can offer its own commands to the Assistant.** `PLUGIN_API.tools.handle(name, spec, fn)`
   offers one, with a description and the JSON Schema of its arguments; the Hub lists it with the
   page and runs it in the person's tab when the Assistant asks, its arguments checked first. The

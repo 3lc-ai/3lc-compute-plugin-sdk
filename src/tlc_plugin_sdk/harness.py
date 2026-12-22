@@ -215,6 +215,22 @@ def _toml_load(path: Path) -> dict[str, Any]:
         return tomllib.load(f)
 
 
+def _manifest_table(directory: Path) -> tuple[Path, dict[str, Any]] | None:
+    """The file holding a plugin's manifest and its table, as :func:`read_manifest` finds them; ``None`` when none."""
+    for filename in ("plugin.toml", "pyproject.toml"):
+        path = directory / filename
+        if not path.is_file():
+            continue
+        data = _toml_load(path)
+        tool = data.get("tool")
+        table = tool.get("tlc-compute") if isinstance(tool, dict) else None
+        if not isinstance(table, dict):
+            table = data if "id" in data else None
+        if table is not None:
+            return path, table
+    return None
+
+
 def read_manifest(plugin_dir: str | Path) -> Manifest:
     """Read a plugin's manifest from ``plugin.toml`` or ``pyproject.toml`` in ``plugin_dir``.
 
@@ -234,17 +250,9 @@ def read_manifest(plugin_dir: str | Path) -> Manifest:
             shape, or ``credential_routes`` without ``credentials``.
     """
     directory = Path(plugin_dir).resolve()
-    for filename in ("plugin.toml", "pyproject.toml"):
-        path = directory / filename
-        if not path.is_file():
-            continue
-        data = _toml_load(path)
-        tool = data.get("tool")
-        table = tool.get("tlc-compute") if isinstance(tool, dict) else None
-        if not isinstance(table, dict):
-            table = data if "id" in data else None
-        if table is None:
-            continue
+    found = _manifest_table(directory)
+    if found is not None:
+        path, table = found
         runtime = table.get("runtime")
         entrypoint = runtime.get("entrypoint", "") if isinstance(runtime, dict) else ""
         plugin_id = str(table.get("id", "") or "")

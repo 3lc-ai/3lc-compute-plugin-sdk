@@ -6,6 +6,9 @@ package's own docstrings.
 ## The contract
 
 ```{eval-rst}
+.. autoclass:: tlc_plugin_sdk.HubPlugin
+   :members:
+
 .. autoclass:: tlc_plugin_sdk.ComputePlugin
    :members:
 
@@ -27,6 +30,24 @@ package's own docstrings.
 .. autofunction:: tlc_plugin_sdk.mcp.request_tool
 
 .. autofunction:: tlc_plugin_sdk.mcp.stale_tools
+```
+
+## Lists
+
+A plugin's lists, for the Assistant to query (see [Exposing plugin tools](mcp.md#lists)).
+
+```{eval-rst}
+.. autoclass:: tlc_plugin_sdk.mcp.PluginList
+
+.. autoclass:: tlc_plugin_sdk.mcp.ListColumn
+
+.. autodata:: tlc_plugin_sdk.mcp.ListColumnType
+
+.. autofunction:: tlc_plugin_sdk.mcp.lists_document
+
+.. autofunction:: tlc_plugin_sdk.mcp.load_lists
+
+.. autofunction:: tlc_plugin_sdk.mcp.stale_lists
 ```
 
 `SDK_CONTRACT_VERSION` is the one contract axis: this package's own version — the
